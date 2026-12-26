@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nitpick.dev/schemas/npkmake-contracts.schema.json",
+  "title": "npkmake Contracts Schema v1",
+  "$defs": {
+    "DiagSeverity": {
+      "type": "string",
+      "enum": [
+        "Note",
+        "Warning",
+        "Error",
+        "Fatal"
+      ]
+    },
+    "EvalMode": {
+      "type": "string",
+      "enum": [
+        "NativeHash",
+        "MakefileCompat",
+        "MakefileHash"
+      ]
+    },
+    "EdgeKind": {
+      "type": "string",
+      "enum": [
+        "NormalPrereq",
+        "OrderOnly",
+        "DepfileHeader",
+        "ProofObligation"
+      ]
+    },
+    "RebuildReason": {
+      "type": "string",
+      "enum": [
+        "UpToDate",
+        "EarlyCutoffHit",
+        "AlwaysMakeFlag",
+        "PhonyTarget",
+        "OutputMissing",
+        "InputDigestChanged",
+        "DepfileHeaderChanged",
+        "CommandArgvChanged",
+        "TrackedEnvChanged",
+        "ToolBinaryChanged",
+        "OrderOnlyMissing"
+      ]
+    },
+    "ExplainReportV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "npkmakeVersion",
+        "buildFile",
+        "evalMode",
+        "exitCode",
+        "decisions"
+      ],
+      "properties": {
+        "npkmakeVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "buildFile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evalMode": {
+          "$ref": "#/$defs/EvalMode"
+        },
+        "exitCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "target",
+              "reason",
+              "executed",
+              "durationUs"
+            ],
+            "properties": {
+              "target": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "$ref": "#/$defs/RebuildReason"
+              },
+              "executed": {
+                "type": "boolean"
+              },
+              "durationUs": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "WorkspaceConfigV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "toolchain",
+        "scheduler"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "const": "npkmake"
+        },
+        "toolchain": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "llvm",
+            "primary_triple",
+            "datalayout",
+            "z3"
+          ],
+          "properties": {
+            "llvm": {
+              "type": "string",
+              "const": "20.1.8"
+            },
+            "primary_triple": {
+              "type": "string",
+              "const": "x86_64-unknown-linux-gnu"
+            },
+            "datalayout": {
+              "type": "string",
+              "minLength": 10
+            },
+            "z3": {
+              "type": "string",
+              "const": "4.16.0"
+            }
+          }
+        },
+        "scheduler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "default_output_sync",
+            "delete_on_error",
+            "jobserver_style",
+            "max_var_expand_depth"
+          ],
+          "properties": {
+            "default_output_sync": {
+              "type": "string",
+              "enum": [
+                "target",
+                "line",
+                "none"
+              ]
+            },
+            "delete_on_error": {
+              "type": "boolean"
+            },
+            "jobserver_style": {
+              "type": "string",
+              "enum": [
+                "fifo",
+                "pipe"
+              ]
+            },
+            "max_var_expand_depth": {
+              "type": "integer",
+              "minimum": 32,
+              "maximum": 4096
+            }
+          }
+        }
+      }
+    }
+  }
+}
