@@ -2,6 +2,30 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nitpick.dev/schemas/npkmake-contracts.schema.json",
   "title": "npkmake Contracts Schema v1",
+  "description": "Named entry points: ExplainReportV1, GraphReportV1, ChromeTraceV1, and WorkspaceConfigV1 under the key workspace_config. A reader validates against the one it expects; the root accepts any of them.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ExplainReportV1"
+    },
+    {
+      "$ref": "#/$defs/GraphReportV1"
+    },
+    {
+      "$ref": "#/$defs/ChromeTraceV1"
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspace_config"
+      ],
+      "properties": {
+        "workspace_config": {
+          "$ref": "#/$defs/WorkspaceConfigV1"
+        }
+      }
+    }
+  ],
   "$defs": {
     "DiagSeverity": {
       "type": "string",
@@ -12,50 +36,127 @@
         "Fatal"
       ]
     },
-    "EvalMode": {
+    "BuildFileKind": {
       "type": "string",
       "enum": [
-        "NativeHash",
-        "MakefileCompat",
-        "MakefileHash"
+        "Npkfile",
+        "Makefile"
+      ]
+    },
+    "EvalMode": {
+      "description": "Doc 00, section 2. An Npkfile is always Hash.",
+      "type": "string",
+      "enum": [
+        "Gnu",
+        "Hash"
       ]
     },
     "EdgeKind": {
       "type": "string",
       "enum": [
-        "NormalPrereq",
+        "Normal",
         "OrderOnly",
-        "DepfileHeader",
-        "ProofObligation"
+        "Discovered"
+      ]
+    },
+    "NodeKind": {
+      "type": "string",
+      "enum": [
+        "File",
+        "Phony",
+        "Join"
       ]
     },
     "RebuildReason": {
+      "description": "Doc 02, section 3, in the order in which they are tested. The last three are for Gnu mode.",
       "type": "string",
       "enum": [
         "UpToDate",
         "EarlyCutoffHit",
         "AlwaysMakeFlag",
         "PhonyTarget",
+        "PhonyPrerequisite",
+        "NoRecord",
         "OutputMissing",
-        "InputDigestChanged",
-        "DepfileHeaderChanged",
-        "CommandArgvChanged",
-        "TrackedEnvChanged",
-        "ToolBinaryChanged",
-        "OrderOnlyMissing"
+        "OutputChanged",
+        "RecipeChanged",
+        "EnvironmentChanged",
+        "ToolChanged",
+        "InputChanged",
+        "DiscoveredInputChanged",
+        "PrerequisiteNewer",
+        "PrerequisiteMade",
+        "DoubleColonWithoutPrerequisites"
       ]
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "severity",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^NPKMAKE-[A-Z]+-[0-9]{3}$"
+        },
+        "severity": {
+          "$ref": "#/$defs/DiagSeverity"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "place": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     },
     "ExplainReportV1": {
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "report",
         "npkmakeVersion",
         "buildFile",
+        "buildFileKind",
         "evalMode",
         "exitCode",
-        "decisions"
+        "decisions",
+        "diagnostics"
       ],
       "properties": {
+        "report": {
+          "const": "explain"
+        },
         "npkmakeVersion": {
           "type": "string",
           "minLength": 1
@@ -63,6 +164,9 @@
         "buildFile": {
           "type": "string",
           "minLength": 1
+        },
+        "buildFileKind": {
+          "$ref": "#/$defs/BuildFileKind"
         },
         "evalMode": {
           "$ref": "#/$defs/EvalMode"
@@ -88,13 +192,227 @@
                 "type": "string",
                 "minLength": 1
               },
+              "outputs": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
               "reason": {
                 "$ref": "#/$defs/RebuildReason"
+              },
+              "detail": {
+                "description": "The input, variable or tool that differs.",
+                "type": "string"
+              },
+              "toolsKnown": {
+                "description": "False when a shell recipe may call programs that aren't in the key.",
+                "type": "boolean"
               },
               "executed": {
                 "type": "boolean"
               },
+              "exitCode": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "durationUs": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          }
+        }
+      }
+    },
+    "GraphReportV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report",
+        "npkmakeVersion",
+        "buildFile",
+        "goals",
+        "nodes",
+        "edges"
+      ],
+      "properties": {
+        "report": {
+          "const": "graph"
+        },
+        "npkmakeVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "buildFile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "goals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "names"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "$ref": "#/$defs/NodeKind"
+              },
+              "names": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "hasRecipe": {
+                "type": "boolean"
+              },
+              "place": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "file",
+                  "line"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "line": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "to",
+              "kind"
+            ],
+            "properties": {
+              "from": {
+                "description": "The node that needs the other.",
+                "type": "integer",
+                "minimum": 0
+              },
+              "to": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "$ref": "#/$defs/EdgeKind"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ChromeTraceV1": {
+      "description": "The file of --trace-file.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "cat",
+          "ph",
+          "ts",
+          "dur",
+          "pid",
+          "tid",
+          "args"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cat": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ph": {
+            "const": "X"
+          },
+          "ts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dur": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "reason",
+              "exitCode",
+              "utimeUs",
+              "stimeUs",
+              "maxRssKb"
+            ],
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/RebuildReason"
+              },
+              "exitCode": {
+                "type": "integer"
+              },
+              "utimeUs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "stimeUs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRssKb": {
                 "type": "integer",
                 "minimum": 0
               }
@@ -159,6 +477,7 @@
               "enum": [
                 "target",
                 "line",
+                "recurse",
                 "none"
               ]
             },
@@ -166,11 +485,7 @@
               "type": "boolean"
             },
             "jobserver_style": {
-              "type": "string",
-              "enum": [
-                "fifo",
-                "pipe"
-              ]
+              "const": "fifo"
             },
             "max_var_expand_depth": {
               "type": "integer",

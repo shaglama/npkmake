@@ -1,43 +1,146 @@
 # 01 — `Npkfile` Native DSL, `Makefile` Compatibility Frontend & Variable Engine
 
-## 1. Native `Npkfile` Ergonomics (Zero Whitespace Traps, Built-In Nitpick Rules)
+## 1. The `Npkfile`
 
-When `Npkfile` is present (and `-f` does not point at a `Makefile`), `npkmake` parses clean, brace-delimited declarative targets and built-in Nitpick/C/ASM toolchain helpers:
+### 1.1 Example
 
 ```hcl
-let NPKC  := ".nitpick/build/npkc"
-let NPKLD := "build/npkld"
-let FLAGS := "--extra-picky=no-wildx"
+let NPKC   := ".nitpick/build/npkc"
+let LINKER := "ld.lld"
 
-# First-class out-of-tree Nitpick executable rule with automatic Z3 --elide proof caching:
-npk_binary "build/npkasm" {
-    entry   = "src/npkasm.npk"
-    opt     = "-O2"
-    elide   = true          # runs `npkc --obligations`, caches Z3 verdicts in `.npkmake/proofs`, passes `--elide`!
-    linker  = NPKLD
+npk_binary "build/hello" {
+    entry    = "src/hello.npk"
+    compiler = NPKC
+    opt      = "-O2"
+    linker   = LINKER
+    tools    = [".nitpick/lib/"]
 }
 
-rule "test" : ["build/npkasm"] @phony {
-    run "python3 -Werror -B tests/diff_nasm.py"
+rule "gen/table.h" : ["tools/gen.py", "data/table.txt"] {
+    tools = ["/usr/bin/python3"]
+    run ["python3", "-I", "tools/gen.py", "data/table.txt", "gen/table.h"]
+}
+
+rule "test" : ["build/hello"] @phony {
+    shell "./build/hello | cmp - tests/hello.expected"
 }
 ```
 
-## 2. POSIX 2024 / GNU Make 4.4 `Makefile` Compatibility Subset
+### 1.2 Grammar
 
-Engineered against every `Makefile` in `npkcee`'s `tests/projects.sh` (`lua`, `lz4`, `xxhash`, `qoi`, `chibicc`, `tinycc`, `zlib`, `libtommath`, `quickjs`, `redis`, `noom`):
-- **Variable Flavors & Precedence**:
-  - Flavors: `=` (recursive, evaluated at use with iterative cycle detector capped at depth `256`), `:=` & `::=` (simple immediate), `?=` (conditional), `+=` (append preserving target's existing flavor), `!=` (immediate shell output).
-  - Precedence: `override` > CLI `VAR=VAL` > `-e` Environment > File Assignment > Default Environment > Built-ins (`MAKE` always points to the running `npkmake` binary path so `$(MAKE)` sub-invocations inherit the jobserver!).
-- **Rule Kinds & Automatic Variables**:
-  - Explicit multi-target rules, double-colon `::` rules, `%` pattern rules (`%.o: %.c`, shortest-stem / declaration-order match), static pattern rules (`$(OBJS): %.o: %.c`), and legacy suffix rules (`.c.o:`).
-  - Automatic variables: `$@`, `$<`, `$^` (deduplicated preserving order), `$+` (un-deduplicated), `$?` (changed prerequisites), `$*` (matched stem), `$(@D)`, `$(@F)`, `$(<D)`, `$(<F)`.
-  - Order-only prerequisites (`target: normal_prereqs | order_only_dirs`) and special targets (`.PHONY`, `.DELETE_ON_ERROR`, `.PRECIOUS`, `.ONESHELL`, `.SILENT`, `.NOTPARALLEL`, `.DEFAULT_GOAL`, `.SUFFIXES`).
-- **Conditionals, Includes & 26 Core Functions**:
-  - Iterative conditional stack (`ifdef`, `ifndef`, `ifeq`, `ifneq`, `else`, `else ifeq`, `endif`) and `include` / `-include` / `sinclude`.
-  - Functions: `wildcard` (always byte-sorted!), `patsubst`, `subst`, `filter`, `filter-out`, `addprefix`, `addsuffix`, `dir`, `notdir`, `basename`, `abspath`, `realpath`, `firstword`, `lastword`, `word`, `words`, `sort`, `strip`, `if`, `or`, `and`, `call`, `foreach`, `shell`, `info`, `warning`, `error`.
+```
+file     = { let | rule | binary | default } ;
+let      = "let" NAME ":=" expr ;
+default  = "default" strlist ;
+rule     = "rule" outputs ":" strlist { "@phony" | "@precious" } "{" { attr | step } "}" ;
+outputs  = STRING | "[" STRING { "," STRING } "]" ;
+binary   = "npk_binary" STRING "{" { attr } "}" ;
+attr     = NAME "=" expr ;
+step     = "run" strlist | "shell" STRING ;
+expr     = term { "+" term } ;           (* joins two strings, or two lists *)
+term     = STRING | NAME | strlist | "glob" "(" STRING ")" | "env" "(" STRING ")" ;
+strlist  = "[" [ expr { "," expr } [ "," ] ] "]" ;
+STRING   = '"' { char | '\"' | '\\' | '\n' | '\t' | "${" NAME "}" } '"' ;
+```
 
-## 3. GCC / Clang / `npkcee` / `npkasm` `-MMD` Depfile Parser (`src/parse/depfile.npk`)
+- White space and `#` comments may stand between any two tokens. A newline has no meaning.
+- A name is given a value once, before it's used. There's no recursion, so nothing can loop.
+- `run` starts the program with exactly these arguments and no shell. `shell` gives the text to `/bin/sh -e -c`. Steps of a rule run in order and stop at the first failure.
+- Attributes of a rule: `tools`, `env` (names passed on), `depfile`, `order_only`, `cwd`. An unknown attribute is an error.
+- `glob` takes `*`, `?` and `[...]` within one path part, and `**` for any number of them. Its result is sorted as bytes, and each name occurs once. Names that start with `.` need the pattern to say so.
+- `env("X")` reads a variable while the file is read and records it: the rules that use the value change with it.
+- A path is relative to the `Npkfile`'s directory. A path outside it is allowed as an input or a tool, and an error as an output unless the rule has `outside = true`.
 
-Parses `.d` files generated by `-MD`/`-MMD -MF out.o.d`:
-- Handles `\`-escaped spaces in paths (`foo\ bar.h`), `$$` literal dollar signs, `\`-`\n` continuations, multiple colon targets, and `-MP` empty phony header lines.
-- **Deleted-Header Resilience**: If `foo.o.d` lists `old_header.h` which was deleted or renamed on disk, `npkmake` does *not* abort with `"No rule to make target old_header.h"`—it marks `foo.o` dirty (`DepfileHeaderChanged`) so the compiler re-runs and emits an updated `.d` file!
+### 1.3 `npk_binary`
+
+It becomes three ordinary nodes: `npkc entry -o X.ll`, `llc` to `X.o`, and the link with `npkrt.o`. Their command lines are those in Nitpick's build reference for the pinned release. **Which source files count** is a question the compiler must answer, because an `.npk` file names others. Until `npkc` can write a depfile, the inputs are every `*.npk` file below the entry's directory and below the directories in `tools`. That's more than needed and never too little; early cutoff keeps the cost to one compile.
+
+With `elide = true` the nodes of doc 02 §5 stand before the first one. Until that open point is settled, `elide = true` is an error that says so.
+
+## 2. The `Makefile` frontend
+
+**The reference is GNU Make 4.4.1** as a pinned program, and POSIX 2024 where `--posix` is given. "Compatible" means the subset in this section, and what's outside is **refused by name** with the line, and never skipped.
+
+Before the parser is written, `WP-12` counts which features the pinned corpus (doc 04 §3) uses. The lists here are the starting point, and a feature that the corpus needs is added to them first.
+
+### 2.1 Variables
+
+A variable has two separate properties. The reviewed plan mixed them in one list.
+
+| Property | Values |
+| :--- | :--- |
+| **Flavor**: when is the value expanded? | recursive, simple |
+| **Origin**: who set it, and so who wins? | from weak to strong: default, environment, file, environment with `-e`, command line, override; and automatic |
+
+The operators set both:
+
+| Assignment | What it does |
+| :--- | :--- |
+| `=` | Recursive. Expanded at each use. |
+| `:=`, `::=` | Simple. Expanded now. |
+| `:::=` | Expanded now, `$` doubled, stored as recursive. |
+| `?=` | If the variable isn't defined, the same as `=`. So its flavor is recursive. |
+| `+=` | Adds a space and the text. Recursive stays recursive and the text isn't expanded; simple stays simple and the text is expanded now; undefined acts as `=`. |
+| `!=` | Runs the shell now, turns newlines into spaces, and stores the result as a **recursive** variable. GNU Make's `$(flavor V)` says `recursive`: tried. |
+| `define` … `endef` | A value with newlines, with any of the operators above. |
+
+- A stronger origin isn't replaced by a weaker one, except with `override`. `undefine` follows the same rule.
+- Values that belong to a target or a pattern (`prog: CFLAGS = -g`) hold for the target and its prerequisites, unless `private`.
+- `export`, `unexport` and `.EXPORT_ALL_VARIABLES` say what recipes get. A variable from the environment is passed on with the file's new value.
+- **`MAKE`** has the running program's path as its default, and a user may override it like any other variable: `make MAKE=foo` gives `foo`, tried. `MAKELEVEL`, `MAKEFLAGS`, `MAKECMDGOALS`, `CURDIR`, `SHELL` and `.SHELLFLAGS` have GNU's rules, and `SHELL` from the environment isn't used.
+- A variable that names itself is an error with the chain of names (`Recursive variable ... references itself`). The depth of expansion is limited to 256 besides, and that's `npkmake`'s own limit.
+
+### 2.2 Functions
+
+37 are provided:
+
+`subst patsubst strip findstring filter filter-out sort word wordlist words firstword lastword` (12) · `dir notdir suffix basename addsuffix addprefix join wildcard realpath abspath` (10) · `if or and foreach call value eval origin flavor shell` (10) · `error warning info` (3) · `let intcmp` (2, new in 4.4)
+
+`file`, `guile` and `load` are refused by name in the first release.
+
+- **`wildcard`**: the result for each pattern is sorted as bytes, the patterns keep their order, and a name that two patterns match appears twice. `$(wildcard *.c a*)` in a directory with `a.c`, `ab` and `b.c` is `a.c b.c a.c ab`: tried.
+- `sort` sorts as bytes and drops repeats. `shell` sets `.SHELLSTATUS`.
+- Arguments are split at commas before expansion, at the level of the function's own parentheses. Leading white space of the first argument goes, as GNU Make has it.
+
+### 2.3 Rules
+
+- Explicit rules with one or more targets, grouped targets (`&:`), double-colon rules, static patterns, pattern rules, suffix rules, order-only prerequisites after `|`, target variables, `VPATH` and `vpath`, `.SECONDEXPANSION`.
+- Automatic variables: `$@ $< $^ $+ $? $* $| $%`, and their `D` and `F` forms.
+- Special targets: `.PHONY .DELETE_ON_ERROR .PRECIOUS .INTERMEDIATE .SECONDARY .NOTINTERMEDIATE .ONESHELL .SILENT .IGNORE .NOTPARALLEL .WAIT .SUFFIXES .DEFAULT .POSIX .EXPORT_ALL_VARIABLES`. **`.DEFAULT_GOAL` is a variable** and not a target.
+- Archive members (`lib.a(x.o)`) are refused by name in the first release.
+- Built-in rules and variables: those for C and assembly (`%.o: %.c`, `%: %.o`, `%: %.c`, `%.o: %.s`, `%.o: %.S`, and `CC CFLAGS CPPFLAGS LDFLAGS LDLIBS AR ARFLAGS COMPILE.c LINK.c`), written out in one file of the source. `-r` and `-R` turn them off. A Makefile that leans on another built-in rule gets "no rule", as it would with `-r`.
+
+**The search for a pattern rule**, for a target without a recipe of its own:
+
+1. Take all pattern rules whose target pattern matches, in the order of the file, with the match-anything rules only when they're terminal or the target has no other. Sort them by the length of the stem, shortest first; equal ones keep their order.
+2. **First round:** the first rule all of whose prerequisites exist or are named as a target or prerequisite somewhere in the Makefile wins.
+3. **Second round:** only if none did, the same with prerequisites that could be made by another pattern rule. A rule is used at most once in one chain.
+4. Files made in the middle of a chain are intermediate: they're deleted at the end, and one that's missing doesn't by itself cause work, unless `.SECONDARY` or `.PRECIOUS` says otherwise.
+
+So a rule with a longer stem whose prerequisite exists wins over one with a shorter stem that needs a chain. Tried with `%.o: %.x`, `f%.o: %.y`, `%.y: %.z` and the files `foo.x` and `oo.z`: the first rule is used.
+
+### 2.4 Text
+
+- Lines are joined at `\` and newline: outside recipes the two and the white space around become one space; inside a recipe they stay, and the shell sees them. `#` starts a comment outside recipes, and `\#` doesn't.
+- **A recipe line starts with a TAB**, or with the character in `.RECIPEPREFIX`. A line with spaces there is an error as in GNU Make (`missing separator`), and the message adds the line number, that it starts with spaces and that a TAB is due. Accepting spaces was in the reviewed plan; it would let a Makefile pass here that no other `make` can read, and what's a recipe and what isn't would be a guess. `Npkfile` is the way out of the TAB.
+- Conditionals `ifdef ifndef ifeq ifneq else endif` with `else ifeq` and so on, on a stack of at most 10,000. They're decided while reading, and lines in a branch that isn't taken aren't parsed beyond counting.
+- `include`, `-include`, `sinclude`: a file that's missing is remembered, all rules are read, and an attempt is made to build each included file. If one changed, the whole Makefile is read again from the start, with `MAKE_RESTARTS` counted. More than 100 restarts is an error of ours.
+
+## 3. Depfiles
+
+Two roads, with different rules.
+
+**In a `Makefile`** a depfile is an included Makefile and has only GNU Make's rules. A header that's gone and has no line of its own is an error, exit 2; with `-MP`'s line for it, it's fine: both tried. This isn't softened, because the same Makefile must do the same thing under both programs.
+
+**In an `Npkfile`** `depfile = "x.d"` names a file that a recipe writes and `npkmake` reads as doc 02 §3 says. The reader takes what these producers write:
+
+| Producer | What it writes |
+| :--- | :--- |
+| GCC and Clang, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | Tried with GCC 13.3 and Clang 18.1.3: a space as `\ `, `#` as `\#`, `$` as `$$`; several targets before the colon; long lines continued with `\` and a newline; with `-MP` one `name:` line for each header. The two gave the same bytes for the prerequisites. |
+| `npkcee`, `npkasm` | The same form. Each project's gate for it is the authority, and the fixtures are files that they wrote. |
+
+- `\` before any other character is that character itself, so a Windows path isn't changed. Backslashes before a space count in pairs, as GNU Make reads them.
+- `-MT` writes its text without escapes, so a name with a space there can't be read back. That's an error with the hint to use `-MQ`.
+- A target in the file that isn't the rule's output is an error: the file belongs to somebody else.
+- Bytes from 0x80 on are passed through. A NUL, a colon that's missing and a file of over 64 MiB are errors.
+- A name is compared after `./` and `//` are taken out. `..` stays, since a symbolic link can make it mean something else.

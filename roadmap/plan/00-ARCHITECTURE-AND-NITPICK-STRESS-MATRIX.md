@@ -1,58 +1,113 @@
 # 00 — `npkmake` Architecture, Nitpick Stdlib/Syscall Audit & Stress Matrix
 
-## 1. Nitpick Standard Library Reuse & Exact Linux x86-64 Syscall Delta
+## 1. What Nitpick's library gives, and what's missing
 
-Auditing Nitpick's `lib/` (`3f8b455`) confirms that Nitpick's standard library already provides hardened, zero-libc foundations for a build tool:
-- **`lib/nhash.npk`**: Pure-Nitpick FIPS 180-4 SHA-256 (`sha256_bytes`, `sha256_hex`) using `uint64` widened sums + `=>! uint32` truncation.
-- **`lib/nfs.npk`**: `RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS` (`openat2` 437) sandboxed `open_beneath`/`create_beneath`, `rename_at` (`renameat2` 316), `unlink_at` (263), and byte-sorted deterministic `dir_list` (`getdents64` 217).
-- **`lib/nproc.npk`**: `ProcArgs`, `@npk_clone_exec` child spawning, `pidfd` tracking, linear-doubling `Cap` stdout/stderr buffers (which solved a 17-minute O(n^2) concatenation bottleneck in `npkg`), and infallible `proc_reap` `defer` cleanup.
-- **`src/sys_ext.npk` (Exact Linux x86-64 Syscalls Added by `npkmake`)**:
-  - `SYS_POLL = 7` (single-threaded event multiplexing across child pipes, `pidfd`s, jobserver FIFO, and `signalfd4`),
-  - `SYS_RT_SIGPROCMASK = 14` + `SYS_SIGNALFD4 = 289` (race-free `SIGINT`/`SIGTERM`/`SIGCHLD` delivery),
-  - `SYS_WAIT4 = 61` (reaping children with `struct rusage` `ru_utime`, `ru_stime`, and `ru_maxrss` for `--trace=build.json`),
-  - `SYS_KILL = 62` + `SYS_SETPGID = 109` (process-group isolation & clean `kill(-pgid, SIGTERM)` teardown on Ctrl-C or recipe failure),
-  - `SYS_MKNODAT = 259` (`S_IFIFO | 0600` for GNU Make 4.4 named-FIFO jobservers; Linux x86-64 has no separate `mkfifoat` syscall),
-  - `SYS_NEWFSTATAT = 262` & `SYS_STATX = 332` (`STATX_BASIC_STATS` nanosecond `stx_mtime` + `(stx_dev_major, stx_dev_minor, stx_ino, stx_size)` metadata stamps).
+Read in the pinned Nitpick's `lib/` and run-time floor. Each line is a fact about the present source and is checked again when the pin moves.
 
-## 2. Dual-Frontend Pipeline & CLI Exit Codes (`0` / `1` / `2` / `3`)
+| Module | Use | What it doesn't do |
+| :--- | :--- | :--- |
+| `lib/nhash.npk` | SHA-256 of bytes in memory | It has no form that takes a file in pieces. Files are hashed in pieces here, with NIST's vectors and a file over 4 GiB as tests. |
+| `lib/nfs.npk` | Sorted directory lists; create, rename and unlink below a directory | `open_beneath` refuses `..`, absolute paths and links that lead out. That's right for `.npkmake/`. It can't open `/usr/include/stdio.h` or `../common.mk`, which depfiles and Makefiles name. Inputs are opened with plain `openat`. |
+| `lib/nproc.npk` | Starts a child, collects its output, waits with a deadline | Standard input is always `/dev/null`; no process group; no way to reset the signal mask; no `rusage`; the output is a pipe for each stream. So `npkmake` starts its jobs itself (doc 03 §2) with the same floor primitive. |
+| The floor's `clone_exec` | The only way to start a process | **At most 64 children at once.** The child gets descriptors 0 to 2 and maybe 3, dies with its parent, and can't gain privileges. |
+
+**System calls added in `src/sys/sys_ext.npk`** (Linux x86-64 numbers):
+
+| Call | Number | For |
+| :--- | :---: | :--- |
+| `poll` | 7 | waiting for pipes, `pidfd`s, the server and signals |
+| `rt_sigaction`, `rt_sigprocmask` | 13, 14 | blocking signals; undoing it in the launcher |
+| `execve` | 59 | the launcher |
+| `wait4` | 61 | a job's end with `rusage` |
+| `kill` | 62 | a signal to a process group |
+| `fcntl` | 72 | `F_GETFD`, `F_GETFL` |
+| `flock`, `fsync` | 73, 74 | the state file, output of two processes |
+| `chdir` | 80 | `-C` |
+| `setpgid`, `getpgid` | 109, 121 | a job's process group |
+| `mknodat` | 259 | the FIFO (`S_IFIFO`) |
+| `signalfd4` | 289 | signals in the `poll` loop |
+| `renameat2` | 316 | commits; `lib/nfs.npk` has it already |
+| `statx` | 332 | stamps, with the mask that was filled in |
+
+`sys` checks no argument for us, so each call has one wrapper with types, and a test for its error returns.
+
+## 2. Two frontends, two ways to decide
 
 ```
-Npkfile (Native) or Makefile (Compat) + CLI VAR=VAL + -MMD .d Depfiles
-  -> Variable & Function Evaluator -> Target/Rule Graph + Kahn/Tarjan Cycle Gate
-  -> Verifying-Trace Causality Engine (statx fast-path -> SHA-256 + argv + env + tool_hash)
-  -> Poll + Signalfd4 Parallel Scheduler <-> GNU Make 4.4 FIFO/Pipe Jobserver
-  -> Early-Cutoff Output Re-Hash + Atomic .npkmake/state & Z3 .npkmake/proofs Commit
+Npkfile, or Makefile with command-line variables
+  -> variables and rules -> pattern search -> graph -> cycle check
+  -> hash mode: key and trace (doc 02)   or   gnu mode: timestamps
+  -> scheduler and jobserver (doc 03)
+  -> outputs hashed, state committed, reports
 ```
-- Exit codes: `0` all goals up-to-date/built; `1` recipe failure, missing prerequisite, or `-q` out-of-date check; `2` syntax error, dependency cycle, CLI usage error, or pinned toolchain hash mismatch; `3` internal `npkmake` defect (`failsafe`).
+
+| | `gnu` mode | `hash` mode |
+| :--- | :--- | :--- |
+| Chosen for | a `Makefile` | an `Npkfile`, always; a `Makefile` with `--hash` |
+| A target runs when | a normal prerequisite is newer, it's missing, or it's phony | its key differs (doc 02 §3) |
+| A changed command, environment or compiler | isn't noticed, as in GNU Make | runs the target |
+| Early cutoff | no | yes |
+| State file | none | `.npkmake/state` |
+| A cycle | the edge is dropped with GNU's message | an error |
+| Output | not collected unless `-O` | `-Otarget` |
+| Half-made outputs after a failure | kept unless `.DELETE_ON_ERROR` | deleted |
+
+So a `Makefile` does under `npkmake` what it does under GNU Make, faults included, and the better behaviour is one option or an `Npkfile` away. The differences that stay in `gnu` mode are listed here and nowhere else: at most 64 jobs, no archive members, the built-in rules of doc 01 §2.3 only, `/dev/null` as standard input, no `sudo` inside a recipe, a clearer text for a line without its TAB.
+
+`npkmake` looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. `-f` names a file; a name that ends in `Npkfile` or `.npkfile` is read as one, and any other as a Makefile. `--npkfile` and `--makefile` decide it where the name doesn't.
+
+### Exit codes
+
+| Code | `gnu` mode, as GNU Make | `hash` mode |
+| :---: | :--- | :--- |
+| 0 | All goals are up to date | the same |
+| 1 | Only with `-q`: something isn't up to date | with `-q`: something isn't up to date; else: a recipe failed or a file is missing |
+| 2 | Any error: a recipe failed, no rule for a file, wrong syntax, wrong option | wrong syntax, cycle, wrong option, a pinned tool with another digest |
+| 3 | A defect in `npkmake` | the same |
+
+Tried with GNU Make: a failed recipe and a missing prerequisite give 2, `-q` with work to do gives 1, a cycle alone gives 0.
+
+### Command line
+
+| Options | |
+| :--- | :--- |
+| As GNU Make | `-B -C -e -f -h -i -I -j -k -l -n -o -O -p -q -r -R -s -S -t -v -w -W --no-print-directory --warn-undefined-variables --posix --eval` and `NAME=VALUE`; short ones may be joined, long names are accepted |
+| Ours | `--hash`, `--npkfile`, `--makefile`, `--explain`, `--explain-file=PATH`, `--graph=dot`, `--graph=json`, `--trace-file=PATH`, `--rehash`, `--fresh-proofs`, `--strict-tools` |
+
+Each GNU option in the table is in the comparison (doc 04 §2). An unknown option is exit 2. Options reach a sub-make through `MAKEFLAGS`: first the joined single letters without a dash, then the long ones, then ` -- ` and the variables. For `make -k -j3 V=1` it's `k -j3 --jobserver-auth=... -- V=1`: tried.
 
 ## 3. Frozen 12-Port Catalog (`PORT-01`..`PORT-12`)
 
+"Frozen" begins when the thin path runs (doc 05, `AT-25`). Until then a port may change with its first user.
+
 | Port ID | Contract Module / Interface | Owner WP | Primary Path |
 | :--- | :--- | :--- | :--- |
-| `PORT-01` | `HandlesAndDagSpecV1` (`FileId`..`ProofId`, `EvalMode`, `RebuildReason`) | `WP-01` | `src/contracts/handles.npk` |
+| `PORT-01` | `HandlesAndDagSpecV1` (`FileId`..`ProofId`, `StatStamp`, `EvalMode`, `Flavor`, `Origin`, `RebuildReason`) | `WP-01` | `src/contracts/handles.npk` |
 | `PORT-02` | `DiagAndSessionV1` (`NPKMAKE-*` catalog, CLI config, single `Session`) | `WP-02` | `src/contracts/session.npk` |
-| `PORT-03` | `LinuxSysExtV1` (`statx`, `wait4_rusage`, `mknodat_fifo`, `poll`, `signalfd4`) | `WP-06` | `src/sys/sys_ext.npk` |
-| `PORT-04` | `StringInternAndVarEngineV1` (`=`, `:=`, `::=`, `?=`, `+=`, `!=`, 26 Make funcs) | `WP-09` | `src/eval/vars.npk` |
-| `PORT-05` | `MakefileAndNpkfileParserV1` (`Npkfile` blocks, `Makefile` rules/conditionals) | `WP-13` | `src/parse/makefile.npk` |
-| `PORT-06` | `GccDepfileParserV1` (`-MMD -MF .d` escaped whitespace & header edges) | `WP-15` | `src/parse/depfile.npk` |
-| `PORT-07` | `DagTopoAndCycleFinderV1` (pattern stem resolver, Kahn topo, Tarjan cycle path) | `WP-18` | `src/graph/topo.npk` |
-| `PORT-08` | `VerifyingTraceStateCacheV1` (`statx`+SHA-256 ledger, `tool_hash`, early cutoff) | `WP-21` | `src/cache/state.npk` |
-| `PORT-09` | `NitpickZ3ProofLedgerV1` (out-of-tree `--obligations` -> parallel Z3 -> `--elide`) | `WP-23` | `src/cache/proof.npk` |
-| `PORT-10` | `PosixJobserverProtocolV1` (GNU Make 4.4 `fifo:PATH` & `R,W` master/client) | `WP-26` | `src/sched/jobserver.npk` |
-| `PORT-11` | `ParallelPollSchedulerV1` (`poll` loop, `-Otarget` `Cap` sync, `.DELETE_ON_ERROR`) | `WP-28` | `src/sched/scheduler.npk` |
-| `PORT-12` | `ExplainGraphAndChromeTraceV1` (`--explain`, `--graph=dot/json`, `--trace=json`) | `WP-30` | `src/report/trace_json.npk` |
+| `PORT-03` | `LinuxSysExtV1` (the calls of §1) | `WP-06` | `src/sys/sys_ext.npk` |
+| `PORT-04` | `VarEngineV1` (doc 01 §2.1) | `WP-09` | `src/eval/vars.npk` |
+| `PORT-05` | `RuleTableV1` (rules as both parsers write them) | `WP-13` | `src/parse/makefile.npk` |
+| `PORT-06` | `DepfileParserV1` (doc 01 §3) | `WP-15` | `src/parse/depfile.npk` |
+| `PORT-07` | `GraphV1` (nodes, edges, order, cycles) | `WP-18` | `src/graph/topo.npk` |
+| `PORT-08` | `TraceStoreV1` (doc 02 §2 to §4) | `WP-21` | `src/cache/state.npk` |
+| `PORT-09` | `SolverAnswerCacheV1` (doc 02 §5.3) | `WP-23` | `src/cache/proof.npk` |
+| `PORT-10` | `JobserverV1` (doc 03 §3) | `WP-26` | `src/sched/jobserver.npk` |
+| `PORT-11` | `SchedulerV1` (doc 03) | `WP-28` | `src/sched/scheduler.npk` |
+| `PORT-12` | `ReportsV1` (`--explain`, `--graph`, `--trace-file`) | `WP-30` | `src/report/trace_json.npk` |
 
-## 4. Top 10 Make / Ninja Failure Modes Eliminated by `npkmake`
+One name for one thing: the digest of a tool is `toolSha256` in reports and `tool_sha256` in the source.
 
-| Classic Build-Tool Trap | Symptom in Make / Ninja | `npkmake` Engineered Solution |
+## 4. Known traps
+
+| Trap | What happens elsewhere | Here |
 | :--- | :--- | :--- |
-| **TAB vs 4-space `missing separator`** | Fatal parse error on invisible whitespace | `Npkfile` uses indentation-agnostic `{ ... }` / block recipes; `Makefile` mode accepts consistent 4-space recipes (warning if mixed) unless `--posix` is set. |
-| **Stale binaries after `CFLAGS` or compiler change** | Changing `-O2` to `-O0` or rebuilding `npkcee` skips `.o` rebuilds | Hashes full command `argv`, tracked `env`, and resolved `argv[0]` compiler binary SHA-256 in `.npkmake/state`. |
-| **Unnecessary downstream relinks after comment edit** | Touching a comment in `a.c` relinks the entire world | **Early Cutoff**: re-hashes regenerated `.ll`/`.o`; if SHA-256 matches prior build, prunes downstream rebuilds (`early-cutoff hit`). |
-| **Locale/filesystem-dependent `$(wildcard *.c)`** | Non-reproducible link order across ext4 / tmpfs / machines | Delegates to `lib/nfs.npk` `dir_list`, which byte-sorts every directory scan deterministically. |
-| **Half-written corrupt `.o` left after `SIGINT` / crash** | Second `make` sees fresh `mtime` on truncated `.o` and fails at link | `.DELETE_ON_ERROR` is **on by default**: failed or signaled jobs `unlinkat` outputs before releasing jobserver tokens. |
-| **Garbled interleaved `-j8` compiler errors** | Interleaved lines across 8 parallel `npkcee` invocations | Default `-Otarget` captures per-job stdout/stderr into `nproc` linear `Cap` buffers and flushes atomically on job completion. |
-| **Recursive `make` `N * M` fork-bomb** | Sub-make spawns `-j8` inside `-j8` = 64 processes | Speaks native GNU Make 4.4 `fifo:PATH` and `R,W` jobserver as both master and client (`0 <= held_tokens <= N - 1`). |
-| **1-second `mtime` race on fast filesystems** | Newly generated header has same second timestamp as stale `.o` | Combines `statx` nanosecond `tv_nsec` stamps with 256-bit SHA-256 content digests. |
-| **Opaque rebuilds ("why did everything recompile?")** | Hours lost debugging `.PHONY` or timestamp cascades | `--explain` logs exact `RebuildReason` (`ToolBinaryChanged`, `CommandArgvChanged`, `DepfileHeaderChanged`, etc.) per target. |
-| **`npkg` blocked outside Nitpick's own repo** | `"runtime/npkrt.ll could not be read for the allowlist"` | Native `npk_binary` rule in `Npkfile` runs `npkc` -> `opt` -> `llc` -> `npkld`/`ld.lld` + cached Z3 `--obligations` -> `--elide` out of tree! |
+| TAB or spaces | `missing separator` | An `Npkfile` has no such rule. A `Makefile` keeps GNU's, with a clearer message. |
+| Stale files after a change of `CFLAGS` or of the compiler | Make looks at times only. Ninja does record the command. | `hash` mode has the command, environment and tools in the key. `gnu` mode is as Make. |
+| Relinking after a change of a comment | Everything that depends on the object runs | Early cutoff, `hash` mode. With debug information a comment can move line numbers and so change the object; then the link does run, rightly. |
+| Order of `$(wildcard)` | Depends on the file system in GNU Make before 4.3 | Sorted for each pattern, as in GNU Make since 4.3. |
+| Half-written outputs after a stop | The next run takes them for finished | Deleted; and if that didn't happen, the trace doesn't fit them. |
+| Mixed-up output of parallel jobs | Lines of several jobs in each other | `-Otarget` |
+| Sub-makes multiply jobs | 8 times 8 processes | One server for the whole tree |
+| Two writes within one clock step | The second isn't seen | A recent stamp isn't trusted, and `ctime` counts |
+| "Why did that rebuild?" | Guesswork | `--explain` gives the first reason that held |
+| `npkg verify` needs Nitpick's own tree | Programs outside it are built with all checks | Doc 02 §5, once its open point is settled |

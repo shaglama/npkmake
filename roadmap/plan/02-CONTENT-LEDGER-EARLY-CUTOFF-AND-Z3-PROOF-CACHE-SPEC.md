@@ -1,31 +1,121 @@
 # 02 — Content-Addressed Verifying Traces, Early Cutoff & Out-of-Tree Z3 Proof Cache
 
-## 1. Theoretical Foundation: Verifying Traces with Early Cutoff
+This document applies to `hash` mode (doc 00 §2). In `gnu` mode a target is rebuilt when GNU Make would rebuild it, by timestamps, and no state file is read or written.
 
-Following Mokhov, Mitchell & Peyton Jones ([*Build Systems à la Carte*](https://www.microsoft.com/en-us/research/publication/build-systems-a-la-carte/)), `npkmake` combines a **topological static/depfile scheduler** with a **content-addressed verifying trace store** (`.npkmake/state`):
+## 1. What `npkmake` promises, and on what condition
 
-1. **`statx` Metadata Fast-Path (`O(1)` when untouched)**:
-   - For every input or output file, `.npkmake/state` stores `StatStamp { dev_ino_xor, size, mtime_sec, mtime_nsec }` alongside `sha256: uint8[32]`.
-   - On warm incremental builds, if `statx` matches all 4 fields of `StatStamp`, `npkmake` reuses the cached 32-byte SHA-256 without reading file contents (`< 2 ms` overhead across 1,000 source files).
-2. **Complete Causality Fingerprint (`TraceRecord`)**:
-   - Each target node `T` records:
-     - `argv_sha256`: exact expanded recipe command string(s),
-     - `env_sha256`: values of environment variables referenced during recipe expansion,
-     - `tool_sha256`: SHA-256 of the primary executable (`argv[0]` resolved via `PATH`, cached once per `npkmake` run via `StatStamp`),
-     - `inputs_sha256`: ordered `(path, content_sha256)` pairs of all normal prerequisites + discovered `.d` headers,
-     - `outputs_sha256`: `(path, content_sha256)` of produced target file(s).
-3. **Early Cutoff Optimization**:
-   - When `T` rebuilds (e.g., a comment changed in `foo.c`, or `npkcee` re-emitted identical `.ll` IR), `npkmake` hashes `T`'s newly produced output. If `new_output_sha256 == prev_output_sha256`, `T`'s trace record updates in `.npkmake/state`, and downstream dependents whose *only* dirty ancestor was `T` skip execution (`RebuildReason.EarlyCutoffHit` in `--explain`)!
-4. **Crash-Safe Atomic Commit**:
-   - Writes length-prefixed binary ledger (magic `"NPKMK01\n"` + trailing 32-byte self-SHA-256) to `.npkmake/state.tmp.<pid>` via `nfs.create_beneath` and commits atomically via `renameat2`. Any truncated/checksum-mismatched state file degrades gracefully to a clean rebuild with a warning.
+After a build that exits 0, each file target reached from the goals has the content that its recipe gives for the present inputs, **if** each recipe:
 
-## 2. Out-of-Tree Nitpick Z3 Proof-Ledger Cache (`.npkmake/proofs/`)
+1. reads only files that are declared, named in its depfile, or inside a declared tool tree;
+2. writes only its declared outputs;
+3. depends on nothing else that changes, such as the time, the network or a random number.
 
-In `FINDINGS.md` #1, npkcee noted that external Nitpick repositories cannot use `npkg verify --record` or `npkc --elide` because `npkg` hardcodes `in_root(c, "runtime/npkrt.ll")`. `npkmake` closes this ecosystem gap directly:
+`npkmake` doesn't watch what a recipe reads, so it can't see when one of these fails. `--explain` prints what was recorded for a target, and `--rehash` and `-B` exist for the doubtful case. The user's documents repeat the condition next to the promise.
 
-1. **Step 1 — Emit Obligations**: Runs `<npkc> <entry.npk> -o <out.ll> --obligations .npkmake/proofs/tmp_<target> --extra-picky=no-wildx`.
-2. **Step 2 — Content-Addressed Z3 Caching**:
-   - Each `.smt2` obligation file is keyed by `obl_key = SHA-256(smt2_bytes || z3_binary_sha256 || "smt.random_seed=0,sat.random_seed=0,rlimit=20000000,lp.dio=false")`.
-   - Cache hits in `.npkmake/proofs/verdicts.db` return immediately; cache misses schedule `z3` invocations across `npkmake`'s parallel `-jN` jobserver pool!
-3. **Step 3 — Verified `--elide` Codegen**:
-   - Once 100% of obligations return `unsat`, `npkmake` writes the canonical `nitpick.obligations` ledger for `<entry.npk>` and invokes `<npkc> <entry.npk> -o <out.elided.ll> --elide .npkmake/proofs/<target>.obligations --extra-picky=no-wildx`, unlocking zero-overhead formally proved Nitpick release binaries for **every** external project (`npkcee`, `npkasm`, `npkld`, `npkmake`, `noom`, `nitgb`)!
+## 2. Is a file unchanged? The stamp
+
+Reading and hashing a file is always right. The stamp only saves that work, so it must never say "unchanged" about a file that changed.
+
+`StatStamp` is these fields from `statx`, each kept by itself: device major, device minor, inode, file type and permission bits, size, `mtime` (seconds, nanoseconds), `ctime` (seconds, nanoseconds). The device and inode aren't combined into one number: `dev ^ inode` is equal for different files.
+
+| Rule | Why |
+| :--- | :--- |
+| A stamp exists only if `stx_mask` has all the bits asked for. | A file system may leave some out. |
+| `ctime` counts. | A program can rewrite a file with the same length and put the old `mtime` back. Then inode, size and `mtime` are equal and `ctime` isn't: tried, and so. |
+| To hash: open, `statx` on the descriptor, read to the end, `statx` on the descriptor again, then `statx` on the name. All three must be equal. | Else the file changed while it was read. Tried again 3 times, and then an error, `NPKMAKE-STATE-004`. |
+| A stamp whose `mtime` or `ctime` is within 2 seconds of the time it was taken, or later than it, is stored as **recent**, and a recent stamp is never trusted: the file is hashed again next time, and gets an ordinary stamp then. | Two writes in one clock step have the same times. Kernels and file systems have steps from a few milliseconds to 2 seconds. |
+| A symbolic link is followed; its target's stamp and digest count. A directory as an input counts by its sorted list of names. | |
+| `--rehash` trusts no stamp. | For a clock that was set back, a restored backup of `.npkmake/`, or a network file system with weak times. A release build uses it. |
+
+**Fixtures:** same length with the old `mtime` put back; the file replaced by `rename` with another of equal size; a write between the two `statx` calls (a hook in the reader makes it); a rewrite straight after the build; a file system that leaves out a field (a fake `statx`).
+
+## 3. When does a target run? The key
+
+There are no "dirty" marks that are set and later cancelled. When everything a target needs is finished, its **key** is worked out from what's there now, and the recipe runs if any of these holds, tested in this order. The first that holds is the reason that `--explain` prints.
+
+| Reason | Condition |
+| :--- | :--- |
+| `AlwaysMakeFlag` | `-B` |
+| `PhonyTarget` | the target is phony |
+| `PhonyPrerequisite` | a normal prerequisite is phony, so it has no content to compare |
+| `NoRecord` | no trace, or one written by another format version |
+| `OutputMissing` | a declared output isn't there |
+| `OutputChanged` | an output's content isn't what the trace recorded: somebody wrote to it, or a second build did |
+| `RecipeChanged` | the expanded recipe, its kind, its shell, the shell's flags or its directory differ |
+| `EnvironmentChanged` | the recipe's environment differs |
+| `ToolChanged` | a tool's digest differs |
+| `InputChanged` | the list of normal prerequisites or the content of one differs |
+| `DiscoveredInputChanged` | the content of an input that the depfile named differs, or it's gone |
+
+Otherwise the reason is `UpToDate`. `EarlyCutoffHit` is printed instead when something it depends on did run in this build, and gave the same content.
+
+**Early cutoff** needs no more rules than that. If `foo.o` is rebuilt to the same bytes, the key of the program that links it is what it was, and the link doesn't run. If another input of the link changed too, it runs.
+
+**The key's parts.** Each is a digest over length-prefixed fields, so that no two lists have one encoding.
+
+| Part | Content |
+| :--- | :--- |
+| Recipe | format version, mode, `run` (no shell) or `shell`, the shell's path and `.SHELLFLAGS`, `.ONESHELL`, the working directory relative to the root, and each line after expansion with its `@`, `-` and `+` marks taken off and kept as bits |
+| Environment | every variable the recipe gets, sorted by name, except those that `npkmake` itself writes for the job server. An `Npkfile` recipe gets only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` and what the file passes on by `env`. |
+| Tools | the digest of the shell (for a shell recipe), of the file that `run` executes, and of every file or directory tree in `tools = [...]` |
+| Inputs | ordered pairs of path and content digest, normal prerequisites first; then discovered ones sorted by path |
+| Outputs | ordered pairs of path and content digest |
+
+A shell line can call anything, and reading it doesn't tell what. So for a shell recipe the first word of each line is resolved in `PATH` and hashed when it's a plain word, and `--explain` marks the target `tools: partly known`. A compiler driver starts other programs: `tools` is where the author names them. Order-only prerequisites are never in the key. One that's missing is made first, and doesn't by itself make the target run.
+
+**Several outputs** from one recipe (`a b &: c`, a pattern rule with several targets, `outputs = [...]`) are one node with one trace. One missing output runs the recipe once.
+
+**Discovered inputs.** After the recipe, its depfile is read and the inputs in it are hashed and recorded.
+- A named header that's gone next time is `DiscoveredInputChanged`, and never "no rule to make".
+- A named file that has a rule in this build and that the target doesn't depend on is an error in an `Npkfile` (`NPKMAKE-GRAPH-003`, with the edge to add): the recipe may have read it before it was made. In a `Makefile` with `--hash` it's a warning, no trace is written, and so the target runs again next time.
+- A target whose rule names a depfile that isn't there after the recipe fails.
+
+## 4. The state file
+
+`.npkmake/state`, in the directory of the build file.
+
+| Bytes | Field |
+| :--- | :--- |
+| 0..8 | `NPKMK01\n` |
+| 8..12 | format version, `u32` little-endian, 1 |
+| 12..16 | zero |
+| 16..24 | payload length, `u64` |
+| 24..32 | number of records, `u64` |
+| 32.. | records, sorted by target name as bytes |
+| last 32 | SHA-256 of everything before it |
+
+A record is its length (`u32`) and then fields, each a one-byte tag, a `u32` length and its bytes, in ascending tag order. Limits: a field 16 MiB, a record 64 MiB, the file 4 GiB. A length is tested against the bytes that remain before anything is allocated. **Known answer:** the file without records is 64 bytes: the header with zero payload and count, then the digest of those 32 bytes. The package writes it out in hex, and a reader in another language reads it.
+
+- **A file that can't be used** (short, wrong digest, other version, out of order) is set aside with a warning, and everything counts as `NoRecord`. It's never half used.
+- **Commit:** write `.npkmake/state.tmp.<pid>`, `fsync` it, `rename` it over the state file, `fsync` the directory. After a crash there's the old file or the new one, whole. A record is added only after its outputs were hashed, so a crash in the middle of a recipe leaves the old record, and `OutputChanged` finds the half-written file.
+- **When:** at the end of the build, and after a failure or a signal too, for the targets that finished.
+- **Two builds at once:** a commit takes `flock` on `.npkmake/lock`, reads the state again, puts its own records in and writes. Records of other targets stay. If two builds ran the same recipe, one record wins, and because a trace is compared with the files that are there, a record that doesn't fit them only causes a run. The lock is held during the commit alone, so an `npkmake` that a recipe starts in the same directory can't block.
+
+## 5. Proofs for Nitpick programs outside Nitpick's own tree
+
+### 5.1 What Nitpick gives
+
+This is how it is in the pinned Nitpick, read from its source:
+
+- `npkc entry.npk -o out.ll --obligations DIR` writes one SMT-LIB file per function, `index.txt` and `rows.txt`. A file asks several questions, one `(check-sat)` each, and the solver answers with as many lines.
+- `npkc entry.npk -o out.ll --elide FILE` reads a manifest. A run-time check is left out only when the hash of the obligation that this very run builds for it is in the manifest as `discharged`. So a manifest that's out of date takes out fewer checks and never a wrong one. A manifest with a false `discharged` in it does harm: whoever writes that word is trusted.
+- The manifest is text: `# nitpick.obligations v1`, a line with the solver's version and SHA-256, a line with its options, then rows `<hash> <kind> <tier> <verdict> <elision> <symbol>`, sorted by symbol and then hash.
+- The verdict isn't always `discharged`. In Nitpick's own manifest fewer than half the rows are, and the checks of the others stay in the program. A rule that "all must be `unsat`" would never let a real program through.
+- `npkg verify --record` is what writes the manifest, and it needs Nitpick's own tree around it.
+
+### 5.2 Who writes the manifest
+
+Turning the answers into rows takes `npkg`'s rules for kinds, tiers, checks with several contexts and rows without a question. Two programs with those rules can come apart, and then a check is left out that nobody proved. **The proposal is that `npkg` learns to do this for a program outside its tree** (`npkg verify --entry FILE --manifest OUT`, with a hook that asks `npkmake`'s cache for a solver answer), and `npkmake` never writes a verdict itself. This is an open point (doc 05 §5), and `AT-14` waits for it. Everything else in this plan works without it: a program is then built with all its checks.
+
+### 5.3 The cache of solver answers
+
+`npkmake` caches the solver's **answer** to a file, and not a verdict about a check.
+
+- **Key:** SHA-256 over the length-prefixed fields `NPKPRF01`, the bytes of the SMT-LIB file, the solver binary's SHA-256, and the full argument list that the solver was started with. The options in the key are taken from that list, so they can't differ from those that were applied.
+- **Value:** the solver's standard output, whole, and its exit code.
+- **Stored only if** the solver exited by itself, and its output is exactly as many lines as the file has `(check-sat)`, each `sat`, `unsat` or `unknown`. A time limit, a kill or a crash fails the build and stores nothing. `unknown` at the pinned resource limit is an answer, repeats, and is stored.
+- **Each entry** is a file named by its key with a SHA-256 of its content at its end, written as in §4. One that doesn't check is deleted and asked again.
+- **An empty set** (no functions, no files) is an error and not "all proved".
+- **`--fresh-proofs`** ignores the cache. A release build uses it, so that a release never rests on a file from an earlier day.
+
+The obligations are written, answered and used in one `npkmake` run with the source's digest taken before the first `npkc` run and compared after the last one. If it changed, the build fails and says so.

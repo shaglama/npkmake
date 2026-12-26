@@ -1,80 +1,123 @@
-# 05 — `npkmake` Master Execution Plan (34 Work Packages, 6 Tracks, 24 Gates)
+# 05 — `npkmake` Work Plan (36 Work Packages, 6 Tracks, 27 Gates)
 
-> **Single-Writer vs Multi-Agent Note**: All shared types reside in `src/contracts/*.npk` (`WP-00`..`WP-04`). A single writer (npkcee) can execute `Stage 0 -> Stage 5` sequentially, or 6 parallel workers can execute `Tracks A..F` (`WP-05`..`WP-30`) with `0` file-path collisions (enforced mechanically by `check_npkmake_plan.py`).
+> **One writer or several.** All shared types live in `src/contracts/*.npk` (`WP-00`..`WP-04`). One writer goes through the stages in order. Several can share the tracks after the thin path (`AT-25`), each keeping to its own files; §4 says who waits for whom.
 
-## 1. Stage Roadmap (`Stage 0`..`Stage 5`)
+## 1. Stages
 
-- **Stage 0 (`WP-00`..`WP-04`)**: Frozen contracts (`handles.npk`, `dag_spec.npk`, `diag_catalog.npk`, `session.npk`), `scripts/build.sh`, and `NIKOS` seed proof.
-- **Stage 1 (`WP-05`..`WP-10`)**: CLI & `MAKEFLAGS` parser, `src/sys/sys_ext.npk` (`statx`, `wait4`, `mknodat`, `poll`, `signalfd4`, `setpgid`), flat `StringPool`, variable flavors (`=`, `:=`, `::=`, `?=`, `+=`, `!=`), and 26 core Make functions (byte-sorted `wildcard`).
-- **Stage 2 (`WP-11`..`WP-16`)**: `Npkfile` native block parser, `Makefile` compatibility parser (eager `\\`-`\n` join, conditionals, `include`/`-include`, explicit/pattern/static-pattern/suffix rules), and `-MMD -MF .d` depfile parser.
-- **Stage 3 (`WP-17`..`WP-23`)**: Rule/stem instantiator, iterative Kahn topological sort + Tarjan cycle path reporter, `.npkmake/state` `statx` + SHA-256 + `tool_bin_hash` verifying-trace cache with early cutoff, and `.npkmake/proofs` out-of-tree Nitpick Z3 `--obligations` / `--elide` orchestrator.
-- **Stage 4 (`WP-24`..`WP-30`)**: GNU Make 4.4 FIFO & pipe jobserver master/client, `poll` + `signalfd4` parallel scheduler, `-Otarget` `Cap` output sync, `.DELETE_ON_ERROR` + `setpgid` cleanup, `--explain`, `--graph=dot|json`, Chrome Trace `--trace=json`, and Z3/NIKOS invariant proofs.
-- **Stage 5 (`WP-31`..`WP-33`)**: Top-level `npkmake` static executable, GNU Make 4.4 differential & `SIGINT` fault-injection suites, 100k malformed fuzzer, and Rungs 1–6 trophy targets.
+- **Stage 0 (`WP-00`..`WP-04`, `WP-31`)**: The pinned toolchain and builder, contracts, and **the thin path**: `src/npkmake.npk` reads an `Npkfile` with two `run` rules, works out the order, starts one job at a time with `lib/nproc.npk`, hashes every file each time, and keeps its traces in the format of doc 02 §4. Five runs show it: the first builds both; the second starts nothing; a changed input that gives the same first output runs one rule; a changed command runs its rule; a recipe that fails after half its output gives exit 1 and leaves no file. Ports are frozen when they pass.
+- **Stage 1 (`WP-05`..`WP-10`, `WP-34`, `WP-35`)**: Command line, system calls, the start of jobs, hashing, strings, variables, functions; and the corpus with the count of features that its Makefiles use.
+- **Stage 2 (`WP-11`..`WP-15`)**: The `Npkfile` in full, the `Makefile` parser, depfiles.
+- **Stage 3 (`WP-16`..`WP-23`)**: The rule search, the graph, the trace store, the cache of solver answers. Everything here is tested with the serial scheduler of the thin path.
+- **Stage 4 (`WP-24`..`WP-30`)**: The jobserver, parallel jobs, output, signals, reports, proofs.
+- **Stage 5 (`WP-32`, `WP-33`)**: The large comparisons, faults, damaged input and the rungs.
 
-## 2. Work Package Table (`WP-00`..`WP-33`)
+**First release, 0.1.0.** `Npkfile` and `gnu` mode, parallel jobs with the jobserver, `hash` mode with early cutoff, rung 1, the first four projects of rung 3, and rung 4. Then, each by itself: the rest of rung 3, rung 2, rung 5, rung 6. This cut is a proposal (§5).
 
-| WP ID | Stage / Track | Tier | Owned Paths | Ports (`Consumed -> Provided`) | Deliverables & Gate |
+`WP-31` writes the first, small version of each file it needs. After `AT-25` each file belongs to the package that the table names.
+
+## 2. Work Package Table (`WP-00`..`WP-35`)
+
+| WP ID | Stage / Track | Tier | Owned Paths | Consumed -> Provided | Deliverables & Gate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `WP-00` | `Stage 0` | `TIER-S` | `scripts/build.sh` | `NONE -> NONE` | Out-of-tree `npkc --extra-picky=no-wildx` builder (`AT-01`) |
-| `WP-01` | `Stage 0` | `TIER-M` | `src/contracts/handles.npk`, `src/contracts/dag_spec.npk` | `NONE -> PORT-01` | 10 `int64` handles, `StatStamp`, causality & jobserver rules (`AT-01`, `AT-02`) |
-| `WP-02` | `Stage 0` | `TIER-M` | `src/contracts/diag_catalog.npk`, `src/contracts/session.npk` | `PORT-01 -> PORT-02` | `NPKMAKE-*` catalog, CLI options, single `Session` (`AT-01`) |
-| `WP-03` | `Stage 0` | `TIER-M` | `src/contracts/ast_rules.npk` | `PORT-01, PORT-02 -> NONE` | Frozen `VarEntry`, `Rule`, `PatternRule`, `NpkTargetSpec` (`AT-02`) |
-| `WP-04` | `Stage 0` | `TIER-M` | `src/contracts/graph_nodes.npk` | `PORT-01, PORT-02 -> NONE` | Frozen `Node`, `Edge`, `TraceRecord`, `JobSlot` structs (`AT-02`) |
-| `WP-05` | `Stage 1 / Track A` | `TIER-M` | `src/driver/cli.npk`, `src/driver/makeflags.npk` | `PORT-01, PORT-02 -> NONE` | CLI (`-f`, `-C`, `-j`, `-l`, `-k`, `-n`, `-B`, `-O`, `--explain`) & `MAKEFLAGS` (`AT-03`) |
-| `WP-06` | `Stage 1 / Track A` | `TIER-H` | `src/sys/sys_ext.npk` | `PORT-01, PORT-02 -> PORT-03` | Linux x86-64 `statx`, `wait4`, `mknodat`, `poll`, `signalfd4`, `setpgid` (`AT-04`) |
-| `WP-07` | `Stage 1 / Track A` | `TIER-S` | `src/sys/path_tool_hash.npk` | `PORT-03 -> NONE` | `PATH` executable resolver & per-run cached `tool_bin_hash` (`AT-04`) |
-| `WP-08` | `Stage 1 / Track B` | `TIER-M` | `src/eval/strpool.npk` | `PORT-01, PORT-02 -> NONE` | Flat byte-backed FNV-1a string interner & line-join `LineMap` (`AT-05`) |
-| `WP-09` | `Stage 1 / Track B` | `TIER-H` | `src/eval/vars.npk` | `PORT-02, PORT-03 -> PORT-04` | Variable flavors (`=`, `:=`, `::=`, `?=`, `+=`, `!=`), precedence, `$@..$*` (`AT-05`) |
-| `WP-10` | `Stage 1 / Track B` | `TIER-H` | `src/eval/functions.npk` | `PORT-03, PORT-04 -> NONE` | 26 Make functions including byte-sorted `wildcard`, `patsubst`, `call`, `foreach` (`AT-06`) |
-| `WP-11` | `Stage 2 / Track C` | `TIER-M` | `src/parse/npkfile.npk` | `PORT-04 -> NONE` | Native `Npkfile` block parser & `npk_binary` declarative lowerer (`AT-07`) |
-| `WP-12` | `Stage 2 / Track C` | `TIER-M` | `src/parse/cond_include.npk` | `PORT-04 -> NONE` | Iterative `ifdef`/`ifeq`/`else`/`endif` & `include`/`-include` engine (`AT-08`) |
-| `WP-13` | `Stage 2 / Track C` | `TIER-H` | `src/parse/makefile.npk` | `PORT-04 -> PORT-05` | `Makefile` explicit, `::`, `%` pattern, static-pattern, & suffix rule parser (`AT-08`, `AT-09`) |
-| `WP-14` | `Stage 2 / Track C` | `TIER-S` | `src/parse/tab_guard.npk` | `PORT-05 -> NONE` | Consistent 4-space recipe support + `--posix` strict TAB diagnostic (`AT-09`) |
-| `WP-15` | `Stage 2 / Track C` | `TIER-M` | `src/parse/depfile.npk` | `PORT-04 -> PORT-06` | `-MMD -MF .d` depfile lexer/parser with deleted-header resilience (`AT-10`) |
-| `WP-16` | `Stage 3 / Track D` | `TIER-H` | `src/graph/instantiate.npk` | `PORT-05, PORT-06 -> NONE` | Goal reachability & shortest-stem `%` pattern rule instantiator (`AT-11`) |
-| `WP-17` | `Stage 3 / Track D` | `TIER-M` | `src/graph/cycle_report.npk` | `PORT-05 -> NONE` | Iterative 3-color DFS minimal cycle-path extractor (`A -> B -> A`) (`AT-11`) |
-| `WP-18` | `Stage 3 / Track D` | `TIER-H` | `src/graph/topo.npk` | `PORT-05, PORT-06 -> PORT-07` | Iterative Kahn topological sort & critical-path priority weights (`AT-11`) |
-| `WP-19` | `Stage 3 / Track D` | `TIER-M` | `src/cache/serialize.npk` | `PORT-03 -> NONE` | Length-prefixed `"NPKMK01\n"` binary serializer + self-SHA-256 + `renameat2` (`AT-12`) |
-| `WP-20` | `Stage 3 / Track D` | `TIER-M` | `src/cache/early_cutoff.npk` | `PORT-03, PORT-07 -> NONE` | Post-recipe output re-hash & downstream dirty-bit cancellation (`AT-13`) |
-| `WP-21` | `Stage 3 / Track D` | `TIER-H` | `src/cache/state.npk` | `PORT-03, PORT-07 -> PORT-08` | `statx` fast-path + SHA-256 + `argv`/`env`/`tool_hash` causality engine (`AT-12`, `AT-13`) |
-| `WP-22` | `Stage 3 / Track D` | `TIER-M` | `src/cache/pin_check.npk` | `PORT-03 -> NONE` | `--strict-npkc` toolchain binary SHA-256 verifier (`npkc`, LLVM 20, `z3`) (`AT-14`) |
-| `WP-23` | `Stage 3 / Track D` | `TIER-H` | `src/cache/proof.npk` | `PORT-03, PORT-08 -> PORT-09` | Out-of-tree `npkc --obligations` -> cached parallel Z3 -> `--elide` builder (`AT-14`) |
-| `WP-24` | `Stage 4 / Track E` | `TIER-M` | `src/sched/loadavg.npk` | `PORT-03 -> NONE` | `/proc/loadavg` non-float fixed-point parser for `-l LOAD` throttling (`AT-15`) |
-| `WP-25` | `Stage 4 / Track E` | `TIER-M` | `src/sched/output_sync.npk` | `PORT-03 -> NONE` | `-Otarget` / `-Oline` / `-Onone` linear `Cap` pipe drainer (`AT-16`) |
-| `WP-26` | `Stage 4 / Track E` | `TIER-H` | `src/sched/jobserver.npk` | `PORT-03 -> PORT-10` | GNU Make 4.4 `fifo:PATH` & `R,W` jobserver master/client + guaranteed return (`AT-15`, `AT-17`) |
-| `WP-27` | `Stage 4 / Track E` | `TIER-M` | `src/sched/cleanup_pgid.npk` | `PORT-03, PORT-10 -> NONE` | `signalfd4` abort handler, `kill(-pgid)`, `.DELETE_ON_ERROR` `unlinkat` (`AT-18`) |
-| `WP-28` | `Stage 4 / Track E` | `TIER-H` | `src/sched/scheduler.npk` | `PORT-07, PORT-08, PORT-09, PORT-10 -> PORT-11` | Single-threaded `poll` parallel execution engine & `wait4` `rusage` reaper (`AT-16`..`AT-18`) |
-| `WP-29` | `Stage 4 / Track F` | `TIER-M` | `src/report/explain_graph.npk` | `PORT-07, PORT-08 -> NONE` | `--explain` causality log & `--graph=dot/json` DAG exporter (`AT-19`) |
-| `WP-30` | `Stage 4 / Track F` | `TIER-M` | `src/report/trace_json.npk`, `tests/proofs.py` | `PORT-08, PORT-11 -> PORT-12` | Chrome Trace `--trace=json` writer + Z3/NIKOS DAG & token proofs (`AT-19`, `AT-20`) |
-| `WP-31` | `Stage 5` | `TIER-M` | `src/npkmake.npk` | `PORT-01, PORT-02, PORT-03, PORT-04, PORT-05, PORT-06, PORT-07, PORT-08, PORT-09, PORT-10, PORT-11, PORT-12 -> NONE` | Top-level `npkmake` static binary & `failsafe` exit contract (`AT-21`) |
-| `WP-32` | `Stage 5` | `TIER-H` | `tests/diff_gnumake.py`, `tests/fault_sigint.py`, `tests/malformed.py` | `PORT-11, PORT-12 -> NONE` | 500 GNU Make 4.4 diff scenarios, `SIGINT`/crash fault tests, 100k fuzzer (`AT-22`, `AT-23`) |
-| `WP-33` | `Stage 5` | `TIER-H` | `tests/trophies/` | `PORT-09, PORT-11, PORT-12 -> NONE` | Rungs 1–6: self-build, `noom`, `projects.sh`, nested jobserver, `--elide`, full 4-tool bootstrap (`AT-24`) |
+| `WP-00` | `Stage 0` | `TIER-S` | `scripts/toolchain.sh`, `scripts/build.sh`, `tests/tools.toml` | `NONE -> NONE` | Pinned Nitpick, `npkrt.o`, LLVM, Z3, NIKOS and GNU Make 4.4.1, checked by hash; the builder; the seed and its gate as §6 asks (`AT-01`, `AT-02`) |
+| `WP-01` | `Stage 0` | `TIER-M` | `src/contracts/handles.npk`, `src/contracts/dag_spec.npk` | `NONE -> PORT-01` | 10 `int64` handles, `StatStamp` with its fields apart, `Flavor` and `Origin` apart, reasons, token functions (`AT-01`, `AT-02`) |
+| `WP-02` | `Stage 0` | `TIER-M` | `src/contracts/diag_catalog.npk`, `src/contracts/session.npk` | `PORT-01 -> PORT-02` | `NPKMAKE-*` catalog with a fixture for each code, options, single `Session` (`AT-01`) |
+| `WP-03` | `Stage 0` | `TIER-M` | `src/contracts/ast_rules.npk` | `PORT-01, PORT-02 -> NONE` | `VarEntry`, `Rule`, `PatternRule`, `Recipe` as both parsers write them (`AT-25`) |
+| `WP-04` | `Stage 0` | `TIER-M` | `src/contracts/graph_nodes.npk` | `PORT-01, PORT-02 -> NONE` | `Node` with several outputs, `Edge`, `TraceRecord`, `JobSlot` (`AT-25`) |
+| `WP-05` | `Stage 1 / Track A` | `TIER-M` | `src/driver/cli.npk`, `src/driver/makeflags.npk` | `PORT-01, PORT-02 -> NONE` | The options of doc 00 §2, `MAKEFLAGS` in both directions (`AT-03`) |
+| `WP-06` | `Stage 1 / Track A` | `TIER-H` | `src/sys/sys_ext.npk` | `PORT-01, PORT-02 -> PORT-03` | The calls of doc 00 §1 with typed wrappers and their errors (`AT-04`) |
+| `WP-07` | `Stage 1 / Track A` | `TIER-S` | `src/sys/file_hash.npk`, `src/sys/path_tool_hash.npk` | `PORT-03 -> NONE` | SHA-256 in pieces, the read of doc 02 §2, search in `PATH`, tool trees (`AT-04`, `AT-12`) |
+| `WP-08` | `Stage 1 / Track B` | `TIER-M` | `src/eval/strpool.npk` | `PORT-01, PORT-02 -> NONE` | String pool: 64-bit FNV-1a to find, bytes to decide; `LineMap` for joined lines (`AT-05`) |
+| `WP-09` | `Stage 1 / Track B` | `TIER-H` | `src/eval/vars.npk` | `PORT-02, PORT-03, WP-08 -> PORT-04` | Doc 01 §2.1 (`AT-05`) |
+| `WP-10` | `Stage 1 / Track B` | `TIER-H` | `src/eval/functions.npk` | `PORT-03, PORT-04 -> NONE` | The 37 functions of doc 01 §2.2 (`AT-06`) |
+| `WP-11` | `Stage 2 / Track C` | `TIER-M` | `src/parse/npkfile.npk` | `PORT-04, PORT-05 -> NONE` | Doc 01 §1, and `npk_binary` as ordinary nodes (`AT-07`) |
+| `WP-12` | `Stage 2 / Track C` | `TIER-M` | `src/parse/cond_include.npk` | `PORT-04, WP-35 -> NONE` | Conditionals, includes and their rebuilding (`AT-08`) |
+| `WP-13` | `Stage 2 / Track C` | `TIER-H` | `src/parse/makefile.npk` | `PORT-04, WP-10, WP-12, WP-14, WP-35 -> PORT-05` | Doc 01 §2.3 and §2.4 (`AT-08`, `AT-09`) |
+| `WP-14` | `Stage 2 / Track C` | `TIER-S` | `src/parse/recipe_line.npk` | `PORT-04 -> NONE` | What a recipe line is; the message for a missing TAB; `.RECIPEPREFIX`, `.ONESHELL`, the marks `@ - +` (`AT-09`) |
+| `WP-15` | `Stage 2 / Track C` | `TIER-M` | `src/parse/depfile.npk` | `PORT-04 -> PORT-06` | Doc 01 §3 (`AT-10`) |
+| `WP-16` | `Stage 3 / Track D` | `TIER-H` | `src/graph/instantiate.npk` | `PORT-05, PORT-06 -> NONE` | What the goals reach; the search of doc 01 §2.3 in two rounds; intermediate files (`AT-11`) |
+| `WP-17` | `Stage 3 / Track D` | `TIER-M` | `src/graph/cycle_report.npk` | `PORT-05 -> NONE` | A cycle's path, or GNU's dropped edge (`AT-11`) |
+| `WP-18` | `Stage 3 / Track D` | `TIER-H` | `src/graph/topo.npk` | `PORT-05, PORT-06, WP-16, WP-17 -> PORT-07` | Counts, the two orders of doc 03 §1, `.WAIT` (`AT-11`) |
+| `WP-19` | `Stage 3 / Track D` | `TIER-M` | `src/cache/serialize.npk` | `PORT-03 -> NONE` | The state file's bytes, limits and commit (`AT-12`) |
+| `WP-20` | `Stage 3 / Track D` | `TIER-M` | `src/cache/key.npk` | `PORT-01, PORT-03, WP-07 -> NONE` | The parts of the key and the first reason that holds (`AT-12`, `AT-13`) |
+| `WP-21` | `Stage 3 / Track D` | `TIER-H` | `src/cache/state.npk` | `PORT-03, PORT-07, WP-19, WP-20 -> PORT-08` | Stamps, traces, merge of two builds, discovered inputs (`AT-12`, `AT-13`) |
+| `WP-22` | `Stage 3 / Track D` | `TIER-S` | `src/cache/pin_check.npk` | `PORT-03, WP-07 -> NONE` | `--strict-tools`: tools against a list of digests (`AT-12`) |
+| `WP-23` | `Stage 3 / Track D` | `TIER-H` | `src/cache/proof.npk` | `PORT-03, PORT-08 -> PORT-09` | Doc 02 §5.3, first with a fake solver (`AT-26`) |
+| `WP-24` | `Stage 4 / Track E` | `TIER-S` | `src/sched/loadavg.npk` | `PORT-03 -> NONE` | `/proc/loadavg` in hundredths for `-l`; one job always runs (`AT-15`) |
+| `WP-25` | `Stage 4 / Track E` | `TIER-M` | `src/sched/output_sync.npk` | `PORT-03 -> NONE` | Doc 03 §5, with the file beyond 8 MiB (`AT-16`) |
+| `WP-26` | `Stage 4 / Track E` | `TIER-H` | `src/sched/jobserver.npk` | `PORT-03, WP-05 -> PORT-10` | Doc 03 §3 (`AT-15`, `AT-17`) |
+| `WP-27` | `Stage 4 / Track E` | `TIER-M` | `src/sched/cleanup_pgid.npk` | `PORT-03, PORT-10, WP-34 -> NONE` | Doc 03 §4 (`AT-18`) |
+| `WP-28` | `Stage 4 / Track E` | `TIER-H` | `src/sched/scheduler.npk` | `PORT-07, PORT-08, PORT-09, PORT-10, WP-24, WP-25, WP-27, WP-34 -> PORT-11` | The `poll` loop that joins them (`AT-16`..`AT-18`) |
+| `WP-29` | `Stage 4 / Track F` | `TIER-M` | `src/report/explain_graph.npk` | `PORT-07, PORT-08 -> NONE` | `--explain`, `--graph=dot` and `json` (`AT-19`) |
+| `WP-30` | `Stage 4 / Track F` | `TIER-M` | `src/report/trace_json.npk`, `tests/proofs.py` | `PORT-08, PORT-11, WP-29 -> PORT-12` | `--trace-file`; the proofs of doc 04 §1 (`AT-19`, `AT-20`) |
+| `WP-31` | `Stage 0` | `TIER-M` | `src/npkmake.npk` | `PORT-01, PORT-02, WP-00, WP-03, WP-04 -> NONE` | The thin path (§1); later the whole program, `failsafe` and its exit codes (`AT-25`, `AT-21`) |
+| `WP-32` | `Stage 5` | `TIER-H` | `tests/diff_gnumake.py`, `tests/hash_model.py`, `tests/fault_sigint.py`, `tests/malformed.py`, `tests/planted/` | `PORT-11, PORT-12 -> NONE` | Doc 04 §2 to §4 (`AT-22`, `AT-23`) |
+| `WP-33` | `Stage 5` | `TIER-H` | `tests/trophies/` | `PORT-09, PORT-11, PORT-12, WP-35 -> NONE` | Doc 04 §5, a gate for each rung (`AT-14`, `AT-17`, `AT-21`, `AT-24`) |
+| `WP-34` | `Stage 1 / Track A` | `TIER-H` | `src/sys/launch.npk` | `PORT-03 -> NONE` | Doc 03 §2: the job's start, its end with `rusage`, the limit of 64 (`AT-27`) |
+| `WP-35` | `Stage 1 / Track F` | `TIER-M` | `tests/corpus/` | `WP-00 -> NONE` | The projects pinned and kept, their commands and tests, and a count of the features that their Makefiles use (`AT-24`, `AT-09`) |
 
-## 3. Acceptance Gates (`AT-01`..`AT-24`)
+## 3. Gates (`AT-01`..`AT-27`)
 
-| Gate ID | Verification Command / Pass Criterion |
-| :--- | :--- |
-| `AT-01` | `bash phase0-seed/verify_seed.sh` compiles under `npkc --extra-picky=no-wildx` and passes `-O0 == -O2`. |
-| `AT-02` | `NIKOS` proves `npk.npkmake_seed.nikos_proof_harness` `SAFE` (`0` unsafe checks, `0` warnings). |
-| `AT-03` | CLI & `MAKEFLAGS` parser round-trips `-jN`, `--jobserver-auth=fifo:PATH`, `--jobserver-auth=R,W`, `-O`, and `VAR=VAL`. |
-| `AT-04` | `sys_ext.npk` passes live Linux x86-64 `statx` nanosecond, `mknodat` FIFO, `wait4` `rusage`, and `signalfd4` tests. |
-| `AT-05` | Variable flavors (`=`, `:=`, `::=`, `?=`, `+=`, `!=`), CLI/override precedence, and cycle-cap diagnostics match GNU Make 4.4. |
-| `AT-06` | All 26 Make functions pass unit tests and `$(wildcard ...)` produces deterministic byte-sorted output across filesystems. |
-| `AT-07` | Native `Npkfile` parser lowers `npk_binary` and block recipes cleanly with spaces or tabs. |
-| `AT-08` | `ifdef`/`ifeq`/`else`/`endif` and `include`/`-include` retry semantics match GNU Make 4.4. |
-| `AT-09` | Explicit, `::`, `%` pattern, static-pattern, and `.c.o:` suffix rules + `--posix` strict TAB check pass 120 rule fixtures. |
-| `AT-10` | `-MMD -MF .d` depfile parser handles `\ ` spaces, continuations, and deleted headers without `"No rule to make"` aborts. |
-| `AT-11` | Kahn topological sort & Tarjan cycle finder pinpoint exact `A -> B -> C -> A` cycles and exit `2`. |
-| `AT-12` | `.npkmake/state` `statx` fast-path skips hashing untouched files and detects `argv`, `env`, and `tool_bin_hash` changes. |
-| `AT-13` | Early cutoff cancels downstream relinks when regenerated `.ll` or `.o` SHA-256 digests are unchanged. |
-| `AT-14` | Rung 5: Out-of-tree `npkmake verify && npkmake build --elide` caches Z3 obligations and builds an `--elide` Nitpick binary! |
-| `AT-15` | `-l LOAD` load-average throttling and master FIFO creation (`N - 1` `'+'` bytes) pass concurrency assertions. |
-| `AT-16` | `-Otarget` flushes parallel `-j8` job banners & compiler diagnostics atomically with zero mid-line interleaving. |
-| `AT-17` | Rung 4: 3-level nested GNU Make 4.4 <-> `npkmake` jobserver keeps active processes `<= N` and leaks `0` tokens. |
-| `AT-18` | `.DELETE_ON_ERROR` and `SIGINT` `setpgid` cleanup remove partial outputs, kill process groups, and return all held tokens. |
-| `AT-19` | `--explain`, `--graph=dot/json`, and `--trace=build.json` validate against `npkmake-contracts.schema.json`. |
-| `AT-20` | Z3 & `NIKOS` proofs (`tests/proofs.py`) verify topological ordering, token conservation, and state-cache injectivity. |
-| `AT-21` | Rung 1: `npkmake` self-builds `npkmake` (`0` commands on warm no-op rerun in `< 10 ms`). |
-| `AT-22` | 500 incremental edit scenarios in `tests/diff_gnumake.py` pass soundness & minimality checks vs GNU Make 4.4. |
-| `AT-23` | 100,000 mutated `Makefile`/`Npkfile`/`.d`/state inputs in `tests/malformed.py` produce `0` exit-code-3 defects. |
-| `AT-24` | Rungs 2, 3, & 6 pass: `noom` 720-tic lockstep, `npkcee` `projects.sh` corpus (`MAKE=npkmake -j4`), and full 4-tool Nitpick bootstrap! |
+A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. Where an answer comes from another program, the fixture says beforehand what's due, and "both failed" is no pass unless failing is due.
+
+| Gate | From | Passes when | Where the answer comes from |
+| :--- | :---: | :--- | :--- |
+| `AT-01` | 0 | The builder, run twice in two directories, gives the same seed program. It prints exactly what §6 says and exits 0, built with `-O0` and with `-O2`. | Pinned tools; expected text in the repository |
+| `AT-02` | 0 | NIKOS ran, reached every function of the seed and gave 0 warnings. If it can't run, the gate fails. | NIKOS's own report, kept |
+| `AT-03` | 1 | 200 command lines and `MAKEFLAGS` values, both directions; the last server wins; negative descriptors; `--` and values with spaces and `$`. | GNU Make 4.4.1, through a Makefile that prints `MAKEFLAGS` |
+| `AT-04` | 1 | Each call of doc 00 §1 with a success and an error; `statx` with a missing field; SHA-256 of NIST's vectors and of a file over 4 GiB. | Linux; NIST; `sha256sum` |
+| `AT-05` | 1 | Every operator with every flavor and origin; `!=` is recursive; `MAKE` can be overridden; a variable that names itself. | GNU Make 4.4.1 |
+| `AT-06` | 1 | The 37 functions, 10 cases each or more; `wildcard` with two patterns that overlap, on two file systems. | GNU Make 4.4.1 |
+| `AT-07` | 2 | 60 `Npkfile`s: each form of doc 01 §1.2, each error with its place, the same file with other white space. | Expected graphs written by hand |
+| `AT-08` | 2 | Conditionals 10,000 deep; an include that's made by a rule, one that changes twice, one that never settles. | GNU Make 4.4.1; our limit for the last |
+| `AT-09` | 2 | 150 rule fixtures, those from the count of features first; spaces instead of a TAB are refused at the right line; each refused feature is refused by name. | GNU Make 4.4.1 |
+| `AT-10` | 2 | Depfiles that GCC, Clang, `npkcee` and `npkasm` wrote, with the names of doc 01 §3; a header that's gone, in both roads. | The producers' own files; GNU Make 4.4.1 |
+| `AT-11` | 3 | The rule search, with the longer stem that wins; chains; intermediate files; cycles of 1, 2 and 50 in both modes; 100,000 nodes in a line. | GNU Make 4.4.1; graphs made with a known cycle |
+| `AT-12` | 3 | The fixtures of doc 02 §2 and §4: old `mtime` put back, recent stamps, a stop after each step of the commit, two builds at once, the 64-byte file. | Known answers in doc 02 |
+| `AT-13` | 3 | Each row of doc 04 §3's table with a serial run. | The model |
+| `AT-14` | 5 | Rung 5. | `npkg`'s manifest; waits for §5 |
+| `AT-15` | 4 | Doc 03 §3.1 and §3.3; `-l` with a fake `/proc/loadavg`. | Known answers; the jobs' record |
+| `AT-16` | 4 | 8 jobs that write long lines in pieces: each job's text in one piece and whole; one job with 100 MiB; two sub-makes at once. | The text that each job was told to write |
+| `AT-17` | 4 | Rung 4, and the cases at the end of doc 03 §3. | GNU Make 4.4.1; the jobs' record |
+| `AT-18` | 4 | Doc 03 §4, with a job that ignores `SIGTERM`, a precious output and an output that wasn't touched. | Files and processes that are left |
+| `AT-19` | 4 | `--explain-file`, `--graph=json` and `--trace-file` of 20 builds hold to their named shapes in the schema, and say what the jobs' record says. | A standard JSON Schema validator; the record |
+| `AT-20` | 4 | The proofs of doc 04 §1, with a change to each statement that must fail. | Z3 and NIKOS, pinned |
+| `AT-21` | 5 | Rung 1. The time of a run without work is measured on a named machine and written down; 10 ms for 1,000 files is a goal and not a condition. | Doc 04 §5 |
+| `AT-22` | 5 | 500 scenarios against GNU Make, the model's table with `-j8`, and all planted faults found. | GNU Make 4.4.1; the model |
+| `AT-23` | 5 | 100,000 changed inputs within their limits, none with exit 3. | Limits of doc 04 §4 |
+| `AT-24` | 5 | Rungs 2, 3 and 6, each reported by itself. | Doc 04 §5 |
+| `AT-25` | 0 | **The thin path** (§1), its five runs. | Files, exit codes and the jobs' record |
+| `AT-26` | 3 | The cache with a fake solver: an answer too few, a word it doesn't know, a kill, other options, a changed entry, no files. Then the pinned Z3 on 50 files, asked twice. | The fake's script; Z3 asked without the cache |
+| `AT-27` | 1 | A job that prints its signal mask, signal actions, group, descriptors, directory and environment; a program that doesn't exist; 64 at once and the 65th; an inherited pipe on 3 and 4 that arrives unharmed. | Known answers in doc 03 §2 |
+
+## 4. Who waits for whom
+
+- **Track A** (system) can work alone after Stage 0. `WP-34` comes right after `WP-06`, since each later test starts jobs.
+- **Track B** (variables) and **Track F's corpus** can work beside A. The corpus's count goes to B and C before they choose what to write first.
+- **Track C** (parsers) waits for `PORT-04`. `WP-11` also waits for the shape of `PORT-05`, and works with a table written by hand until then.
+- **Track D** needs rules, and works with hand-written rule tables until C is done. Inside it: 16 and 17, then 18; 19 and 20, then 21; then 23.
+- **Track E** needs `PORT-07` and `PORT-08` for `WP-28` only. The jobserver, output and signals are tested with a small program that starts jobs and nothing else.
+- **Stage 5** needs the whole program.
+
+So four can work at the same time at most (A, B, C's `Npkfile`, the corpus), and later two or three.
+
+## 5. Open points
+
+| | Question | Proposal |
+| :--- | :--- | :--- |
+| 1 | Is 0.1.0 the cut in §1? | Yes. It's of use without the other three tools and without proofs. |
+| 2 | Who writes the manifest for a program outside Nitpick's tree (doc 02 §5.2)? | `npkg`, with an entry and an output path given. `npkmake` caches the solver's answers and never writes a verdict. Until then rung 5 waits and `elide = true` is an error. |
+| 3 | Can `npkc` write a depfile with the source files it read? | It should, in Make's form. Until then `npk_binary` depends on all `.npk` files below its directories, which is safe and does too much. |
+| 4 | Where are the source, input recording and digest procedure of *noom* pinned? | Name a public commit, or take out rung 2. |
+
+## 6. The seed
+
+The seed program isn't part of this plan's text. What it owes before `AT-01` and `AT-02` count:
+
+- a build directory that the script makes itself, and removes only if it made it;
+- the pinned tools, with their versions asserted, and no search of `PATH` or of a home directory;
+- exact output and exit code for both builds, and a NIKOS step that fails when it can't run;
+- `StatStamp` with the fields of doc 02 §2, and a test in which only `ctime` differs;
+- flavor and origin as two types, with the order of doc 01 §2.1;
+- the token functions with the states of doc 04 §1, a failed start and a stop among them;
+- a line of output that says what was tested and no more.
