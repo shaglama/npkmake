@@ -65,9 +65,9 @@ With `elide = true` the nodes of doc 02 §5 stand before the first one. Until `n
 
 ## 2. The `Makefile` frontend
 
-**The reference is GNU Make 4.4.1** as a pinned program, and POSIX 2024 where `--posix` is given. "Compatible" means the subset in this section, and what's outside is **refused by name** with the line, and never skipped.
+**The reference is GNU Make 4.4.1** as a pinned program, and POSIX 2024 where the Makefile has `.POSIX`. "Compatible" means the subset in this section, and what's outside is **refused by name** with the line, and never skipped.
 
-Before the parser is written, `WP-35` counts which features the pinned corpus (doc 04 §5) uses. The lists here are the starting point, and a feature that the corpus needs is added to them first.
+Which features the pinned corpus (doc 04 §5) uses is counted in [`tests/corpus/FEATURES.md`](../../tests/corpus/FEATURES.md). All but one were in the lists here: `lz4` writes a response file with `$(file >NAME,TEXT)`, so `file` was added (§2.2).
 
 ### 2.1 Variables
 
@@ -94,15 +94,15 @@ The operators set both:
 - Values that belong to a target or a pattern (`prog: CFLAGS = -g`) hold for the target and its prerequisites, unless `private`.
 - `export`, `unexport` and `.EXPORT_ALL_VARIABLES` say what recipes get. A variable from the environment is passed on with the file's new value.
 - **`MAKE`** has the running program's path as its default, and a user may override it like any other variable: `make MAKE=foo` gives `foo`, tried. `MAKELEVEL`, `MAKEFLAGS`, `MAKECMDGOALS`, `CURDIR`, `SHELL` and `.SHELLFLAGS` have GNU's rules, and `SHELL` from the environment isn't used.
-- A variable that names itself is an error with the chain of names (`Recursive variable ... references itself`). The depth of expansion is limited to 256 besides, and that's `npkmake`'s own limit.
+- A variable that names itself is an error with the chain of names (`Recursive variable ... references itself`). The depth of expansion, with functions in functions counted, is limited to 256 besides, and that's `npkmake`'s own limit. GNU Make 4.4.1 has none and ends with a signal on `A = $(call A)`: tried.
 
 ### 2.2 Functions
 
-37 are provided:
+37 are provided since Stage 1, and `file` comes with Stage 2:
 
-`subst patsubst strip findstring filter filter-out sort word wordlist words firstword lastword` (12) · `dir notdir suffix basename addsuffix addprefix join wildcard realpath abspath` (10) · `if or and foreach call value eval origin flavor shell` (10) · `error warning info` (3) · `let intcmp` (2, new in 4.4)
+`subst patsubst strip findstring filter filter-out sort word wordlist words firstword lastword` (12) · `dir notdir suffix basename addsuffix addprefix join wildcard realpath abspath` (10) · `if or and foreach call value eval origin flavor shell` (10) · `error warning info` (3) · `let intcmp` (2, new in 4.4) · `file` (`>`, `>>` and `<`; it acts when it's expanded, with `-n` too, as in GNU Make)
 
-`file`, `guile` and `load` are refused by name in the first release.
+`guile` and `load` are refused by name in the first release.
 
 - **`wildcard`**: the result for each pattern is sorted as bytes, the patterns keep their order, and a name that two patterns match appears twice. `$(wildcard *.c a*)` in a directory with `a.c`, `ab` and `b.c` is `a.c b.c a.c ab`: tried.
 - `sort` sorts as bytes and drops repeats. `shell` sets `.SHELLSTATUS`.

@@ -1,0 +1,268 @@
+// A job's start and its end (doc 03 section 2). Nitpick's runtime has one way
+// to start a child, and nothing of ours can run in it before `execve`. So a job
+// is npkmake itself, which puts its signals, its group and its directory right
+// and then becomes the program.
+mod:launch;
+
+use "../../.nitpick/lib/nproc.npk".*;
+use "../../.nitpick/lib/nsys.npk".*;
+use "../base/text.npk".*;
+use "./sys_ext.npk".*;
+
+// The runtime keeps its children in a table of 16. One more is refused.
+pub fixed int64:JOB_LIMIT = 16i64;
+
+pub struct:JobSpec = {
+    string:program;        // a name with a slash, from `dir`
+    List<string>:argv;     // the first is the name that the program is given
+    List<string>:env;      // `NAME=value`
+    string:dir;            // "" for the one we're in
+    bool:group;            // leads its own process group
+    bool:one_pipe;         // its errors go where its output goes
+    bool:own_errors;       // its errors go where ours go, and aren't collected
+};
+
+pub struct:Job = {
+    int64:child;
+    int64:pidfd;           // can be read once the child has ended
+    int64:slot;            // its place in the runtime's table
+    int64:out;             // our ends of its pipes, or -1
+    int64:err;
+    Buf:said;              // what it wrote so far
+    Buf:said_err;
+};
+
+#[derive(Copy)]
+pub enum:StartFault = { None; Full; NoPipe; BadWord; NoChild; };
+
+pub struct:Started = { StartFault:fault; Job:job; };
+
+struct:Block = {           // the ten words that `clone_exec` reads
+    wild int8->:path; wild int8->:argv; wild int8->:envp;
+    int64:fd_in; int64:fd_out; int64:fd_err; int64:fd_more;
+    int64:parent;
+    int64:slot; int64:pidfd;
+};
+
+func:shut = NIL(int64:f) never fails {
+    if (f >= 0i64) {
+        Result<NIL>:c = close((f =>! int32) =>! fd);
+        if (c.is_error) { }
+    }
+    pass NIL;
+};
+
+func:no_job = Started(StartFault:f) never fails {
+    pass Started{ fault: f, job: Job{ child: 0i64, pidfd: 0i64 - 1i64, slot: 0i64 - 1i64, out: 0i64 - 1i64,
+                                      err: 0i64 - 1i64, said: raw buf_none(), said_err: raw buf_none() } };
+};
+
+// A word with a NUL in it is refused: the program would see another word.
+func:words_of = StartFault(JobSpec->:s, ProcArgs->:a, ProcArgs->:e) never fails {
+    string:how = "-";
+    if (s.group) { how = "g"; }
+    Result<NIL>:r0 = args_push(a, "npkmake");
+    Result<NIL>:r1 = args_push(a, "--npkmake-launch");
+    Result<NIL>:r2 = args_push(a, how);
+    Result<NIL>:r3 = args_push(a, string_from_bytes(s.dir.ptr, s.dir.len));
+    Result<NIL>:r4 = args_push(a, string_from_bytes(s.program.ptr, s.program.len));
+    if (r0.is_error || r1.is_error || r2.is_error || r3.is_error || r4.is_error) { pass StartFault.BadWord; }
+    for (int64:i in 0i64...s.argv.count) {
+        Result<NIL>:r = args_push(a, string_from_bytes(s.argv[i].ptr, s.argv[i].len));
+        if (r.is_error) { pass StartFault.BadWord; }
+    }
+    for (int64:k in 0i64...s.env.count) {
+        Result<NIL>:x = args_push(e, string_from_bytes(s.env[k].ptr, s.env[k].len));
+        if (x.is_error) { pass StartFault.BadWord; }
+    }
+    pass StartFault.None;
+};
+
+pub func:job_start = Started(JobSpec->:s) never fails {
+    if (s.argv.count == 0i64) { pass (raw no_job(StartFault.BadWord)); }
+    ProcArgs:a = raw args_init();
+    defer { drop args_free(@a); }
+    ProcArgs:e = raw args_init();
+    defer { drop args_free(@e); }
+    StartFault:w = raw words_of(s, @a, @e);
+    if (w != StartFault.None) { pass (raw no_job(w)); }
+    Result<int64>:me = sys(raw SYS_GETPID());
+    if (me.is_error) { pass (raw no_job(StartFault.NoChild)); }
+
+    Result<int64>:nul = open_devnull();
+    if (nul.is_error) { pass (raw no_job(StartFault.NoPipe)); }
+    int64:nul_fd = nul.value;
+    defer { drop shut(nul_fd); }
+    Result<FdPair>:po = capture_pipe();
+    if (po.is_error) { pass (raw no_job(StartFault.NoPipe)); }
+    int64:out_child = po.value.child;
+    defer { drop shut(out_child); }
+    int64:err_ours = 0i64 - 1i64;
+    int64:err_child = po.value.child;
+    if (!s.one_pipe) {
+        if (s.own_errors) {
+            // a copy of our own, above the first four
+            Result<int64>:dup = sys(raw SYS_FCNTL(), 2i64, raw fcntl_cmd(Fcmd.DupFdCloexec), 4i64);
+            if (dup.is_error) { drop shut(po.value.ours); pass (raw no_job(StartFault.NoPipe)); }
+            err_child = dup.value;
+        } else {
+            Result<FdPair>:pe = capture_pipe();
+            if (pe.is_error) { drop shut(po.value.ours); pass (raw no_job(StartFault.NoPipe)); }
+            err_ours = pe.value.ours;
+            err_child = pe.value.child;
+        }
+    }
+
+    // The child reads these through its own copy of our memory.
+    wild int8->:path = calloc(1i64, 16i64);
+    defer { dalloc(path); }
+    string:self = "/proc/self/exe";
+    for (int64:i in 0i64...self.len) { path[i] = self.ptr[i] =>! int8; }
+    wild int8->:mem = calloc(1i64, 80i64);
+    defer { dalloc(mem); }
+    wild Block->:b = mem =>! wild Block->;
+    b.path = path;
+    b.argv = a.ptrs;
+    b.envp = e.ptrs;
+    b.fd_in = nul_fd;
+    b.fd_out = po.value.child;
+    b.fd_err = err_child;
+    b.fd_more = 0i64 - 1i64;
+    b.parent = me.value;
+    Result<int64>:child = clone_exec(mem);
+    if (err_child != po.value.child) { drop shut(err_child); }
+    if (child.is_error) {
+        drop shut(po.value.ours);
+        drop shut(err_ours);
+        if (child.err == WouldBlock) { pass (raw no_job(StartFault.Full)); }
+        pass (raw no_job(StartFault.NoChild));
+    }
+    pass Started{ fault: StartFault.None,
+                  job: Job{ child: child.value, pidfd: b.pidfd, slot: b.slot, out: po.value.ours, err: err_ours,
+                            said: raw buf_init(), said_err: raw buf_init() } };
+};
+
+// What a pipe holds right now goes into `to`. False once it's closed.
+func:drain = bool(int64:f, Buf->:to) never fails {
+    wild int8->:t = alloc(65536i64);
+    defer { dalloc(t); }
+    // each read takes bytes out of the pipe, until it's empty or closed
+    while (true) unbounded {
+        Result<int64>:r = sys(0i64, f, t, 65536i64);
+        if (r.is_error) {
+            if (r.err == WouldBlock) { pass true; }
+            if (r.err == Interrupted) { continue; }
+            pass false;
+        }
+        if (r.value == 0i64) { pass false; }
+        drop buf_mem(to, t, r.value);
+    }
+    pass false;
+};
+
+// Takes what the job wrote since the last time. A pipe that's closed is let go.
+pub func:job_read = NIL(Job->:j) never fails {
+    if (j.out >= 0i64) {
+        if (!(raw drain(j.out, @j.said))) { drop shut(j.out); j.out = 0i64 - 1i64; }
+    }
+    if (j.err >= 0i64) {
+        if (!(raw drain(j.err, @j.said_err))) { drop shut(j.err); j.err = 0i64 - 1i64; }
+    }
+    pass NIL;
+};
+
+// A signal to the job: to its group if it leads one by now, and to itself. The
+// child is ours and not yet waited for, so its number can't be another's.
+pub func:job_signal = NIL(Job->:j, int64:n) never fails {
+    Result<int64>:g = sx_getpgid(j.child);
+    if (!g.is_error) {
+        if (g.value == j.child) { Result<NIL>:k = sx_kill(0i64 - j.child, n); if (k.is_error) { } }
+    }
+    Result<int64>:r = sys(raw SYS_PIDFD_SEND_SIGNAL(), j.pidfd, n, 0i64, 0i64);
+    if (r.is_error) { }
+    pass NIL;
+};
+
+// Waits for the job's end and gives back its place. What it wrote stays in
+// `said` and `said_err`; `job_free` frees that.
+//
+// With `to_eof` its pipe is read until everybody has closed it, as `$(shell)`
+// needs. Without, a program that the job left behind in the background doesn't
+// hold us: what's there when the job ends is taken, and that's all.
+pub func:job_finish = Ended(Job->:j, bool:to_eof) never fails {
+    // waits for the job and its pipes; how long that takes is the job's affair
+    while (true) unbounded {
+        drop job_read(j);
+        List<int64>:fds = raw list_init::<int64>(3i64);
+        if (j.out >= 0i64) { drop list_push(@fds, j.out); }
+        if (j.err >= 0i64) { drop list_push(@fds, j.err); }
+        if (to_eof && (fds.count == 0i64)) { break; }
+        if (!to_eof) { drop list_push(@fds, j.pidfd); }
+        Result<List<int64>>:p = sx_poll(fds, 0i64 - 1i64);
+        if (p.is_error) {
+            if (p.err == Interrupted) { continue; }
+            break;
+        }
+        if (!to_eof) {
+            if (p.value[fds.count - 1i64] != 0i64) { drop job_read(j); break; }
+        }
+    }
+    Ended:end_ = Ended{ child: 0i64, exited: false, code: 0i64, utime_us: 0i64, stime_us: 0i64, maxrss_kb: 0i64 };
+    // a signal may break the wait off, and it's taken up again
+    while (true) unbounded {
+        Result<Ended>:w = sx_wait(j.child, false);
+        if (w.is_error) { if (w.err == Interrupted) { continue; } } else { end_ = w.value; }
+        break;
+    }
+    drop shut(j.out);
+    drop shut(j.err);
+    drop shut(j.pidfd);
+    j.out = 0i64 - 1i64;
+    j.err = 0i64 - 1i64;
+    j.pidfd = 0i64 - 1i64;
+    driver_retire(j.slot);
+    pass end_;
+};
+
+pub func:job_free = NIL(Job->:j) never fails {
+    drop buf_free(@j.said);
+    drop buf_free(@j.said_err);
+    pass NIL;
+};
+
+// --- the other side: the child -------------------------------------------------
+
+func:give_up = int32(string:what, string:name) never fails {
+    drop say_err(string_concat(string_concat("npkmake: ", what), string_concat(name, "\n")));
+    pass 127i32;
+};
+
+// `npkmake --npkmake-launch g|- DIR PROGRAM NAME ARGUMENT...` becomes PROGRAM.
+// If it can't, the answer is the exit code that's due. For any other command
+// line it's -1.
+pub func:launch_if_asked = int32(cstring[]:argv) never fails {
+    if (argv.len < 6i64) { pass (0i32 - 1i32); }
+    if (!(raw t_eq(string_from_bytes(argv[1i64].ptr, argv[1i64].len), "--npkmake-launch"))) { pass (0i32 - 1i32); }
+    string:how = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+    string:dir = string_from_bytes(argv[3i64].ptr, argv[3i64].len);
+    string:program = string_from_bytes(argv[4i64].ptr, argv[4i64].len);
+    if (raw t_eq(how, "g")) {
+        Result<NIL>:g = sx_setpgid(0i64, 0i64);
+        if (g.is_error) { pass (raw give_up("no process group for ", program)); }
+    }
+    // 9 and 19 can't be changed, and answer with an error
+    for (int64:n in 1i64..64i64) { Result<NIL>:d = sx_sig_default(n); if (d.is_error) { } }
+    Result<int64>:m = sx_sigmask(0i64);
+    if (m.is_error) { pass (raw give_up("signals can't be unblocked for ", program)); }
+    if (dir.len > 0i64) {
+        if (!(raw sx_chdir(dir))) { pass (raw give_up("can't change to the directory ", dir)); }
+    }
+    ProcArgs:a = raw args_init();
+    for (int64:i in 5i64...argv.len) { Result<NIL>:r = args_push_cstring(@a, argv[i]); if (r.is_error) { } }
+    ProcArgs:e = raw args_init();
+    cstring[]:env = environ();
+    for (int64:k in 0i64...env.len) { Result<NIL>:r2 = args_push_cstring(@e, env[k]); if (r2.is_error) { } }
+    Result<NIL>:x = sx_execve(program, a.ptrs, e.ptrs);
+    if (x.is_error) { if (x.err == NotFound) { pass (raw give_up("no such program: ", program)); } }
+    pass (raw give_up("can't be executed: ", program));
+};

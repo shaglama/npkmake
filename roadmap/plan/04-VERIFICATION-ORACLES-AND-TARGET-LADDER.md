@@ -62,7 +62,7 @@ After each: no job left running, no half-made output that a next run would take,
 
 Five rungs, numbered 1 and 3 to 6. Number 2 was *noom*, which has no public commit to pin; it's out until there is one, and the others keep their numbers.
 
-Each rung stands by itself, with its own inputs pinned by commit or SHA-256 in `tests/corpus/pins.toml` and kept so that the run needs no network. For each project the file says which target is built, with which command, and which of the project's own tests must pass.
+Each rung stands by itself, with its own inputs pinned by commit or SHA-256 in `tests/corpus/pins.toml`. `tests/corpus/fetch.sh` gets them once into a directory that isn't part of the repository, since each project has its own license, and the run after that needs no network. For each project the file says which target is built, with which command, and which of the project's own tests must pass.
 
 | Rung | Target | What Must Pass |
 | :---: | :--- | :--- |

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs every check of this stage.
+"""Runs every check up to this stage.
 
-    LLVM_BIN=/path/to/llvm-20.1.8/bin NIKOS_BIN=/path/to/nikos-2.5.2/bin tests/run.py
+    LLVM_BIN=/path/to/llvm-20.1.8/bin NIKOS_BIN=/path/to/nikos-2.5.2/bin GNU_MAKE=/path/to/make-4.4.1 tests/run.py
 
 --no-nikos leaves the analyzer out. The run then ends with exit code 2 and says
 that AT-02 is open, because a gate that didn't run hasn't passed.
@@ -20,7 +20,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
+import options  # noqa: E402
+import system  # noqa: E402
 import thin_path  # noqa: E402
+import variables  # noqa: E402
 
 SEED_SAYS = b"npkmake seed: 11 stamp cases, 15 reason cases and 462 token steps gave their known answers\n"
 
@@ -113,26 +116,64 @@ def at_02(tmp, nikos):
           f"{total} checks, 0 warnings")
 
 
+def gnu_make():
+    """The pinned GNU Make, or an end with the reason. Another version gives other answers."""
+    program = os.environ.get("GNU_MAKE")
+    need(program, "AT-03, AT-05, AT-06: set GNU_MAKE to GNU Make's program")
+    due = "GNU Make " + tomllib.loads((ROOT / "tests/tools.toml").read_text())["gnu_make"]["version"]
+    try:
+        said = subprocess.run([program, "--version"], capture_output=True, text=True, env={}).stdout.split("\n")[0]
+    except OSError as e:
+        said = str(e)
+    need(said == due, f"GNU_MAKE has to be {due}, and it says {said!r}")
+    return program
+
+
+def differences(gate, bad):
+    for case, gnu, ours in bad[:5]:
+        print(f"{gate}: {case!r}\n    due:  {gnu!r}\n    ours: {ours!r}", file=sys.stderr)
+    need(not bad, f"{gate}: {len(bad)} cases differ")
+
+
+def stage_1(tmp, level, gnu):
+    drive = {}
+    for name in ("system", "eval", "options"):
+        drive[name] = tmp / f"{name}{level}"
+        build(level, f"tests/drive/{name}.npk", drive[name])
+    n, bad = options.run_all(drive["options"], gnu, tmp / f"options{level}.d")
+    differences("AT-03", bad)
+    print(f"AT-03  passed at {level}: {n} command lines and MAKEFLAGS values")
+    calls, jobs = system.run_all(drive["system"], tmp / f"system{level}.d", level == "-O2")
+    print(f"AT-04  passed at {level}: {calls} system calls and digests" + (", one of a file over 4 GiB" if level == "-O2" else ""))
+    at5, at6, crashed, bad = variables.run_all(drive["eval"], gnu, tmp / f"eval{level}.d")
+    differences("AT-05 and AT-06", bad)
+    print(f"AT-05  passed at {level}: {at5} cases of variables")
+    print(f"AT-06  passed at {level}: {at6} cases of the 37 functions; {crashed} more were left out, because GNU Make itself crashes there")
+    print(f"AT-27  passed at {level}: {jobs} cases of a job's start and end")
+
+
 def main():
     args = sys.argv[1:]
     need(args in ([], ["--no-nikos"]), "usage: tests/run.py [--no-nikos]")
     nikos = os.environ.get("NIKOS_BIN")
     need(args or nikos, "AT-02: set NIKOS_BIN to the directory with ikos and ikos-analyzer")
     need(os.environ.get("LLVM_BIN"), "set LLVM_BIN to the directory with llc, opt and ld.lld")
+    gnu = gnu_make()
     with tempfile.TemporaryDirectory(prefix="npkmake-tests-") as t:
         tmp = Path(t)
         at_01(tmp)
         if not args:
             at_02(tmp, Path(nikos))
         for level in ("-O0", "-O2"):
+            stage_1(tmp, level, gnu)
             program = tmp / f"npkmake{level}"
             build(level, "src/npkmake.npk", program)
             n = thin_path.run_all(program, tmp / f"work{level}")
             print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
     if args:
-        print("AT-02 did NOT run (--no-nikos), so this stage isn't shown to be good")
+        print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all of this stage's gates passed")
+    print("all gates up to stage 1 passed")
 
 
 if __name__ == "__main__":

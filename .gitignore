@@ -3,3 +3,4 @@
 .npkmake/
 build/
 __pycache__/
+tests/corpus/cache/

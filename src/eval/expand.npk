@@ -1,0 +1,166 @@
+// The value of a text with `$` in it (doc 01 section 2.1).
+//
+// A fault is kept in `Vars`, and everything after it comes out empty: whoever
+// asked looks at `failed` before it uses what it got.
+mod:expand;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "./functions.npk".*;
+use "./vars.npk".*;
+use "./words.npk".*;
+
+// How deep expansions and functions may stand in each other. It's npkmake's own
+// limit; GNU Make goes on until its stack ends.
+pub func:v_enter = bool(Vars->:v) never fails {
+    if (v.failed) { pass false; }
+    if (v.depth >= (raw DEPTH_LIMIT())) {
+        drop v_fail(v, "variables and functions stand in each other more than 256 deep");
+        pass false;
+    }
+    v.depth = v.depth + 1i64;
+    pass true;
+};
+pub func:v_leave = NIL(Vars->:v) never fails { v.depth = v.depth - 1i64; pass NIL; };
+
+// The value of the entry `i`, expanded if it's recursive.
+pub func:expand_entry = string(Vars->:v, int64:i) never fails {
+    if (v.all[i].flavor == Flavor.Simple) { pass (raw t_copy(raw v_value(v, i))); }
+    if ((v.all[i].busy > 0i64) && (!v.all[i].callable)) {
+        v.var_line = v.all[i].line;
+        string:m = string_concat("Recursive variable '", raw v_name(v, i));
+        drop v_fail(v, string_concat(m, "' references itself (eventually)"));
+        pass "";
+    }
+    if (!(raw v_enter(v))) { pass ""; }
+    v.all[i].busy = v.all[i].busy + 1i64;
+    int64:outer = v.var_line;
+    v.var_line = v.all[i].line;
+    string:text = raw t_copy(raw v_value(v, i));
+    string:out = raw expand(v, text);
+    v.all[i].busy = v.all[i].busy - 1i64;
+    v.var_line = outer;
+    drop v_leave(v);
+    pass out;
+};
+
+func:value_of = string(Vars->:v, string:name) never fails {
+    int64:i = raw v_find(v, name);
+    if (i == 0i64) {
+        if (raw t_eq(name, ".VARIABLES")) { pass (raw v_names(v)); }
+        if (v.warn_undefined) { drop v_say(v, 2i64, string_concat(string_concat("undefined variable '", name), "'")); }
+        pass "";
+    }
+    pass (raw expand_entry(v, i));
+};
+
+// The end of what `open` began at `at - 1`: where the bracket stands that closes
+// it, or -1. Only brackets of the same kind count.
+pub func:closing = int64(string:s, int64:at, uint8:open) never fails {
+    uint8:close_ = 41u8;
+    if (open == 123u8) { close_ = 125u8; }
+    int64:deep = 1i64;
+    for (int64:i in at...s.len) {
+        if (s.ptr[i] == open) { deep = deep + 1i64; }
+        if (s.ptr[i] == close_) { deep = deep - 1i64; if (deep == 0i64) { pass i; } }
+    }
+    pass (0i64 - 1i64);
+};
+
+// What stands in `$( )` and isn't a function: a name, or a name with `:a=b`.
+func:reference = string(Vars->:v, string:inner) never fails {
+    int64:colon = 0i64 - 1i64;
+    for (int64:i in 0i64...inner.len) { if (inner.ptr[i] == 58u8) { colon = i; break; } }
+    if (colon > 0i64) {
+        int64:eq = 0i64 - 1i64;
+        for (int64:k in (colon + 1i64)...inner.len) { if (inner.ptr[k] == 61u8) { eq = k; break; } }
+        if (eq >= 0i64) {
+            string:from = raw t_slice(inner, colon + 1i64, eq);
+            string:to = raw t_slice(inner, eq + 1i64, inner.len);
+            string:value = raw value_of(v, raw t_slice(inner, 0i64, colon));
+            Pattern:p = raw pattern_of(from);
+            if (p.open) { pass (raw pattern_words(from, to, value)); }
+            // without `%` the texts are ends of words
+            pass (raw suffix_words(from, to, value));
+        }
+    }
+    pass (raw value_of(v, inner));
+};
+
+func:suffix_words = string(string:from, string:to, string:text) never fails {
+    Buf:b = raw buf_init();
+    bool:first = true;
+    Span:w = raw next_word(text, 0i64);
+    while (w.lo < w.hi) decreases text.len - w.lo {
+        if (!first) { drop buf_byte(@b, 32u8); }
+        first = false;
+        bool:fits = ((w.hi - w.lo) >= from.len);
+        if (fits) { fits = raw t_eq(raw t_slice(text, w.hi - from.len, w.hi), from); }
+        if (fits) {
+            drop buf_str(@b, raw t_slice(text, w.lo, w.hi - from.len));
+            drop buf_str(@b, to);
+        } else { drop buf_str(@b, raw t_slice(text, w.lo, w.hi)); }
+        w = raw next_word(text, w.hi);
+    }
+    pass (raw buf_take(@b));
+};
+
+pub func:expand = string(Vars->:v, string:text) never fails {
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    int64:i = 0i64;
+    while (i < text.len) decreases text.len - i {
+        if (v.failed) { pass ""; }
+        int64:plain = i;
+        while (i < text.len) decreases text.len - i { if (text.ptr[i] == 36u8) { break; } i = i + 1i64; }
+        if (i > plain) { drop buf_str(@b, raw t_slice(text, plain, i)); }
+        if (i >= text.len) { break; }
+        i = i + 1i64;                                   // behind the dollar sign
+        if (i >= text.len) { drop buf_byte(@b, 36u8); break; }
+        uint8:c = text.ptr[i];
+        if (c == 36u8) { drop buf_byte(@b, 36u8); i = i + 1i64; continue; }
+        if ((c != 40u8) && (c != 123u8)) {
+            drop buf_str(@b, raw value_of(v, raw t_slice(text, i, i + 1i64)));
+            i = i + 1i64;
+            continue;
+        }
+        int64:from = i + 1i64;
+        Function:f = raw function_at(text, from);
+        if (f.id != Fn.None) {
+            int64:end_ = raw closing(text, from, c);
+            if (end_ < 0i64) {
+                string:m = string_concat("unterminated call to function '", string_from_bytes(f.name.ptr, f.name.len));
+                string:mark = "': missing ')'";
+                if (c == 123u8) { mark = "': missing '}'"; }
+                drop v_fail(v, string_concat(m, mark));
+                pass "";
+            }
+            drop buf_str(@b, raw function_call(v, @f, raw t_slice(text, from + f.name.len, end_), c));
+            i = end_ + 1i64;
+            continue;
+        }
+        // A name. The first closing bracket ends it, unless a `$` stands
+        // before that: then brackets are counted.
+        uint8:close_ = 41u8;
+        if (c == 123u8) { close_ = 125u8; }
+        int64:end_ = 0i64 - 1i64;
+        bool:nested = false;
+        for (int64:k in from...text.len) {
+            if (text.ptr[k] == 36u8) { nested = true; break; }
+            if (text.ptr[k] == close_) { end_ = k; break; }
+        }
+        if (nested) { end_ = raw closing(text, from, c); }
+        if (end_ < 0i64) { drop v_fail(v, "unterminated variable reference"); pass ""; }
+        string:inner = raw t_slice(text, from, end_);
+        if (nested) {
+            if (!(raw v_enter(v))) { pass ""; }
+            inner = raw expand(v, inner);
+            drop v_leave(v);
+        }
+        if (v.failed) { pass ""; }
+        drop buf_str(@b, raw reference(v, inner));
+        i = end_ + 1i64;
+    }
+    if (v.failed) { pass ""; }
+    pass (raw buf_view(@b));
+};

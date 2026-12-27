@@ -12,7 +12,7 @@ A target may start when each normal and order-only prerequisite is **finished**:
 
 ## 2. How a job is started
 
-Nitpick's runtime has one way to start a child, `clone_exec`, and its limits shape this design. It gives the child standard input, output, error and at most one more descriptor on 3; it sets the parent-death signal and `NO_NEW_PRIVS`; it holds at most **64** children; and nothing can run in the child between the clone and the `execve`.
+Nitpick's runtime has one way to start a child, `clone_exec`, and its limits shape this design. It gives the child standard input, output, error and at most one more descriptor on 3; it sets the parent-death signal and `NO_NEW_PRIVS`; it holds at most **16** children (doc 00 §1); and nothing can run in the child between the clone and the `execve`.
 
 So a job is `npkmake` itself, started as `npkmake --npkmake-launch`, which then:
 1. makes itself the leader of a new process group, in `hash` mode;
@@ -21,7 +21,7 @@ So a job is `npkmake` itself, started as `npkmake --npkmake-launch`, which then:
 
 The descriptor on 3 isn't used for this: GNU Make hands its pipe down as descriptors 3 and 4, and a job must inherit them as they are. So the parent doesn't know when step 1 is done, and to stop a job it signals the child through its `pidfd` and, if `getpgid` says that the child leads its own group, the group. A launcher that's still blocked gets the signal at step 2.
 
-- **`-j` is at most 64**, less the children that `npkmake` needs for itself. A larger number is lowered with a warning. A plain `-j` without a number means 64 here, and no more.
+- **`-j` is at most 16**, less the children that `npkmake` needs for itself. A larger number is lowered with a warning. A plain `-j` without a number means 16 here, and no more. A larger table in Nitpick's runtime would lift this.
 - **`NO_NEW_PRIVS`:** `sudo` and other set-user-ID programs don't work inside a recipe. The user's documents say so, and `make install` with `sudo` in front of `npkmake` works.
 - **Standard input** is `/dev/null` for all jobs. In GNU Make one job at a time has the real one.
 - **The job's end** is `wait4` with `rusage`, before the runtime's slot is given back.
@@ -37,7 +37,7 @@ A process that runs jobs owns one slot of its own, given by whoever started it. 
 | | |
 | :--- | :--- |
 | `-j1`, or no `-j` | No server, and no `--jobserver-auth` for sub-makes. `MAKEFLAGS` says ` -j1`. |
-| `-jN` | A directory made by `mkdir` with mode 0700 and a random name under `TMPDIR`, with one FIFO in it (`mknodat`, `S_IFIFO \| 0600`). It's opened with `O_RDWR`, so the open doesn't wait for a partner and the FIFO never reports an end. Then `N - 1` bytes `+` are written with `O_NONBLOCK`; if that doesn't take all of them, it's an error. A pipe holds 65,536 bytes here and may hold as few as 4,096 for a user over the kernel's quota, so 63 always fit. |
+| `-jN` | A directory made by `mkdir` with mode 0700 and a random name under `TMPDIR`, with one FIFO in it (`mknodat`, `S_IFIFO \| 0600`). It's opened with `O_RDWR`, so the open doesn't wait for a partner and the FIFO never reports an end. Then `N - 1` bytes `+` are written with `O_NONBLOCK`; if that doesn't take all of them, it's an error. A pipe holds 65,536 bytes here and may hold as few as 4,096 for a user over the kernel's quota, so 15 always fit. |
 | `--jobserver-style=pipe` | Refused: a job can't be given two more descriptors (§2). GNU Make before 4.4 as a sub-make then runs with `-j1` and says so. This is a limit of the first release. |
 | At the end | The tokens are counted. If some are missing, a sub-make lost them: `NPKMAKE-JOBS-002` is a warning. The FIFO and its directory are removed. |
 
@@ -66,7 +66,7 @@ A recipe line that has `+` or that contains `$(MAKE)` or `${MAKE}` before expans
 
 A solver run (doc 02 §5) is an ordinary node in the graph and takes a slot as any job. The step that waits for all of them is a node that runs no process and holds no slot. So a build with `-j1` can't wait for itself.
 
-**Tests** (`AT-15`, `AT-17`): `-j1`, `-j2`, `-j64` and `-j200`; two sub-makes and one token, where `poll` wakes both; a pipe server and another process that needs the pipe to stay blocking; a server given twice; negative descriptors; three levels with GNU Make 4.4 as first, middle and last. The number of jobs is counted by the jobs themselves: each writes a start and an end line to one file with `O_APPEND`, and the greatest number of open ones is worked out from it. Looking at `/proc` now and then can miss a moment, and counts shells and drivers as well.
+**Tests** (`AT-15`, `AT-17`): `-j1`, `-j2`, `-j16` and `-j200`; two sub-makes and one token, where `poll` wakes both; a pipe server and another process that needs the pipe to stay blocking; a server given twice; negative descriptors; three levels with GNU Make 4.4 as first, middle and last. The number of jobs is counted by the jobs themselves: each writes a start and an end line to one file with `O_APPEND`, and the greatest number of open ones is worked out from it. Looking at `/proc` now and then can miss a moment, and counts shells and drivers as well.
 
 ## 4. Signals and cleaning up
 

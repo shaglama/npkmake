@@ -30,12 +30,9 @@ pub func:t_slice = string(string:s, int64:lo, int64:hi) never fails {
     if (a < 0i64) { a = 0i64; }
     if (b > s.len) { b = s.len; }
     if (a >= b) { pass ""; }
-    int64:n = b - a;
-    wild int8->:buf = alloc(n);
-    for (int64:i in 0i64...n) { buf[i] = s.ptr[a + i] =>! int8; }
-    string:out = string_concat(string_from_bytes(buf, n), "");
-    dalloc(buf);
-    pass out;
+    Result<string>:r = string_slice(s, a, b);
+    if (r.is_error) { pass ""; }
+    pass move(r.value);
 };
 
 pub func:t_has_byte = bool(string:s, uint8:b) never fails {
@@ -61,11 +58,51 @@ pub func:l_push = NIL(List<string>->:l, string:s) never fails {
     pass NIL;
 };
 
+pub func:l_copy = List<string>(List<string>:l) never fails {
+    List<string>:out = raw list_init::<string>(l.count + 1i64);
+    for (int64:i in 0i64...l.count) { drop l_push(@out, string_from_bytes(l[i].ptr, l[i].len)); }
+    pass out;
+};
+
 pub func:l_find = int64(List<string>:l, string:s) never fails {
     for (int64:i in 0i64...l.count) {
         if (raw t_eq(string_from_bytes(l[i].ptr, l[i].len), s)) { pass i; }
     }
     pass (0i64 - 1i64);
+};
+
+// Sorted as bytes, equal ones in the order they had. A merge sort: names of
+// files come in the thousands.
+func:l_merge = NIL(List<string>->:l, int64:lo, int64:mid, int64:hi) never fails {
+    List<string>:part = raw list_init::<string>((hi - lo) + 1i64);
+    int64:a = lo;
+    int64:b = mid;
+    while ((a < mid) || (b < hi)) decreases (mid - a) + (hi - b) {
+        bool:left = (a < mid);
+        if (left && (b < hi)) {
+            left = !(raw t_less(string_from_bytes((<-l)[b].ptr, (<-l)[b].len), string_from_bytes((<-l)[a].ptr, (<-l)[a].len)));
+        }
+        if (left) { drop l_push(@part, string_from_bytes((<-l)[a].ptr, (<-l)[a].len)); a = a + 1i64; }
+        else      { drop l_push(@part, string_from_bytes((<-l)[b].ptr, (<-l)[b].len)); b = b + 1i64; }
+    }
+    for (int64:i in 0i64...part.count) { (<-l)[lo + i] = raw t_copy(string_from_bytes(part[i].ptr, part[i].len)); }
+    pass NIL;
+};
+
+pub func:l_sort = NIL(List<string>->:l) never fails {
+    int64:n = l.count;
+    int64:step = 1i64;
+    while (step < n) decreases n - step {
+        int64:lo = 0i64;
+        while ((lo + step) < n) decreases n - lo {
+            int64:hi = lo + (step * 2i64);
+            if (hi > n) { hi = n; }
+            drop l_merge(l, lo, lo + step, hi);
+            lo = hi;
+        }
+        step = step * 2i64;
+    }
+    pass NIL;
 };
 
 // --- names of files -----------------------------------------------------------
@@ -132,19 +169,40 @@ pub func:buf_init = Buf() never fails {
     pass Buf{ ptr: alloc(64i64), len: 0i64, cap: 64i64 };
 };
 
+// One that holds nothing and owns nothing.
+pub func:buf_none = Buf() never fails { pass Buf{ ptr: NULL, len: 0i64, cap: 0i64 }; };
+
+// Room for `n` more bytes.
+func:buf_room = NIL(Buf->:b, int64:n) never fails {
+    int64:nc = b.cap;
+    if (nc < 64i64) { nc = 64i64; }
+    while (nc < (b.len + n)) decreases (b.len + n) - nc { nc = nc * 2i64; }
+    if (nc == b.cap) { pass NIL; }
+    if (b.cap == 0i64) { b.ptr = alloc(nc); } else { b.ptr = ralloc(b.ptr, nc); }
+    b.cap = nc;
+    pass NIL;
+};
+
+pub func:buf_mem = NIL(Buf->:b, wild int8->:src, int64:n) never fails {
+    if (n <= 0i64) { pass NIL; }
+    drop buf_room(b, n);
+    discard(mcpy(#ptr_add<int8>(b.ptr, b.len), src, n));
+    b.len = b.len + n;
+    pass NIL;
+};
+
 pub func:buf_byte = NIL(Buf->:b, uint8:v) never fails {
-    if (b.len >= b.cap) {
-        int64:nc = b.cap * 2i64;
-        b.ptr = ralloc(b.ptr, nc);
-        b.cap = nc;
-    }
+    if (b.len >= b.cap) { drop buf_room(b, 1i64); }
     b.ptr[b.len] = v =>! int8;
     b.len = b.len + 1i64;
     pass NIL;
 };
 
 pub func:buf_str = NIL(Buf->:b, string:s) never fails {
-    for (int64:i in 0i64...s.len) { drop buf_byte(b, s.ptr[i]); }
+    if (s.len == 0i64) { pass NIL; }
+    drop buf_room(b, s.len);
+    discard(mcpy(#ptr_add<int8>(b.ptr, b.len), s.ptr, s.len));
+    b.len = b.len + s.len;
     pass NIL;
 };
 

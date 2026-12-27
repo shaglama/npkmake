@@ -1,0 +1,97 @@
+// Strings with one number each, and the lines that a joined line came from
+// (WP-08).
+mod:strpool;
+
+use "../base/text.npk".*;
+use "../contracts/handles.npk".*;
+
+// The hash finds the place, and the bytes decide: two names with one hash are
+// two names.
+pub struct:Pool = {
+    List<string>:items;    // slot 0 is no string
+    List<int64>:table;     // a power of two long; 0 is a free place
+};
+
+func:fnv1a = uint64(string:s) never fails {
+    uint64:h = raw fnv_offset();
+    for (int64:i in 0i64...s.len) { h = raw fnv_mix(h, s.ptr[i] => uint64); }
+    pass h;
+};
+
+func:zeroes = List<int64>(int64:n) never fails {
+    List<int64>:t = raw list_init::<int64>(n);
+    for (int64:i in 0i64...n) { drop list_push(@t, 0i64); }
+    pass t;
+};
+
+pub func:pool_init = Pool() never fails {
+    Pool:p = Pool{ items: raw list_init::<string>(64i64), table: raw zeroes(128i64) };
+    drop l_push(@p.items, "");
+    pass p;
+};
+
+// Where the string is, or the free place where it goes. The table is never
+// more than half full, so there is one.
+func:place = int64(Pool->:p, string:s) never fails {
+    int64:mask = p.table.count - 1i64;
+    int64:at = ((raw fnv1a(s)) & (mask =>! uint64)) =>! int64;
+    for (int64:step in 0i64...p.table.count) {
+        int64:i = p.table[at];
+        if (i == 0i64) { pass at; }
+        if (raw t_eq(string_from_bytes(p.items[i].ptr, p.items[i].len), s)) { pass at; }
+        at = (at + 1i64) & mask;
+    }
+    pass at;
+};
+
+// Its number, or 0 when it isn't in the pool.
+pub func:pool_find = StrId(Pool->:p, string:s) never fails {
+    int64:at = raw place(p, s);
+    pass StrId{ i: p.table[at] };
+};
+
+pub func:pool_add = StrId(Pool->:p, string:s) never fails {
+    int64:at = raw place(p, s);
+    if (p.table[at] != 0i64) { pass StrId{ i: p.table[at] }; }
+    int64:n = p.items.count;
+    drop l_push(@p.items, s);
+    p.table[at] = n;
+    if ((n * 2i64) >= p.table.count) {
+        p.table = raw zeroes(p.table.count * 2i64);
+        for (int64:i in 1i64...p.items.count) {
+            int64:to = raw place(p, string_from_bytes(p.items[i].ptr, p.items[i].len));
+            p.table[to] = i;
+        }
+    }
+    pass StrId{ i: n };
+};
+
+pub func:pool_text = string(Pool->:p, StrId:s) never fails {
+    pass string_from_bytes(p.items[s.i].ptr, p.items[s.i].len);
+};
+
+// --- the lines of a text ------------------------------------------------------
+//
+// From byte `at` on, up to the next entry, the text comes from line `line`.
+#[derive(Copy)]
+pub struct:Mark = { int64:at; int64:line; };
+pub struct:LineMap = { List<Mark>:marks; };
+
+pub func:lines_init = LineMap() never fails { pass LineMap{ marks: raw list_init::<Mark>(4i64) }; };
+
+pub func:lines_add = NIL(LineMap->:m, int64:at, int64:line) never fails {
+    drop list_push(@m.marks, Mark{ at: at, line: line });
+    pass NIL;
+};
+
+// The line of a byte. Entries stand in the order of their bytes.
+pub func:lines_at = int64(LineMap->:m, int64:at) never fails {
+    int64:lo = 0i64;
+    int64:hi = m.marks.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        if (m.marks[mid].at <= at) { lo = mid + 1i64; } else { hi = mid; }
+    }
+    if (lo == 0i64) { pass 0i64; }
+    pass m.marks[lo - 1i64].line;
+};

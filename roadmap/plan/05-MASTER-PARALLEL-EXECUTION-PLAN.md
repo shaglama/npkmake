@@ -21,7 +21,19 @@
 - **What `AT-02` covers.** Every function of the seed but `main`, and one step of the token counts again with all its numbers unknown. NIKOS 2.5.2 can't read the compiler's text form as it is; three passes of LLVM bring it into shape first (`tests/run.py`). The analysis for uninitialized values shows what was reached, and its warnings don't count: it takes the result of each addition with an overflow check for uninitialized.
 - **What's in the thin path** besides the five runs: `let`, several outputs, `tools`, `default`, `-B` and `--explain`, the commit with its lock and merge, and the reader that trusts no byte of the state file. The rest of the `Npkfile` grammar is refused by name.
 - **Small files of the later packages** that `WP-31` wrote: `src/base/text.npk`, `src/sys/sys_ext.npk`, `src/sys/file_hash.npk`, `src/parse/npkfile.npk`, `src/graph/topo.npk`, `src/cache/key.npk`, `serialize.npk` and `state.npk`, and `src/sched/scheduler.npk`.
-- **Planted faults** begin here: `tests/planted.py` has 30, and the tests find each.
+- **Planted faults** begin here: `tests/planted.py` had 30, and the tests found each.
+
+**Stage 1 as it was built.**
+
+- **At most 16 children.** The plan said 64 at each place. The runtime's table holds 64 numbers and a child takes four, which the first test with 17 jobs showed.
+- **More files than the table names.** `WP-05` and `WP-09` also own `src/eval/words.npk` (words, patterns, numbers), `expand.npk`, `assign.npk` (the operators, `define`, `export` and what else sets a variable) and `presets.npk` (the variables that are there from the start), and `WP-10` owns `glob.npk`.
+- **What the program uses of it.** `src/npkmake.npk` reads its command line with the new module, starts its jobs through the launcher, and takes directories as inputs and tools. The options that need a later stage are refused by name. The variables and functions wait for the `Makefile` parser, and their tests run them through `tests/drive/eval.npk`, which reads assignments and nothing else.
+- **`MAKEFLAGS`** is read and written by the module and compared with GNU Make in both directions. The program itself doesn't read it from the environment yet, because an `Npkfile` build has no use for it before the job server is there.
+- **A job's own process group** can be asked for and is tested, and the scheduler doesn't ask yet: that begins with `WP-27`, which passes Ctrl-C on to the groups. Until then a job in a group of its own would outlive a Ctrl-C.
+- **Where GNU Make 4.4.1 itself crashes,** as on `A = $(call A)`, there's no answer to compare with. The run counts those cases and leaves them out; what `npkmake` does there is among its own cases.
+- **`AT-06` on two file systems:** the cases of `wildcard` run in the temporary directory and once more in the first of `/dev/shm`, `/var/tmp` and `/tmp` that's another file system. Here that was ext4 and tmpfs.
+- **NIKOS** still covers `src/contracts/dag_spec.npk` only.
+- **Planted faults:** 77.
 
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 
@@ -40,7 +52,7 @@
 | `WP-10` | `Stage 1 / Track B` | `TIER-H` | `src/eval/functions.npk` | `PORT-03, PORT-04 -> NONE` | The 37 functions of doc 01 §2.2 (`AT-06`) |
 | `WP-11` | `Stage 2 / Track C` | `TIER-M` | `src/parse/npkfile.npk` | `PORT-04, PORT-05 -> NONE` | Doc 01 §1, and `npk_binary` as ordinary nodes (`AT-07`) |
 | `WP-12` | `Stage 2 / Track C` | `TIER-M` | `src/parse/cond_include.npk` | `PORT-04, WP-35 -> NONE` | Conditionals, includes and their rebuilding (`AT-08`) |
-| `WP-13` | `Stage 2 / Track C` | `TIER-H` | `src/parse/makefile.npk` | `PORT-04, WP-10, WP-12, WP-14, WP-35 -> PORT-05` | Doc 01 §2.3 and §2.4 (`AT-08`, `AT-09`) |
+| `WP-13` | `Stage 2 / Track C` | `TIER-H` | `src/parse/makefile.npk` | `PORT-04, WP-10, WP-12, WP-14, WP-35 -> PORT-05` | Doc 01 §2.3 and §2.4, and the function `file`, which the corpus needs (`AT-08`, `AT-09`) |
 | `WP-14` | `Stage 2 / Track C` | `TIER-S` | `src/parse/recipe_line.npk` | `PORT-04 -> NONE` | What a recipe line is; the message for a missing TAB; `.RECIPEPREFIX`, `.ONESHELL`, the marks `@ - +` (`AT-09`) |
 | `WP-15` | `Stage 2 / Track C` | `TIER-M` | `src/parse/depfile.npk` | `PORT-04 -> PORT-06` | Doc 01 §3 (`AT-10`) |
 | `WP-16` | `Stage 3 / Track D` | `TIER-H` | `src/graph/instantiate.npk` | `PORT-05, PORT-06 -> NONE` | What the goals reach; the search of doc 01 §2.3 in two rounds; intermediate files (`AT-11`) |
@@ -61,8 +73,8 @@
 | `WP-31` | `Stage 0` | `TIER-M` | `src/npkmake.npk` | `PORT-01, PORT-02, WP-00, WP-03, WP-04 -> NONE` | The thin path (§1); later the whole program, `failsafe` and its exit codes (`AT-25`, `AT-21`) |
 | `WP-32` | `Stage 5` | `TIER-H` | `tests/diff_gnumake.py`, `tests/hash_model.py`, `tests/fault_sigint.py`, `tests/malformed.py`, `tests/planted/` | `PORT-11, PORT-12 -> NONE` | Doc 04 §2 to §4 (`AT-22`, `AT-23`) |
 | `WP-33` | `Stage 5` | `TIER-H` | `tests/trophies/` | `PORT-09, PORT-11, PORT-12, WP-35 -> NONE` | Doc 04 §5, a gate for each rung (`AT-14`, `AT-17`, `AT-21`, `AT-24`) |
-| `WP-34` | `Stage 1 / Track A` | `TIER-H` | `src/sys/launch.npk` | `PORT-03 -> NONE` | Doc 03 §2: the job's start, its end with `rusage`, the limit of 64 (`AT-27`) |
-| `WP-35` | `Stage 1 / Track F` | `TIER-M` | `tests/corpus/` | `WP-00 -> NONE` | The projects pinned and kept, their commands and tests, and a count of the features that their Makefiles use (`AT-24`, `AT-09`) |
+| `WP-34` | `Stage 1 / Track A` | `TIER-H` | `src/sys/launch.npk` | `PORT-03 -> NONE` | Doc 03 §2: the job's start, its end with `rusage`, the limit of 16 (`AT-27`) |
+| `WP-35` | `Stage 1 / Track F` | `TIER-M` | `tests/corpus/` | `WP-00 -> NONE` | The projects pinned, their commands and tests, and a count of the features that their Makefiles use (`AT-24`, `AT-09`) |
 
 ## 3. Gates (`AT-01`..`AT-27`)
 
@@ -96,7 +108,7 @@ A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. W
 | `AT-24` | 5 | Rungs 3 and 6, each reported by itself. | Doc 04 §5 |
 | `AT-25` | 0 | **The thin path** (§1), its five runs. | Files, exit codes and the jobs' record |
 | `AT-26` | 3 | The cache with a fake solver: an answer too few, a word it doesn't know, a kill, other options, a changed entry, no files. Then the pinned Z3 on 50 files, asked twice. | The fake's script; Z3 asked without the cache |
-| `AT-27` | 1 | A job that prints its signal mask, signal actions, group, descriptors, directory and environment; a program that doesn't exist; 64 at once and the 65th; an inherited pipe on 3 and 4 that arrives unharmed. | Known answers in doc 03 §2 |
+| `AT-27` | 1 | A job that prints its signal mask, signal actions, group, descriptors, directory and environment; a program that doesn't exist; 16 at once and the 17th; an inherited pipe on 3 and 4 that arrives unharmed. | Known answers in doc 03 §2 |
 
 ## 4. Who waits for whom
 

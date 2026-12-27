@@ -1,0 +1,102 @@
+// Programs looked up in `PATH`, and the digest of a tool that's a directory
+// with all that's in it (doc 02 section 3).
+mod:path_tool_hash;
+
+use "../contracts/dag_spec.npk".*;
+use "../base/text.npk".*;
+use "./file_hash.npk".*;
+use "./sys_ext.npk".*;
+
+// The file that a command's first word means, or "" when there's none to
+// execute. A word with a slash is a name of a file; one without is looked up in
+// `path`, where an empty part is the directory we're in.
+pub func:find_program = string(string:word, string:path) never fails {
+    if (word.len == 0i64) { pass ""; }
+    if (raw t_has_byte(word, 47u8)) {
+        if (raw sx_executable(word)) { pass (raw t_copy(word)); }
+        pass "";
+    }
+    int64:from = 0i64;
+    for (int64:i in 0i64..path.len) {
+        bool:cut = (i == path.len);
+        if (!cut) { cut = (path.ptr[i] == 58u8); }
+        if (cut) {
+            string:dir = raw t_slice(path, from, i);
+            if (dir.len == 0i64) { dir = "."; }
+            string:cand = string_concat(string_concat(dir, "/"), word);
+            if (raw sx_executable(cand)) { pass cand; }
+            from = i + 1i64;
+        }
+    }
+    pass "";
+};
+
+func:field = NIL(Sha->:s, string:x) never fails {
+    Buf:b = raw buf_init();
+    drop buf_u64(@b, x.len);
+    drop sha_str(s, raw buf_take(@b));
+    drop sha_str(s, x);
+    pass NIL;
+};
+
+// A directory as an input counts by its sorted list of names.
+pub func:names_digest = FileDigest(string:dir) never fails {
+    Listing:l = raw sx_list(dir);
+    if (!l.ok) { pass (raw no_digest(HashState.Unreadable)); }
+    Sha:s = raw sha_init();
+    drop field(@s, "names");
+    for (int64:i in 0i64...l.names.count) { drop field(@s, raw l_view(l.names, i)); }
+    pass FileDigest{ state: HashState.Done, digest: raw sha_end(@s), stamp: raw stamp_none() };
+};
+
+// All below a directory, in one order: for each entry its name from the root,
+// what it is, and its content. A file that can be executed counts apart from
+// one that can't. A link counts by what it says, and by the file that it leads
+// to; a link to a directory isn't followed, so nothing is gone through twice.
+// One that can't be read makes the whole unreadable.
+pub func:tree_digest = FileDigest(string:root) never fails {
+    Sha:s = raw sha_init();
+    defer { drop sha_free(@s); }
+    drop field(@s, "tree");
+    List<string>:todo = raw list_init::<string>(16i64);     // the last is the next
+    drop l_push(@todo, "");
+    // each turn takes one name off, and a directory's names go on once
+    while (todo.count > 0i64) unbounded {
+        string:rel = raw list_pop(@todo);
+        string:full = raw t_copy(root);
+        if (rel.len > 0i64) { full = string_concat(string_concat(root, "/"), rel); }
+        Stat:st = raw sx_lstat(full);
+        if (rel.len == 0i64) { st = raw sx_stat(full); }
+        if (st.found != Found.Yes) { pass (raw no_digest(HashState.Unsteady)); }
+        drop field(@s, rel);
+        if (raw is_directory(st.stamp)) {
+            drop field(@s, "directory");
+            Listing:l = raw sx_list(full);
+            if (!l.ok) { pass (raw no_digest(HashState.Unreadable)); }
+            int64:i = l.names.count;
+            while (i > 0i64) decreases i {
+                i = i - 1i64;
+                string:below = raw t_copy(raw l_view(l.names, i));
+                if (rel.len > 0i64) { below = string_concat(string_concat(rel, "/"), raw l_view(l.names, i)); }
+                drop l_push(@todo, below);
+            }
+            continue;
+        }
+        if (raw is_symlink(st.stamp)) {
+            drop field(@s, "link");
+            Result<string>:to = sx_readlink(full);
+            if (to.is_error) { pass (raw no_digest(HashState.Unreadable)); }
+            drop field(@s, to.value);
+            Stat:past = raw sx_stat(full);
+            if (past.found != Found.Yes) { drop field(@s, "nothing"); continue; }
+            if (raw is_directory(past.stamp)) { drop field(@s, "directory"); continue; }
+            st = past;
+        }
+        if (!(raw is_regular(st.stamp))) { drop field(@s, "special"); continue; }
+        if ((st.stamp.mode & 73u32) != 0u32) { drop field(@s, "program"); } else { drop field(@s, "file"); }
+        FileDigest:d = raw file_digest(full);
+        if (d.state != HashState.Done) { pass (raw no_digest(d.state)); }
+        drop field(@s, string_from_bytes(d.digest.ptr, d.digest.len));
+    }
+    pass FileDigest{ state: HashState.Done, digest: raw sha_end(@s), stamp: raw stamp_none() };
+};

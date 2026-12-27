@@ -6,10 +6,10 @@ Read in the pinned Nitpick's `lib/` and run-time floor. Each line is a fact abou
 
 | Module | Use | What it doesn't do |
 | :--- | :--- | :--- |
-| `lib/nhash.npk` | SHA-256 of bytes in memory | It has no form that takes a file in pieces. Files are hashed in pieces here, with NIST's vectors and a file over 4 GiB as tests. |
+| `lib/nhash.npk` | SHA-256 of bytes in memory | It has no form that takes a file in pieces. `src/sys/file_hash.npk` has one of its own for that, with NIST's vectors and a file over 4 GiB as tests. |
 | `lib/nfs.npk` | Sorted directory lists; create, rename and unlink below a directory | `open_beneath` refuses `..`, absolute paths and links that lead out. That's right for `.npkmake/`. It can't open `/usr/include/stdio.h` or `../common.mk`, which depfiles and Makefiles name. Inputs are opened with plain `openat`. |
 | `lib/nproc.npk` | Starts a child, collects its output, waits with a deadline | Standard input is always `/dev/null`; no process group; no way to reset the signal mask; no `rusage`; the output is a pipe for each stream. So `npkmake` starts its jobs itself (doc 03 §2) with the same floor primitive. |
-| The floor's `clone_exec` | The only way to start a process | **At most 64 children at once.** The child gets descriptors 0 to 2 and maybe 3, dies with its parent, and can't gain privileges. |
+| The floor's `clone_exec` | The only way to start a process | **At most 16 children at once.** Its table has 64 numbers, and a child takes four of them: the 17th start is refused. The child gets descriptors 0 to 2 and maybe 3, dies with its parent, and can't gain privileges. |
 
 **System calls added in `src/sys/sys_ext.npk`** (Linux x86-64 numbers):
 
@@ -52,9 +52,9 @@ Npkfile, or Makefile with command-line variables
 | Output | not collected unless `-O` | `-Otarget` |
 | Half-made outputs after a failure | kept unless `.DELETE_ON_ERROR` | deleted |
 
-So a `Makefile` does under `npkmake` what it does under GNU Make, faults included, and the better behaviour is one option or an `Npkfile` away. The differences that stay in `gnu` mode are listed here and nowhere else: at most 64 jobs, no archive members, the built-in rules of doc 01 §2.3 only, `/dev/null` as standard input, no `sudo` inside a recipe, a clearer text for a line without its TAB.
+So a `Makefile` does under `npkmake` what it does under GNU Make, faults included, and the better behaviour is one option or an `Npkfile` away. The differences that stay in `gnu` mode are listed here and nowhere else: at most 16 jobs, no archive members, the built-in rules of doc 01 §2.3 only, `/dev/null` as standard input, no `sudo` inside a recipe, a clearer text for a line without its TAB.
 
-`npkmake` looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. `-f` names a file; a name that ends in `Npkfile` or `.npkfile` is read as one, and any other as a Makefile. `--npkfile` and `--makefile` decide it where the name doesn't.
+`npkmake` looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. `-f` names a file; a name that ends in `Npkfile` or `.npkfile` is read as one, and any other as a Makefile. `--npkfile=FILE` and `--makefile=FILE` name a file and say what it is, where the name doesn't.
 
 ### Exit codes
 
@@ -71,10 +71,11 @@ Tried with GNU Make: a failed recipe and a missing prerequisite give 2, `-q` wit
 
 | Options | |
 | :--- | :--- |
-| As GNU Make | `-B -C -e -f -h -i -I -j -k -l -n -o -O -p -q -r -R -s -S -t -v -w -W --no-print-directory --warn-undefined-variables --posix --eval` and `NAME=VALUE`; short ones may be joined, long names are accepted |
-| Ours | `--hash`, `--npkfile`, `--makefile`, `--explain`, `--explain-file=PATH`, `--graph=dot`, `--graph=json`, `--trace-file=PATH`, `--rehash`, `--fresh-proofs`, `--strict-tools` |
+| As GNU Make | `-B -C -e -f -h -i -I -j -k -l -n -o -O -p -q -r -R -s -S -t -v -w -W --no-print-directory --no-silent --warn-undefined-variables --eval` and `NAME=VALUE`; short ones may be joined, long names are accepted |
+| Refused by name | `-b -d -L -m --debug --trace --shuffle --jobserver-style --check-symlink-times --temp-stdin`: options of GNU Make that aren't in the first release |
+| Ours | `--hash`, `--npkfile=FILE`, `--makefile=FILE` (in GNU Make another name for `--file`), `--explain`, `--explain-file=PATH`, `--graph=dot`, `--graph=json`, `--trace-file=PATH`, `--rehash`, `--fresh-proofs`, `--strict-tools` |
 
-Each GNU option in the table is in the comparison (doc 04 §2). An unknown option is exit 2. Options reach a sub-make through `MAKEFLAGS`: first the joined single letters without a dash, then the long ones, then ` -- ` and the variables. For `make -k -j3 V=1` it's `k -j3 --jobserver-auth=... -- V=1`: tried.
+Each GNU option in the table is in the comparison (doc 04 §2). An unknown option is exit 2. There's no `--posix`: GNU Make 4.4.1 doesn't have it, and `.POSIX` in the Makefile is what it reads. Options reach a sub-make through `MAKEFLAGS`: first the joined single letters without a dash, then the long ones, then ` -- ` and the variables. For `make -k -j3 V=1` it's `k -j3 --jobserver-auth=... -- V=1`: tried. Our own options aren't written there, since a GNU Make further down would refuse them.
 
 ## 3. Frozen 12-Port Catalog (`PORT-01`..`PORT-12`)
 

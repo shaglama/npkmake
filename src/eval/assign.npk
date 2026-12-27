@@ -1,0 +1,350 @@
+// The lines of a Makefile that set variables: the assignments of doc 01 section
+// 2.1 with `define`, `undefine`, `export`, `unexport`, `override` and
+// `private`. `$(eval)` reads its text here, and the Makefile's own reader
+// (WP-13) will hand over the lines that aren't rules.
+mod:assign;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "./expand.npk".*;
+use "./functions.npk".*;
+use "./strpool.npk".*;
+use "./vars.npk".*;
+use "./words.npk".*;
+
+#[derive(Copy)]
+pub enum:Op = { None; Recursive; Simple; Immediate; Conditional; Append; Shell; };
+
+// `NAME OP VALUE`: where the name ends and the value begins.
+#[derive(Copy)]
+pub struct:Assign = { Op:op; int64:name_end; int64:value_at; };
+
+func:no_assign = Assign() never fails { pass Assign{ op: Op.None, name_end: 0i64, value_at: 0i64 }; };
+
+func:byte_at = uint8(string:s, int64:i) never fails { if (i >= s.len) { pass 0u8; } pass s.ptr[i]; };
+
+// The operator at `i`, and its length in `value_at`.
+func:op_at = Assign(string:s, int64:i) never fails {
+    uint8:a = raw byte_at(s, i);
+    uint8:b = raw byte_at(s, i + 1i64);
+    if (a == 61u8) { pass Assign{ op: Op.Recursive, name_end: 0i64, value_at: 1i64 }; }
+    if (b == 61u8) {
+        if (a == 58u8) { pass Assign{ op: Op.Simple, name_end: 0i64, value_at: 2i64 }; }
+        if (a == 63u8) { pass Assign{ op: Op.Conditional, name_end: 0i64, value_at: 2i64 }; }
+        if (a == 43u8) { pass Assign{ op: Op.Append, name_end: 0i64, value_at: 2i64 }; }
+        if (a == 33u8) { pass Assign{ op: Op.Shell, name_end: 0i64, value_at: 2i64 }; }
+    }
+    if ((a == 58u8) && (b == 58u8)) {
+        uint8:c = raw byte_at(s, i + 2i64);
+        if (c == 61u8) { pass Assign{ op: Op.Simple, name_end: 0i64, value_at: 3i64 }; }
+        if ((c == 58u8) && ((raw byte_at(s, i + 3i64)) == 61u8)) { pass Assign{ op: Op.Immediate, name_end: 0i64, value_at: 4i64 }; }
+    }
+    pass (raw no_assign());
+};
+
+// Is the line an assignment, from `at` on? A name ends at white space or at an
+// operator, and white space only counts when an operator follows it.
+pub func:assign_at = Assign(string:s, int64:at) never fails {
+    int64:i = at;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        if (c == 35u8) { pass (raw no_assign()); }
+        if (c == 36u8) {
+            uint8:o = raw byte_at(s, i + 1i64);
+            if ((o == 40u8) || (o == 123u8)) {
+                int64:e = raw closing(s, i + 2i64, o);
+                if (e < 0i64) { pass (raw no_assign()); }
+                i = e + 1i64;
+                continue;
+            }
+            i = i + 2i64;
+            continue;
+        }
+        int64:k = i;
+        while (k < s.len) decreases s.len - k { if (!(raw is_blank(s.ptr[k]))) { break; } k = k + 1i64; }
+        Assign:o2 = raw op_at(s, k);
+        if (o2.op != Op.None) {
+            int64:from = k + o2.value_at;
+            while (from < s.len) decreases s.len - from { if (!(raw is_space(s.ptr[from]))) { break; } from = from + 1i64; }
+            pass Assign{ op: o2.op, name_end: i, value_at: from };
+        }
+        if ((k > i) || (c == 58u8)) { pass (raw no_assign()); }
+        i = i + 1i64;
+    }
+    pass (raw no_assign());
+};
+
+// Gives a variable its value. `text` isn't expanded yet, and `name` is.
+pub func:assign = NIL(Vars->:v, string:name, Op:op, string:text, Origin:o) never fails {
+    if (v.failed) { pass NIL; }
+    if (name.len == 0i64) { drop v_fail(v, "empty variable name"); pass NIL; }
+    int64:i = raw v_global(v, name);
+    if ((op == Op.Conditional) && v.all[i].defined) { pass NIL; }
+    string:value = "";
+    Flavor:f = Flavor.Recursive;
+    pick (op) {
+        (Op.Simple)    { value = raw expand(v, text); f = Flavor.Simple; },
+        (Op.Immediate) { value = raw replace_all_dollars(raw expand(v, text)); },
+        (Op.Shell)     { value = raw run_shell(v, raw expand(v, text), 1i64); },
+        (Op.Append)    {
+            if (!v.all[i].defined) { value = raw t_copy(text); }
+            else {
+                if (!(raw v_may_set(v, i, o))) { pass NIL; }
+                f = v.all[i].flavor;
+                string:more = raw t_copy(text);
+                if (f == Flavor.Simple) { more = raw expand(v, text); }
+                value = raw t_copy(raw v_value(v, i));
+                if ((value.len > 0i64) && (more.len > 0i64)) { value = string_concat(value, " "); }
+                value = string_concat(value, more);
+            }
+        },
+        (*)            { value = raw t_copy(text); }
+    }
+    if (v.failed) { pass NIL; }
+    drop v_set(v, name, value, f, o);
+    pass NIL;
+};
+
+func:replace_all_dollars = string(string:s) never fails {
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...s.len) {
+        if (s.ptr[i] == 36u8) { drop buf_byte(@b, 36u8); }
+        drop buf_byte(@b, s.ptr[i]);
+    }
+    pass (raw buf_take(@b));
+};
+
+// --- lines -------------------------------------------------------------------------
+
+// The end of the line that begins at `at`: the newline that no odd number of
+// backslashes takes away, or the end of the text.
+pub func:line_end = int64(string:s, int64:at) never fails {
+    int64:i = at;
+    while (i < s.len) decreases s.len - i {
+        if (s.ptr[i] == 10u8) {
+            int64:n = 0i64;
+            while ((i - n) > at) decreases i - n { if (s.ptr[(i - n) - 1i64] != 92u8) { break; } n = n + 1i64; }
+            if ((n % 2i64) == 0i64) { pass i; }
+        }
+        i = i + 1i64;
+    }
+    pass s.len;
+};
+
+// Joined lines as one: of the backslashes before a newline every second goes,
+// and the last with its newline and the white space around becomes one space.
+pub func:join_lines = string(string:s) never fails {
+    if (!(raw t_has_byte(s, 10u8))) { pass (raw t_copy(s)); }
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        if (s.ptr[i] != 92u8) { drop buf_byte(@b, s.ptr[i]); i = i + 1i64; continue; }
+        int64:n = 0i64;
+        while ((raw byte_at(s, i + n)) == 92u8) decreases s.len - (i + n) { n = n + 1i64; }
+        if ((raw byte_at(s, i + n)) != 10u8) {
+            for (int64:k in 0i64...n) { drop buf_byte(@b, 92u8); }
+            i = i + n;
+            continue;
+        }
+        for (int64:k in 0i64...(n / 2i64)) { drop buf_byte(@b, 92u8); }
+        i = i + n;
+        if ((n % 2i64) == 0i64) { continue; }
+        while (b.len > 0i64) decreases b.len {
+            if (!(raw is_blank(b.ptr[b.len - 1i64] =>! uint8))) { break; }
+            b.len = b.len - 1i64;
+        }
+        drop buf_byte(@b, 32u8);
+        i = i + 1i64;
+        while (i < s.len) decreases s.len - i { if (!(raw is_blank(s.ptr[i]))) { break; } i = i + 1i64; }
+    }
+    pass (raw buf_take(@b));
+};
+
+// The line without its comment. A `#` with an odd number of backslashes before
+// it is a plain one, and one inside `$( )` begins nothing.
+pub func:no_comment = string(string:s) never fails {
+    if (!(raw t_has_byte(s, 35u8))) { pass (raw t_copy(s)); }
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        if (c == 36u8) {
+            uint8:o = raw byte_at(s, i + 1i64);
+            if ((o == 40u8) || (o == 123u8)) {
+                int64:e = raw closing(s, i + 2i64, o);
+                if (e >= 0i64) { drop buf_str(@b, raw t_slice(s, i, e + 1i64)); i = e + 1i64; continue; }
+            }
+        }
+        if (c == 35u8) { break; }
+        if (c != 92u8) { drop buf_byte(@b, c); i = i + 1i64; continue; }
+        int64:n = 0i64;
+        while ((raw byte_at(s, i + n)) == 92u8) decreases s.len - (i + n) { n = n + 1i64; }
+        i = i + n;
+        if ((raw byte_at(s, i)) != 35u8) { for (int64:k in 0i64...n) { drop buf_byte(@b, 92u8); } continue; }
+        for (int64:k in 0i64...(n / 2i64)) { drop buf_byte(@b, 92u8); }
+        if ((n % 2i64) == 1i64) { drop buf_byte(@b, 35u8); i = i + 1i64; }
+    }
+    pass (raw buf_take(@b));
+};
+
+func:first_word_is = bool(string:s, int64:at, string:word) never fails {
+    Span:w = raw next_word(s, at);
+    pass (raw t_eq(raw t_slice(s, w.lo, w.hi), word));
+};
+
+// What reading goes on with: a text and a place in it.
+pub struct:Lines = { string:text; int64:at; LineMap:map; bool:fixed_line; };
+
+pub func:lines_of = Lines(string:text, bool:fixed_line) never fails {
+    Lines:l = Lines{ text: raw t_copy(text), at: 0i64, map: raw lines_init(), fixed_line: fixed_line };
+    int64:n = 1i64;
+    drop lines_add(@l.map, 0i64, 1i64);
+    for (int64:i in 0i64...text.len) {
+        if (text.ptr[i] == 10u8) { n = n + 1i64; drop lines_add(@l.map, i + 1i64, n); }
+    }
+    pass l;
+};
+
+// The next line, joined ones as they stand, and the place behind it.
+func:take_line = string(Vars->:v, Lines->:l) never fails {
+    string:t = string_from_bytes(l.text.ptr, l.text.len);
+    int64:e = raw line_end(t, l.at);
+    string:s = raw t_slice(t, l.at, e);
+    if (!l.fixed_line) { v.line = raw lines_at(@l.map, l.at); }
+    l.at = e + 1i64;
+    pass s;
+};
+
+// The body of a `define` up to its `endef`.
+func:body = string(Vars->:v, Lines->:l) never fails {
+    int64:began = v.line;
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    int64:deep = 1i64;
+    while (l.at < l.text.len) decreases l.text.len - l.at {
+        string:s = raw join_lines(raw take_line(v, l));
+        // a line that begins with a TAB is a recipe's, and ends nothing
+        if ((raw byte_at(s, 0i64)) != 9u8) {
+            if (raw first_word_is(s, 0i64, "define")) { deep = deep + 1i64; }
+            if (raw first_word_is(raw no_comment(s), 0i64, "endef")) {
+                deep = deep - 1i64;
+                if (deep == 0i64) {
+                    Span:w = raw next_word(s, 0i64);
+                    string:more = raw trim(raw no_comment(raw t_slice(s, w.hi, s.len)));
+                    if (more.len > 0i64) { drop v_say(v, 2i64, "extraneous text after 'endef' directive"); }
+                    v.line = began;
+                    if (b.len > 0i64) { b.len = b.len - 1i64; }
+                    pass (raw buf_view(@b));
+                }
+            }
+        }
+        drop buf_str(@b, s);
+        drop buf_byte(@b, 10u8);
+    }
+    v.line = began;
+    drop v_fail(v, "missing 'endef', unterminated 'define'");
+    pass "";
+};
+
+func:refused = bool(string:word) never fails {
+    pass ((raw t_eq(word, "include")) || (raw t_eq(word, "-include")) || (raw t_eq(word, "sinclude")) || (raw t_eq(word, "vpath"))
+          || (raw t_eq(word, "load")) || (raw t_eq(word, "-load")) || (raw t_eq(word, "ifdef")) || (raw t_eq(word, "ifndef"))
+          || (raw t_eq(word, "ifeq")) || (raw t_eq(word, "ifneq")) || (raw t_eq(word, "else")) || (raw t_eq(word, "endif")));
+};
+
+// One line, its comment gone. False: it sets no variable, so it's a rule's.
+pub func:variable_line = bool(Vars->:v, Lines->:l, string:s) never fails {
+    int64:at = 0i64;
+    Origin:o = Origin.File;
+    bool:passed = false;
+    bool:marked = false;
+    // each turn takes one word off
+    while (at < s.len) decreases s.len - at {
+        while (at < s.len) decreases s.len - at { if (!(raw is_blank(s.ptr[at]))) { break; } at = at + 1i64; }
+        Assign:a = raw assign_at(s, at);
+        if (a.op != Op.None) {
+            string:name = raw trim(raw expand(v, raw t_slice(s, at, a.name_end)));
+            drop assign(v, name, a.op, raw t_slice(s, a.value_at, s.len), o);
+            if (passed && (!v.failed)) { drop v_pass_on(v, name, Pass.Exported); }
+            pass true;
+        }
+        Span:w = raw next_word(s, at);
+        string:word = raw t_slice(s, w.lo, w.hi);
+        if (raw t_eq(word, "export"))   { passed = true; marked = true; at = w.hi; continue; }
+        if (raw t_eq(word, "override")) { o = Origin.Override; marked = true; at = w.hi; continue; }
+        if (raw t_eq(word, "private"))  { marked = true; at = w.hi; continue; }
+        if (raw t_eq(word, "undefine")) {
+            string:name = raw trim(raw expand(v, raw t_slice(s, w.hi, s.len)));
+            if (v.failed) { pass true; }
+            if (name.len == 0i64) { drop v_fail(v, "empty variable name"); pass true; }
+            drop v_undefine(v, name, o);
+            pass true;
+        }
+        if (raw t_eq(word, "define")) {
+            int64:from = w.hi;
+            while (from < s.len) decreases s.len - from { if (!(raw is_blank(s.ptr[from]))) { break; } from = from + 1i64; }
+            Assign:d = raw assign_at(s, from);
+            Op:op = Op.Recursive;
+            string:head = raw t_slice(s, from, s.len);
+            if (d.op != Op.None) {
+                op = d.op;
+                head = raw t_slice(s, from, d.name_end);
+                if (d.value_at < s.len) { drop v_say(v, 2i64, "extraneous text after 'define' directive"); }
+            }
+            string:name = raw trim(raw expand(v, head));
+            if ((!v.failed) && (name.len == 0i64)) { drop v_fail(v, "empty variable name"); }
+            string:text = raw body(v, l);
+            drop assign(v, name, op, text, o);
+            if (passed && (!v.failed)) { drop v_pass_on(v, name, Pass.Exported); }
+            pass true;
+        }
+        break;
+    }
+    if (passed) {
+        // `export` with names, or by itself for all
+        List<string>:names = raw words_of(raw expand(v, raw t_slice(s, at, s.len)));
+        if ((names.count == 0i64) && (!v.failed)) {
+            if ((raw trim(raw t_slice(s, at, s.len))).len == 0i64) { v.pass_all = true; }
+        }
+        for (int64:i in 0i64...names.count) { drop v_pass_on(v, raw l_view(names, i), Pass.Exported); }
+        pass true;
+    }
+    if (marked) { pass false; }
+    if (raw first_word_is(s, 0i64, "unexport")) {
+        Span:u = raw next_word(s, 0i64);
+        List<string>:names = raw words_of(raw expand(v, raw t_slice(s, u.hi, s.len)));
+        if ((raw trim(raw t_slice(s, u.hi, s.len))).len == 0i64) { v.pass_all = false; }
+        for (int64:i in 0i64...names.count) { drop v_pass_on(v, raw l_view(names, i), Pass.Kept); }
+        pass true;
+    }
+    pass false;
+};
+
+// Reads lines that set variables, and lines whose value is nothing, like
+// `$(info ...)`. A rule, a conditional or an `include` is refused: they come
+// with the parser (WP-12, WP-13).
+pub func:read_lines = NIL(Vars->:v, Lines->:l) never fails {
+    while ((l.at < l.text.len) && (!v.failed)) decreases l.text.len - l.at {
+        string:s = raw no_comment(raw join_lines(raw take_line(v, l)));
+        if ((raw trim(s)).len == 0i64) { continue; }
+        if (raw variable_line(v, l, s)) { continue; }
+        if (v.failed) { break; }
+        Span:w = raw next_word(s, 0i64);
+        string:word = raw t_slice(s, w.lo, w.hi);
+        if (raw refused(word)) {
+            drop v_fail(v, string_concat(string_concat("npkmake doesn't read '", word), "' yet"));
+            break;
+        }
+        string:e = raw trim(raw expand(v, s));
+        if (e.len == 0i64) { continue; }
+        if (raw t_has_byte(e, 58u8)) { drop v_fail(v, "npkmake doesn't read rules yet"); } else { drop v_fail(v, "missing separator"); }
+    }
+    pass NIL;
+};
+
+// `$(eval)`. Its lines count as the line that it stands in.
+pub func:eval_text = NIL(Vars->:v, string:text) never fails {
+    Lines:l = raw lines_of(text, true);
+    drop read_lines(v, @l);
+    pass NIL;
+};

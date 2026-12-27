@@ -190,6 +190,50 @@ def named_tools(new):
     c.run(0, "--explain", jobs=["strip"], says="mid/plain.txt: ToolChanged")
 
 
+def directories(new):
+    """A directory as an input counts by its names, and as a tool by all that's in it."""
+    c = new("directories")
+    c.write("out", '#!/bin/sh\necho "$1" >> jobs\nls in > "$1"\n', 0o755)
+    c.write("in/a", "1")
+    c.write("in/sub/b", "1")
+    c.write("Npkfile", """rule "n" : ["in"] { run ["./out", "n"] }
+rule "t" : [] { tools = ["in/"] run ["./out", "t"] }
+""")
+    both = ["n", "t"]
+    c.run(0, *both, jobs=both)
+    c.run(0, *both, jobs=[])
+    c.write("in/a", "2")
+    c.run(0, "--explain", *both, jobs=["t"], says=["n: UpToDate", "t: ToolChanged"])
+    c.write("in/sub/b", "2")
+    c.run(0, *both, jobs=["t"])
+    c.write("in/c", "")
+    c.run(0, "--explain", *both, jobs=both, says=["n: InputChanged", "t: ToolChanged"])
+    (c.dir / "in/a").chmod(0o755)
+    c.run(0, *both, jobs=["t"])
+    return 6
+
+
+def build_file_elsewhere(new):
+    """`-C`, `-f` and `--npkfile`: names in the file start from where it lies."""
+    c = new("elsewhere")
+    text = 'rule "o/x" : ["in"] { run ["cp", "in", "o/x"] }\n'
+    c.write("a/Npkfile", text)
+    c.write("a/in", "in a")
+    c.write("a/b/my.npkfile", text)
+    c.write("a/b/in", "in b")
+    c.write("a/b/rules", text)
+    c.run(0, "-C", "a")
+    c.want(c.read("a/o/x") == b"in a", "-C a")
+    c.run(0, "-C", "a", "-C", "b", "-f", "my.npkfile", says="cp in o/x")
+    c.want(c.read("a/b/o/x") == b"in b", "-C a -C b -f")
+    c.run(0, "-f", "a/Npkfile", says="nothing to do")
+    c.run(0, "--npkfile=a/b/rules", "-B", "o/x", says="cp in o/x")
+    c.run(2, "-f", "a/b/rules", says="NPKMAKE-CLI-002")
+    c.run(2, "-f", "a/Npkfile", "-f", "a/Npkfile", says="NPKMAKE-CLI-001")
+    c.want(not c.there("o") and not c.there(".npkmake"), "something was made where nothing is due")
+    return 6
+
+
 def several_outputs(new):
     c = new("several_outputs")
     c.write("in", "x")
@@ -287,8 +331,9 @@ REFUSED = [
     (1, "RECIPE-003", "nosuchprogram", 'rule "a" : ["in"] { run ["nosuchprogram"] }'),
     (1, "RECIPE-003", "no such tool", 'rule "a" : ["in"] { tools = ["gone"] run ["true"] }'),
     (1, "RECIPE-004", "no directory", 'rule "nowhere/a" : [] { run ["true"] }'),
-    (1, "STATE-005", "can't be read", 'rule "in/a" : [] { run ["true"] }'),
-    (1, "STATE-005", "is a directory", 'rule "a" : ["d"] { run ["true"] }'),
+    (1, "RECIPE-004", "no directory can be made", 'rule "in/a" : [] { run ["true"] }'),
+    (1, "STATE-005", "can't be read", 'rule "a" : ["pipe"] { run ["true"] }'),
+    (1, "STATE-005", "is a directory", 'rule "d" : [] { run ["true"] }'),
 ]
 
 
@@ -297,13 +342,21 @@ def refusals(new):
     c.write("in", "x")
     c.write("d/x", "x")
     (c.dir / "nowhere").symlink_to("not-there")
+    os.mkfifo(c.dir / "pipe")
     for i, (code, diag, words, text) in enumerate(REFUSED):
         c.write("Npkfile", text)
         c.name = f"refusals, number {i}: {text!r}"
         c.run(code, says=["NPKMAKE-" + diag, words])
         c.want(not c.there("a"), "something was made")
     c.name = "refusals, command line"
-    c.run(2, "-j3", says="NPKMAKE-CLI-001")
+    for idle in ("-j3", "-n", "-q", "-t", "-k", "-S", "-i", "-l2", "-O", "-s", "-w", "-p", "-e", "-r", "-R", "-Ix", "-ox", "-Wx", "--eval=x",
+                 "--warn-undefined-variables", "--hash", "--explain-file=x", "--graph=dot", "--trace-file=x", "--rehash", "--fresh-proofs",
+                 "--strict-tools", "--jobserver-auth=3,4", "--no-print-directory", "--no-silent"):
+        c.run(2, idle, says=["NPKMAKE-CLI-001", "has no effect in this version yet"])
+    c.run(2, "--nope", says=["NPKMAKE-CLI-001", "usage:"])
+    c.run(2, "-C", "not-there", says=["NPKMAKE-CLI-001", "no such directory"])
+    c.run(2, "-f", "Makefile", says=["NPKMAKE-CLI-002", "Makefiles can't be read"])
+    c.run(2, "-f", "not-there/Npkfile", says=["NPKMAKE-CLI-002", "no such directory"])
     c.run(2, "A=b", says="NPKMAKE-CLI-001")
     c.run(0, "--version", says="npkmake ")
     c.run(0, "--help", says="usage")
@@ -483,7 +536,7 @@ def changed_build_files(new):
     return n
 
 
-CASES = [reasons, old_times_put_back, named_tools, several_outputs, failures_clean_up, finished_work_is_kept,
+CASES = [reasons, old_times_put_back, named_tools, directories, build_file_elsewhere, several_outputs, failures_clean_up, finished_work_is_kept,
          order_and_stop, output_and_words, refusals, deep_graph, file_that_never_rests, state_bytes, state_damage, state_cant_be_written,
          two_builds_at_once, killed_in_a_recipe, changed_build_files]
 

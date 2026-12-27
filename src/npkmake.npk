@@ -1,5 +1,5 @@
-// npkmake: a build tool that runs what changed. This is the thin path (doc 05
-// section 1): an `Npkfile` with `run` rules, one job at a time.
+// npkmake: a build tool that runs what changed. What works is an `Npkfile` with
+// `run` rules, one job at a time (doc 05 section 1).
 mod:npkmake;
 
 use "./base/text.npk".*;
@@ -7,41 +7,108 @@ use "./contracts/ast_rules.npk".*;
 use "./contracts/diag_catalog.npk".*;
 use "./contracts/session.npk".*;
 use "./cache/state.npk".*;
+use "./driver/cli.npk".*;
 use "./graph/topo.npk".*;
 use "./parse/npkfile.npk".*;
 use "./sched/scheduler.npk".*;
+use "./sys/launch.npk".*;
 use "./sys/sys_ext.npk".*;
 
 func:usage = string() never fails {
-    pass "usage: npkmake [-B] [--explain] [target ...]\n       npkmake --help | --version\n\nBuilds the targets, or what the Npkfile in this directory names as default.\n  -B         run every recipe that the targets need\n  --explain  say for each target why it runs, or that it's up to date\n";
+    pass "usage: npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]\n       npkmake --help | --version\n\nBuilds the targets, or what the Npkfile in this directory names as default.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f NPKFILE  read this file; its name ends in Npkfile or .npkfile, or --npkfile names it\n  --explain   say for each target why it runs, or that it's up to date\n";
 };
 
-async func:main = int32(cstring[]:argv) {
-    Session:s = Session{ always_make: false, explain: false, goals: raw list_init::<string>(4i64) };
-    for (int64:i in 1i64...argv.len) {
-        string:a = string_from_bytes(argv[i].ptr, argv[i].len);
-        if (raw t_eq(a, "--help"))    { drop say(raw usage()); exit EXIT_OK; }
-        if (raw t_eq(a, "--version")) { drop say("npkmake 0.0.1, the thin path\n"); exit EXIT_OK; }
-        if (raw t_eq(a, "-B"))        { s.always_make = true; continue; }
-        if (raw t_eq(a, "--explain")) { s.explain = true; continue; }
-        if ((a.len == 0i64) || (raw t_starts(a, "-")) || (raw t_has_byte(a, 61u8))) {
-            drop report(Diag.Option, string_concat("not an option or target of this version: ", a));
-            drop say_err(raw usage());
+// The first option that's known and does nothing yet, or "". One that did
+// nothing in silence would be worse than one that's refused.
+func:without_effect = string(Options->:o) never fails {
+    if (o.just_print) { pass "-n"; }
+    if (o.question) { pass "-q"; }
+    if (o.touch) { pass "-t"; }
+    if (o.keep_going != 0i64) { pass "-k and -S"; }
+    if (o.ignore_errors) { pass "-i"; }
+    if (o.jobs >= 0i64) { pass "-j"; }
+    if (o.load.len > 0i64) { pass "-l"; }
+    if (o.sync.len > 0i64) { pass "-O"; }
+    if (o.silent != 0i64) { pass "-s"; }
+    if (o.print_dir != 0i64) { pass "-w"; }
+    if (o.print_data) { pass "-p"; }
+    if (o.env_wins) { pass "-e"; }
+    if (o.no_rules) { pass "-r and -R"; }
+    if (o.includes.count > 0i64) { pass "-I"; }
+    if ((o.old_files.count > 0i64) || (o.new_files.count > 0i64)) { pass "-o and -W"; }
+    if (o.evals.count > 0i64) { pass "--eval"; }
+    if (o.warn_undefined) { pass "--warn-undefined-variables"; }
+    if (o.assigns.count > 0i64) { pass "NAME=VALUE"; }
+    if (o.hash) { pass "--hash"; }
+    if (o.explain_file.len > 0i64) { pass "--explain-file"; }
+    if (o.graph.len > 0i64) { pass "--graph"; }
+    if (o.trace_file.len > 0i64) { pass "--trace-file"; }
+    if (o.rehash) { pass "--rehash"; }
+    if (o.fresh_proofs) { pass "--fresh-proofs"; }
+    if (o.strict_tools) { pass "--strict-tools"; }
+    if ((o.auth.len > 0i64) || (o.mutex.len > 0i64)) { pass "a job server"; }
+    pass "";
+};
+
+func:ends_with = bool(string:s, string:e) never fails {
+    if (e.len > s.len) { pass false; }
+    pass (raw t_eq(raw t_slice(s, s.len - e.len, s.len), e));
+};
+
+func:main = int32(cstring[]:argv) {
+    // started as a job's launcher, this doesn't come back when it works
+    int32:launched = raw launch_if_asked(argv);
+    if (launched >= 0i32) { exit launched; }
+
+    List<string>:words = raw list_init::<string>(8i64);
+    for (int64:i in 1i64...argv.len) { drop l_push(@words, string_from_bytes(argv[i].ptr, argv[i].len)); }
+    Options:o = raw options_init();
+    drop options_read(@o, words);
+    if (o.failed) {
+        drop report(Diag.Option, string_from_bytes(o.msg.ptr, o.msg.len));
+        drop say_err(raw usage());
+        exit EXIT_USAGE;
+    }
+    if (o.help)    { drop say(raw usage()); exit EXIT_OK; }
+    if (o.version) { drop say("npkmake 0.0.2, the second stage\n"); exit EXIT_OK; }
+    string:idle = raw without_effect(@o);
+    if (idle.len > 0i64) {
+        drop report(Diag.Option, string_concat(idle, " has no effect in this version yet"));
+        exit EXIT_USAGE;
+    }
+    for (int64:d in 0i64...o.dirs.count) {
+        if (!(raw sx_chdir(raw l_view(o.dirs, d)))) {
+            drop report(Diag.Option, string_concat("-C: no such directory: ", raw l_view(o.dirs, d)));
             exit EXIT_USAGE;
         }
-        drop l_push(@s.goals, raw p_clean(a));
     }
+    string:file = "Npkfile";
+    if (o.files.count > 1i64) { drop report(Diag.Option, "more than one -f"); exit EXIT_USAGE; }
+    if (o.files.count == 1i64) {
+        file = raw t_copy(raw l_view(o.files, 0i64));
+        bool:npk = ((raw ends_with(file, "Npkfile")) || (raw ends_with(file, ".npkfile")));
+        if (o.file_kind_said[0i64]) { npk = o.file_is_npk[0i64]; }
+        // names in the file start from where it lies, so that's where we go
+        string:dir = raw p_dir(file);
+        if (dir.len > 0i64) {
+            if (!(raw sx_chdir(dir))) { drop report(Diag.NoBuildFile, string_concat("no such directory: ", dir)); exit EXIT_USAGE; }
+            file = raw t_slice(file, dir.len + 1i64, file.len);
+        }
+        if (!npk) { drop report(Diag.NoBuildFile, string_concat("Makefiles can't be read in this version: ", file)); exit EXIT_USAGE; }
+    }
+    Session:s = Session{ always_make: o.always_make, explain: o.explain, goals: raw list_init::<string>(4i64) };
+    for (int64:g in 0i64...o.goals.count) { drop l_push(@s.goals, raw p_clean(raw l_view(o.goals, g))); }
 
-    Result<cstring>:cp = to_cstring("Npkfile");
+    Result<cstring>:cp = to_cstring(file);
     if (cp.is_error) { exit EXIT_DEFECT; }
     Result<string>:text = read_file(cp.value);
     if (text.is_error) {
-        drop report(Diag.NoBuildFile, "no Npkfile in this directory that can be read");
+        drop report(Diag.NoBuildFile, string_concat("no build file that can be read: ", file));
         exit EXIT_USAGE;
     }
     Parsed:p = raw npkfile_parse(text.value);
     if (!p.ok) {
-        string:m = string_concat("Npkfile:", int_to_string(p.line));
+        string:m = string_concat(string_concat(file, ":"), int_to_string(p.line));
         m = string_concat(m, ": ");
         drop report(p.diag, string_concat(m, string_from_bytes(p.msg.ptr, p.msg.len)));
         exit EXIT_USAGE;
@@ -69,14 +136,13 @@ async func:main = int32(cstring[]:argv) {
     }
 
     Store:store = raw store_open();
-    Result<Outcome>:o = await run_plan(@p.file, plan.order, @store, s.always_make, s.explain);
+    Outcome:done = raw run_plan(@p.file, plan.order, @store, s.always_make, s.explain);
     // What finished is kept, also after a failure.
     bool:kept = raw store_commit(@store);
     if (!kept) { drop report(Diag.StateWrite, ".npkmake/state can't be written"); }
-    if (o.is_error) { exit EXIT_DEFECT; }
-    if (o.value.code != EXIT_OK) { exit o.value.code; }
+    if (done.code != EXIT_OK) { exit done.code; }
     if (!kept) { exit EXIT_BUILD; }
-    if (o.value.ran == 0i64) { drop say("npkmake: nothing to do\n"); }
+    if (done.ran == 0i64) { drop say("npkmake: nothing to do\n"); }
     exit EXIT_OK;
 };
 

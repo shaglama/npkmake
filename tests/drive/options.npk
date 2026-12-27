@@ -1,0 +1,92 @@
+// Drives src/driver for tests/options.py: reads `MAKEFLAGS` and the command
+// line, and prints what npkmake made of them.
+mod:options;
+
+use "../../src/base/text.npk".*;
+use "../../src/contracts/dag_spec.npk".*;
+use "../../src/driver/cli.npk".*;
+use "../../src/driver/makeflags.npk".*;
+use "../../src/eval/assign.npk".*;
+use "../../src/eval/expand.npk".*;
+use "../../src/eval/presets.npk".*;
+use "../../src/eval/vars.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:list = NIL(string:name, List<string>:l) never fails {
+    if (l.count == 0i64) { pass NIL; }
+    string:s = raw t_copy(name);
+    for (int64:i in 0i64...l.count) { s = string_concat(string_concat(string_concat(s, " <"), raw l_view(l, i)), ">"); }
+    drop say(string_concat(s, "\n"));
+    pass NIL;
+};
+
+func:main = int32(cstring[]:argv) {
+    List<string>:env = raw list_init::<string>(16i64);
+    cstring[]:mine = environ();
+    for (int64:k in 0i64...mine.len) { drop l_push(@env, string_from_bytes(mine[k].ptr, mine[k].len)); }
+    Vars:v = raw v_init(env, false);
+    Options:o = raw options_init();
+    drop options_read(@o, raw makeflags_words(raw expand(@v, "$(GNUMAKEFLAGS)")));
+    drop options_read(@o, raw makeflags_words(raw expand(@v, "$(MAKEFLAGS)")));
+    List<string>:words = raw list_init::<string>(8i64);
+    for (int64:i in 1i64...argv.len) { drop l_push(@words, string_from_bytes(argv[i].ptr, argv[i].len)); }
+    drop options_read(@o, words);
+    if (o.failed) { drop say_err(string_concat(string_from_bytes(o.msg.ptr, o.msg.len), "\n")); exit 2i32; }
+    if (o.help) { drop say("help\n"); exit 0i32; }
+    if (o.version) { drop say("version\n"); exit 0i32; }
+    v.env_wins = o.env_wins;
+    drop v_presets(@v, "make", o.no_vars);
+    List<string>:names = raw assigns_apply(@v, o.assigns);
+    if (v.failed) { exit 2i32; }
+    string:over = raw overrides_text(@v, names);
+    string:goals = "";
+    for (int64:g in 0i64...o.goals.count) {
+        if (g > 0i64) { goals = string_concat(goals, " "); }
+        goals = string_concat(goals, string_from_bytes(o.goals[g].ptr, o.goals[g].len));
+    }
+    string:s = string_concat("@@<", raw makeflags_text(@o, over));
+    s = string_concat(string_concat(s, "><"), raw mflags_text(@o));
+    s = string_concat(string_concat(s, "><"), over);
+    s = string_concat(string_concat(s, "><"), goals);
+    drop say(string_concat(s, ">\n"));
+    drop list("dirs", o.dirs);
+    drop list("files", o.files);
+    drop list("old", o.old_files);
+    drop list("new", o.new_files);
+    if (o.auth.len > 0i64) {
+        Server:a = raw server_of(string_from_bytes(o.auth.ptr, o.auth.len));
+        pick (a.kind) {
+            (ServerKind.Fifo) { drop say(string_concat(string_concat("server fifo <", string_from_bytes(a.path.ptr, a.path.len)), ">\n")); },
+            (ServerKind.Pipe) { drop say(string_concat(string_concat(string_concat("server pipe ", int_to_string(a.rd)), " "), string_concat(int_to_string(a.wr), "\n"))); },
+            (ServerKind.Closed)  { drop say("server closed\n"); },
+            (ServerKind.Unknown) { drop say("server unknown\n"); },
+            (ServerKind.None)    { }
+        }
+    }
+    exit 0i32;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs) { exit 3i32; },
+        (nproc.EProcSpawn) { exit 3i32; },
+        (nproc.EProcDeadline) { exit 3i32; },
+        (nproc.EProcWait) { exit 3i32; },
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

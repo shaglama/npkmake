@@ -1,46 +1,216 @@
-// The digest of a file, read so that a file that changes meanwhile is noticed
-// (doc 02 section 2). This version reads a file whole; WP-07 reads it in pieces.
+// SHA-256 of a file, read in pieces and so that a file that changes meanwhile
+// is noticed (doc 02 section 2).
 mod:file_hash;
 
-use "../../.nitpick/lib/nhash.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../base/text.npk".*;
 use "./sys_ext.npk".*;
 
+// --- SHA-256 in pieces (FIPS 180-4) --------------------------------------------
+//
+// `lib/nhash.npk` takes its bytes all at once. A file can be larger than memory.
+
+fixed uint32[64]:K = [
+    1116352408u32, 1899447441u32, 3049323471u32, 3921009573u32, 961987163u32, 1508970993u32, 2453635748u32, 2870763221u32,
+    3624381080u32, 310598401u32, 607225278u32, 1426881987u32, 1925078388u32, 2162078206u32, 2614888103u32, 3248222580u32,
+    3835390401u32, 4022224774u32, 264347078u32, 604807628u32, 770255983u32, 1249150122u32, 1555081692u32, 1996064986u32,
+    2554220882u32, 2821834349u32, 2952996808u32, 3210313671u32, 3336571891u32, 3584528711u32, 113926993u32, 338241895u32,
+    666307205u32, 773529912u32, 1294757372u32, 1396182291u32, 1695183700u32, 1986661051u32, 2177026350u32, 2456956037u32,
+    2730485921u32, 2820302411u32, 3259730800u32, 3345764771u32, 3516065817u32, 3600352804u32, 4094571909u32, 275423344u32,
+    430227734u32, 506948616u32, 659060556u32, 883997877u32, 958139571u32, 1322822218u32, 1537002063u32, 1747873779u32,
+    1955562222u32, 2024104815u32, 2227730452u32, 2361852424u32, 2428436474u32, 2756734187u32, 3204031479u32, 3329325298u32
+];
+fixed uint32[8]:START = [
+    1779033703u32, 3144134277u32, 1013904242u32, 2773480762u32, 1359893119u32, 2600822924u32, 528734635u32, 1541459225u32
+];
+
+// `sha_end` frees the storage; one that's given up is freed with `sha_free`.
+pub struct:Sha = {
+    wild uint32->:h;    // the eight words of state
+    wild uint32->:w;    // 64 words of schedule
+    wild uint8->:part;  // a block that isn't whole yet, with room for its padding
+    int64:have;         // bytes that wait for a whole block
+    int64:total;
+};
+
+pub func:sha_init = Sha() never fails {
+    Sha:s = Sha{ h: (alloc(32i64)) =>! wild uint32->, w: (alloc(256i64)) =>! wild uint32->,
+                 part: (alloc(128i64)) =>! wild uint8->, have: 0i64, total: 0i64 };
+    for (int64:i in 0i64...8i64) { s.h[i] = START[i]; }
+    pass s;
+};
+
+pub func:sha_free = NIL(Sha->:s) never fails {
+    if (s.have >= 0i64) {
+        dalloc(s.h =>! wild int8->);
+        dalloc(s.w =>! wild int8->);
+        dalloc(s.part =>! wild int8->);
+        s.have = 0i64 - 1i64;
+    }
+    pass NIL;
+};
+
+func:turn = uint32(uint32:x, uint32:n) never fails { pass ((x >> n) | (x << (32u32 - n))); };
+// A sum of at most five words, which fits 64 bits, cut to 32.
+func:cut = uint32(uint64:x) never fails { pass (x =>! uint32); };
+
+func:sha_block = NIL(wild uint32->:h, wild uint32->:w, wild uint8->:p) never fails {
+    for (int64:t in 0i64...16i64) {
+        int64:o = t * 4i64;
+        w[t] = ((p[o] => uint32) << 24u32) | ((p[o + 1i64] => uint32) << 16u32) | ((p[o + 2i64] => uint32) << 8u32) | (p[o + 3i64] => uint32);
+    }
+    for (int64:t in 16i64...64i64) {
+        uint32:x = w[t - 15i64];
+        uint32:y = w[t - 2i64];
+        uint32:s0 = (raw turn(x, 7u32)) ^ (raw turn(x, 18u32)) ^ (x >> 3u32);
+        uint32:s1 = (raw turn(y, 17u32)) ^ (raw turn(y, 19u32)) ^ (y >> 10u32);
+        w[t] = raw cut((w[t - 16i64] => uint64) + (s0 => uint64) + (w[t - 7i64] => uint64) + (s1 => uint64));
+    }
+    uint32:a = h[0i64]; uint32:b = h[1i64]; uint32:c = h[2i64]; uint32:d = h[3i64];
+    uint32:e = h[4i64]; uint32:f = h[5i64]; uint32:g = h[6i64]; uint32:v = h[7i64];
+    for (int64:t in 0i64...64i64) {
+        uint32:s1 = (raw turn(e, 6u32)) ^ (raw turn(e, 11u32)) ^ (raw turn(e, 25u32));
+        uint32:ch = (e & f) ^ ((~e) & g);
+        uint64:t1 = (v => uint64) + (s1 => uint64) + (ch => uint64) + (K[t] => uint64) + (w[t] => uint64);
+        uint32:s0 = (raw turn(a, 2u32)) ^ (raw turn(a, 13u32)) ^ (raw turn(a, 22u32));
+        uint32:maj = (a & b) ^ (a & c) ^ (b & c);
+        v = g; g = f; f = e;
+        e = raw cut((d => uint64) + t1);
+        d = c; c = b; b = a;
+        a = raw cut(t1 + (s0 => uint64) + (maj => uint64));
+    }
+    h[0i64] = raw cut((h[0i64] => uint64) + (a => uint64));
+    h[1i64] = raw cut((h[1i64] => uint64) + (b => uint64));
+    h[2i64] = raw cut((h[2i64] => uint64) + (c => uint64));
+    h[3i64] = raw cut((h[3i64] => uint64) + (d => uint64));
+    h[4i64] = raw cut((h[4i64] => uint64) + (e => uint64));
+    h[5i64] = raw cut((h[5i64] => uint64) + (f => uint64));
+    h[6i64] = raw cut((h[6i64] => uint64) + (g => uint64));
+    h[7i64] = raw cut((h[7i64] => uint64) + (v => uint64));
+    pass NIL;
+};
+
+pub func:sha_add = NIL(Sha->:s, wild int8->:src, int64:n) never fails {
+    int64:at = 0i64;
+    s.total = s.total + n;
+    if (s.have > 0i64) {
+        while ((s.have < 64i64) && (at < n)) decreases n - at {
+            s.part[s.have] = src[at] =>! uint8;
+            s.have = s.have + 1i64;
+            at = at + 1i64;
+        }
+        if (s.have < 64i64) { pass NIL; }
+        drop sha_block(s.h, s.w, s.part);
+        s.have = 0i64;
+    }
+    while ((at + 64i64) <= n) decreases n - at {
+        drop sha_block(s.h, s.w, (#ptr_add<int8>(src, at)) =>! wild uint8->);
+        at = at + 64i64;
+    }
+    while (at < n) decreases n - at {
+        s.part[s.have] = src[at] =>! uint8;
+        s.have = s.have + 1i64;
+        at = at + 1i64;
+    }
+    pass NIL;
+};
+
+pub func:sha_str = NIL(Sha->:s, string:x) never fails {
+    if (x.len == 0i64) { pass NIL; }
+    wild int8->:b = alloc(x.len);
+    discard(mcpy(b, x.ptr, x.len));
+    drop sha_add(s, b, x.len);
+    dalloc(b);
+    pass NIL;
+};
+
+// The digest, 32 bytes.
+pub func:sha_end = string(Sha->:s) never fails {
+    int64:bits = s.total * 8i64;
+    int64:room = 64i64;
+    if (s.have >= 56i64) { room = 128i64; }
+    s.part[s.have] = 128u8;
+    for (int64:i in (s.have + 1i64)...room) { s.part[i] = 0u8; }
+    for (int64:k in 0i64...8i64) {
+        s.part[room - 1i64 - k] = (bits & 255i64) =>! uint8;
+        bits = bits >> 8i64;
+    }
+    drop sha_block(s.h, s.w, s.part);
+    if (room == 128i64) { drop sha_block(s.h, s.w, #ptr_add<uint8>(s.part, 64i64)); }
+    wild int8->:o = alloc(32i64);
+    for (int64:i in 0i64...8i64) {
+        o[i * 4i64] = ((s.h[i] >> 24u32) & 255u32) =>! int8;
+        o[(i * 4i64) + 1i64] = ((s.h[i] >> 16u32) & 255u32) =>! int8;
+        o[(i * 4i64) + 2i64] = ((s.h[i] >> 8u32) & 255u32) =>! int8;
+        o[(i * 4i64) + 3i64] = (s.h[i] & 255u32) =>! int8;
+    }
+    string:d = string_concat(string_from_bytes(o, 32i64), "");
+    dalloc(o);
+    drop sha_free(s);
+    pass d;
+};
+
+pub func:digest_of = string(string:data) never fails {
+    Sha:s = raw sha_init();
+    drop sha_str(@s, data);
+    pass (raw sha_end(@s));
+};
+
+// --- a file --------------------------------------------------------------------
+
+#[derive(Copy)]
 pub enum:HashState = { Done; Missing; Directory; Unsteady; Unreadable; };
 
 pub struct:FileDigest = { HashState:state; string:digest; StatStamp:stamp; };
 
-func:nothing = FileDigest(HashState:s) never fails {
+pub func:no_digest = FileDigest(HashState:s) never fails {
     pass FileDigest{ state: s, digest: "", stamp: raw stamp_none() };
 };
 
-pub func:digest_of = string(string:data) never fails {
-    // `sha256_bytes` takes storage it could write to, so it gets a copy.
-    wild int8->:b = alloc(data.len + 1i64);
-    discard(mcpy(b, data.ptr, data.len));
-    string:d = raw sha256_bytes(b, data.len);
-    dalloc(b);
-    pass d;
+// One reading. The stamp is taken from the open file before and after, and
+// then from the name: all three must be the same file in the same state.
+func:read_once = FileDigest(string:path, fd:f) never fails {
+    Stat:before = raw sx_fstat(f);
+    if (before.found != Found.Yes) { pass (raw no_digest(HashState.Unreadable)); }
+    if (raw is_directory(before.stamp)) { pass (raw no_digest(HashState.Directory)); }
+    if (!(raw is_regular(before.stamp))) { pass (raw no_digest(HashState.Unreadable)); }
+    Sha:s = raw sha_init();
+    defer { drop sha_free(@s); }
+    wild int8->:b = alloc(262144i64);
+    defer { dalloc(b); }
+    // each read takes bytes off the file, and its end ends it
+    while (true) unbounded {
+        Result<int64>:r = read(f, b, 262144i64);
+        if (r.is_error) {
+            if (r.err == IoEof) { break; }
+            if (r.err == Interrupted) { continue; }
+            pass (raw no_digest(HashState.Unreadable));
+        }
+        drop sha_add(@s, b, r.value);
+    }
+    Stat:after = raw sx_fstat(f);
+    Stat:named = raw sx_stat(path);
+    if ((after.found != Found.Yes) || (named.found != Found.Yes)) { pass (raw no_digest(HashState.Unsteady)); }
+    if (!(raw stamp_same(before.stamp, after.stamp))) { pass (raw no_digest(HashState.Unsteady)); }
+    if (!(raw stamp_same(after.stamp, named.stamp))) { pass (raw no_digest(HashState.Unsteady)); }
+    pass FileDigest{ state: HashState.Done, digest: raw sha_end(@s), stamp: after.stamp };
 };
 
 pub func:file_digest = FileDigest(string:path) never fails {
     Result<cstring>:cp = to_cstring(path);
-    if (cp.is_error) { pass (raw nothing(HashState.Unreadable)); }
+    if (cp.is_error) { pass (raw no_digest(HashState.Unreadable)); }
     for (int64:try in 0i64...4i64) {
-        Stat:before = raw sx_stat(path);
-        if (before.found == Found.No)      { pass (raw nothing(HashState.Missing)); }
-        if (before.found == Found.Unknown) { pass (raw nothing(HashState.Unreadable)); }
-        if (raw is_directory(before.stamp)) { pass (raw nothing(HashState.Directory)); }
-        if (!(raw is_regular(before.stamp))) { pass (raw nothing(HashState.Unreadable)); }
-        Result<string>:data = read_file(cp.value);
-        if (data.is_error) { pass (raw nothing(HashState.Unreadable)); }
-        Stat:after = raw sx_stat(path);
-        if (after.found == Found.Yes) {
-            if (raw stamp_same(before.stamp, after.stamp)) {
-                pass FileDigest{ state: HashState.Done, digest: raw digest_of(data.value), stamp: after.stamp };
-            }
+        // O_NONBLOCK, so that a FIFO without a writer doesn't hold us
+        Result<fd>:f = open(cp.value, ((O_RDONLY | (O_CLOEXEC | O_NONBLOCK)) => int32) => int64, 0i64);
+        if (f.is_error) {
+            Stat:st = raw sx_stat(path);
+            if (st.found == Found.No) { pass (raw no_digest(HashState.Missing)); }
+            pass (raw no_digest(HashState.Unreadable));
         }
+        FileDigest:d = raw read_once(path, f.value);
+        Result<NIL>:c = close(f.value);
+        if (c.is_error) { }
+        if (d.state != HashState.Unsteady) { pass d; }
     }
-    pass (raw nothing(HashState.Unsteady));
+    pass (raw no_digest(HashState.Unsteady));
 };

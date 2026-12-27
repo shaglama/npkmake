@@ -1,0 +1,85 @@
+// Drives src/eval for tests/variables.py: reads a file of assignments and
+// `$(info)` lines as npkmake's parser will hand them over.
+//
+//   eval [-e] [-R] [--env] FILE [NAME=VALUE ...]
+//
+// --env prints the environment that a recipe would get.
+mod:eval;
+
+use "../../src/base/text.npk".*;
+use "../../src/contracts/dag_spec.npk".*;
+use "../../src/eval/assign.npk".*;
+use "../../src/eval/presets.npk".*;
+use "../../src/eval/functions.npk".*;
+use "../../src/eval/vars.npk".*;
+use "../../src/sys/launch.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:main = int32(cstring[]:argv) {
+    int32:launched = raw launch_if_asked(argv);
+    if (launched >= 0i32) { exit launched; }
+    bool:env_wins = false;
+    bool:bare = false;
+    bool:show_env = false;
+    int64:at = 1i64;
+    for (int64:i in 1i64...argv.len) {
+        string:a = string_from_bytes(argv[i].ptr, argv[i].len);
+        if (raw t_eq(a, "-e")) { env_wins = true; at = i + 1i64; continue; }
+        if (raw t_eq(a, "-R")) { bare = true; at = i + 1i64; continue; }
+        if (raw t_eq(a, "--env")) { show_env = true; at = i + 1i64; continue; }
+        break;
+    }
+    if (at >= argv.len) { exit 9i32; }
+    List<string>:env = raw list_init::<string>(16i64);
+    cstring[]:mine = environ();
+    for (int64:k in 0i64...mine.len) { drop l_push(@env, string_from_bytes(mine[k].ptr, mine[k].len)); }
+    Vars:v = raw v_init(env, env_wins);
+    drop v_presets(@v, "make", bare);
+    for (int64:i in (at + 1i64)...argv.len) {
+        string:a = string_from_bytes(argv[i].ptr, argv[i].len);
+        Assign:x = raw assign_at(a, 0i64);
+        if (x.op == Op.None) { exit 9i32; }
+        drop assign(@v, raw t_slice(a, 0i64, x.name_end), x.op, raw t_slice(a, x.value_at, a.len), Origin.CommandLine);
+    }
+    Result<string>:text = read_file(argv[at]);
+    if (text.is_error) { exit 9i32; }
+    v.file = string_concat(string_from_bytes(argv[at].ptr, argv[at].len), "");
+    drop v_set(@v, "MAKEFILE_LIST", string_from_bytes(argv[at].ptr, argv[at].len), Flavor.Simple, Origin.File);
+    Lines:l = raw lines_of(text.value, false);
+    drop read_lines(@v, @l);
+    if ((!v.failed) && show_env) {
+        List<string>:e = raw v_environment(@v);
+        for (int64:i in 0i64...e.count) { if (!v.failed) { drop say(string_concat(raw l_view(e, i), "\n")); } }
+    }
+    if (v.failed) {
+        string:m = string_concat(string_concat(string_from_bytes(v.file.ptr, v.file.len), ":"), int_to_string(v.bad_line));
+        drop say_err(string_concat(string_concat(m, ": *** "), string_concat(string_from_bytes(v.msg.ptr, v.msg.len), ".  Stop.\n")));
+        exit 2i32;
+    }
+    exit 0i32;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs) { exit 3i32; },
+        (nproc.EProcSpawn) { exit 3i32; },
+        (nproc.EProcDeadline) { exit 3i32; },
+        (nproc.EProcWait) { exit 3i32; },
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

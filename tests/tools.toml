@@ -14,3 +14,8 @@ version = "20.1.8"
 [nikos]
 version = "2.5.2"
 commit = "7014a1a71976349e7aad54a0c324dc41f3858630"
+
+# The reference for the Makefile side. It's run as a program and compared with;
+# its source isn't read by anyone who works on this repository.
+[gnu_make]
+version = "4.4.1"

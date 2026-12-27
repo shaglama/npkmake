@@ -1,0 +1,273 @@
+// Drives src/sys for tests/system.py: does what the command line says, and
+// prints what came of it. What's due is written down there and not here.
+mod:system;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../../src/base/text.npk".*;
+use "../../src/sys/file_hash.npk".*;
+use "../../src/sys/launch.npk".*;
+use "../../src/sys/path_tool_hash.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:line = NIL(string:name, string:value) never fails {
+    drop say(string_concat(string_concat(name, " "), string_concat(value, "\n")));
+    pass NIL;
+};
+func:yes = string(bool:b) never fails { if (b) { pass "yes"; } pass "no"; };
+func:nil_name = string(Result<NIL>->:r) never fails { if (r.is_error) { pass "error"; } pass "ok"; };
+
+func:hex = string(string:d) never fails {
+    Buf:b = raw buf_init();
+    string:digits = "0123456789abcdef";
+    for (int64:i in 0i64...d.len) {
+        int64:v = d.ptr[i] => int64;
+        drop buf_byte(@b, digits.ptr[v >> 4i64]);
+        drop buf_byte(@b, digits.ptr[v & 15i64]);
+    }
+    pass (raw buf_take(@b));
+};
+
+func:shown = NIL(FileDigest:d) never fails {
+    pick (d.state) {
+        (HashState.Done)       { drop line("done", raw hex(string_from_bytes(d.digest.ptr, d.digest.len))); },
+        (HashState.Missing)    { drop line("missing", ""); },
+        (HashState.Directory)  { drop line("directory", ""); },
+        (HashState.Unsteady)   { drop line("unsteady", ""); },
+        (HashState.Unreadable) { drop line("unreadable", ""); }
+    }
+    pass NIL;
+};
+
+func:one_fd = List<int64>(int64:f) never fails {
+    List<int64>:l = raw list_init::<int64>(1i64);
+    drop list_push(@l, f);
+    pass l;
+};
+
+// Each call once with a success and once with an error.
+func:calls = NIL() never fails {
+    Result<FdPair>:p = capture_pipe();
+    if (p.is_error) { drop line("pipe", "error"); pass NIL; }
+    int64:rd = p.value.ours;
+    int64:wr = p.value.child;
+    Result<List<int64>>:none = sx_poll(raw one_fd(rd), 0i64);
+    if (!none.is_error) { drop line("poll-empty", int_to_string(none.value[0i64])); }
+    wild int8->:one = calloc(1i64, 1i64);
+    Result<int64>:w = write((wr =>! int32) =>! fd, one, 1i64);
+    dalloc(one);
+    if (w.is_error) { drop line("write", "error"); }
+    Result<List<int64>>:some = sx_poll(raw one_fd(rd), 0i64);
+    if (!some.is_error) { drop line("poll-full", int_to_string(some.value[0i64])); }
+    Result<List<int64>>:bad = sx_poll(raw one_fd(999i64), 0i64);
+    if (!bad.is_error) { drop line("poll-closed", int_to_string(bad.value[0i64])); }
+
+    drop line("fd-open", raw yes(raw sx_fd_open(rd)));
+    drop line("fd-closed", raw yes(raw sx_fd_open(999i64)));
+    Result<int64>:fl = sx_fd_flags(rd);
+    if (!fl.is_error) { drop line("fd-flags", int_to_string(fl.value)); }
+    Result<int64>:fl2 = sx_fd_flags(999i64);
+    drop line("fd-flags-closed", raw yes(fl2.is_error));
+
+    // signals: blocked, sent, read, and the mask put back
+    int64:set = (raw sig_bit(10i64)) | (raw sig_bit(12i64));
+    Result<int64>:was = sx_sigmask(set);
+    if (!was.is_error) { drop line("mask-before", int_to_string(was.value)); }
+    Result<int64>:sf = sx_signalfd(set);
+    if (!sf.is_error) {
+        Result<int64>:early = sx_signal_next(sf.value);
+        if (early.is_error) { drop line("signal-none", raw yes(early.err == WouldBlock)); }
+        Result<int64>:me = sys(raw SYS_GETPID());
+        if (!me.is_error) { Result<NIL>:k = sx_kill(me.value, 12i64); drop line("kill", raw nil_name(@k)); }
+        Result<int64>:got = sx_signal_next(sf.value);
+        if (!got.is_error) { drop line("signal", int_to_string(got.value)); }
+    }
+    Result<int64>:back = sx_sigmask(0i64);
+    if (!back.is_error) { drop line("mask-was", int_to_string(back.value)); }
+    Result<NIL>:kn = sx_kill(2147483647i64, 0i64);
+    drop line("kill-nobody", raw nil_name(@kn));
+    Result<NIL>:d15 = sx_sig_default(15i64);
+    drop line("default-15", raw nil_name(@d15));
+    Result<NIL>:d9 = sx_sig_default(9i64);
+    drop line("default-9", raw nil_name(@d9));
+
+    Result<Ended>:nochild = sx_wait(0i64 - 1i64, true);
+    drop line("wait-no-child", raw yes(nochild.is_error));
+    Result<int64>:g = sx_getpgid(0i64);
+    drop line("getpgid", raw yes(!g.is_error));
+    Result<int64>:g2 = sx_getpgid(2147483647i64);
+    drop line("getpgid-nobody", raw yes(!g2.is_error));
+    Result<NIL>:sg = sx_setpgid(2147483647i64, 0i64);
+    drop line("setpgid-nobody", raw nil_name(@sg));
+    Result<NIL>:sg2 = sx_setpgid(0i64, 0i64);
+    drop line("setpgid", raw nil_name(@sg2));
+
+    Result<NIL>:mk = sx_mkfifo("fifo");
+    drop line("mkfifo", raw nil_name(@mk));
+    Stat:fs = raw sx_stat("fifo");
+    drop line("mkfifo-is", raw yes(raw is_fifo(fs.stamp)));
+    drop line("mkfifo-mode", int_to_string((fs.stamp.mode & 4095u32) => int64));
+    Result<NIL>:mk2 = sx_mkfifo("fifo");
+    if (mk2.is_error) { drop line("mkfifo-again", raw yes(mk2.err == Exists)); }
+    drop line("mkdirs", raw yes(raw sx_mkdirs("a/b/c")));
+    drop line("mkdirs-file", raw yes(raw sx_mkdirs("file/b")));
+    Result<string>:rl = sx_readlink("link");
+    if (!rl.is_error) { drop line("readlink", rl.value); }
+    Result<string>:rl2 = sx_readlink("file");
+    drop line("readlink-file", raw yes(rl2.is_error));
+    drop line("rename", raw yes(raw sx_rename("old", "new")));
+    drop line("rename-missing", raw yes(raw sx_rename("old", "new")));
+    drop line("fsync", raw yes(raw sx_fsync("new")));
+    drop line("fsync-missing", raw yes(raw sx_fsync("old")));
+    drop line("unlink", raw yes(raw sx_unlink("new")));
+    drop line("unlink-missing", raw yes(raw sx_unlink("new")));
+    drop line("executable", raw yes(raw sx_executable("program")));
+    drop line("executable-file", raw yes(raw sx_executable("file")));
+    Result<fd>:lk = sx_lock("lock");
+    drop line("lock", raw yes(!lk.is_error));
+    if (!lk.is_error) { drop sx_unlock(lk.value); }
+    Result<fd>:lk2 = sx_lock("nowhere/lock");
+    drop line("lock-nowhere", raw yes(!lk2.is_error));
+    Result<NIL>:ex = sx_execve("missing", NULL, NULL);
+    if (ex.is_error) { drop line("execve-missing", raw yes(ex.err == NotFound)); }
+    drop line("chdir-file", raw yes(raw sx_chdir("file")));
+    drop line("chdir", raw yes(raw sx_chdir("a")));
+    drop line("chdir-there", raw yes((raw sx_stat("b/c")).found == Found.Yes));
+
+    // a kernel that left a field out: the stamp doesn't exist
+    wild int8->:sb = calloc(1i64, 256i64);
+    wild uint32->:words = sb =>! wild uint32->;
+    words[0i64] = 963u32;
+    drop line("statx-whole", raw yes((raw stat_read(sb)).found == Found.Yes));
+    for (int64:bit in 0i64...10i64) {
+        uint32:one = 1u32 << (bit =>! uint32);
+        if ((963u32 & one) != 0u32) {
+            words[0i64] = 963u32 & (~one);
+            drop line("statx-without", raw yes((raw stat_read(sb)).found == Found.Unknown));
+        }
+    }
+    dalloc(sb);
+    pass NIL;
+};
+
+func:spec_of = JobSpec(cstring[]:argv, int64:from, string:how, string:dir) never fails {
+    JobSpec:s = JobSpec{ program: string_concat(string_from_bytes(argv[from].ptr, argv[from].len), ""),
+                         argv: raw list_init::<string>(4i64), env: raw list_init::<string>(8i64), dir: raw t_copy(dir),
+                         group: raw t_has_byte(how, 103u8), one_pipe: raw t_has_byte(how, 49u8),
+                         own_errors: raw t_has_byte(how, 101u8) };
+    for (int64:i in (from + 1i64)...argv.len) { drop l_push(@s.argv, string_from_bytes(argv[i].ptr, argv[i].len)); }
+    cstring[]:env = environ();
+    for (int64:k in 0i64...env.len) { drop l_push(@s.env, string_from_bytes(env[k].ptr, env[k].len)); }
+    pass s;
+};
+
+func:ended = NIL(Ended:e, Job->:j) never fails {
+    string:how = "exit ";
+    if (!e.exited) { how = "signal "; }
+    drop line("ended", string_concat(how, int_to_string(e.code)));
+    drop line("used", raw yes((e.maxrss_kb > 0i64) && (e.utime_us >= 0i64) && (e.stime_us >= 0i64)));
+    drop line("cpu-ms", int_to_string((e.utime_us + e.stime_us) / 1000i64));
+    drop line("out", raw hex(string_from_bytes(j.said.ptr, j.said.len)));
+    drop line("err", raw hex(string_from_bytes(j.said_err.ptr, j.said_err.len)));
+    pass NIL;
+};
+
+func:fault = string(StartFault:f) never fails {
+    pick (f) {
+        (StartFault.None)    { pass "none"; },
+        (StartFault.Full)    { pass "full"; },
+        (StartFault.NoPipe)  { pass "no-pipe"; },
+        (StartFault.BadWord) { pass "bad-word"; },
+        (StartFault.NoChild) { pass "no-child"; }
+    }
+    pass "";
+};
+
+func:main = int32(cstring[]:argv) {
+    int32:launched = raw launch_if_asked(argv);
+    if (launched >= 0i32) { exit launched; }
+    if (argv.len < 2i64) { exit 2i32; }
+    string:what = string_from_bytes(argv[1i64].ptr, argv[1i64].len);
+    if (raw t_eq(what, "calls")) { drop calls(); exit 0i32; }
+    if (raw t_eq(what, "signalfd")) {
+        Result<int64>:sf = sx_signalfd(1i64);
+        drop line("signalfd", raw yes(!sf.is_error));
+        exit 0i32;
+    }
+    if (argv.len < 3i64) { exit 2i32; }
+    string:a = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+    if (raw t_eq(what, "file"))  { drop shown(raw file_digest(a)); exit 0i32; }
+    if (raw t_eq(what, "tree"))  { drop shown(raw tree_digest(a)); exit 0i32; }
+    if (raw t_eq(what, "names")) { drop shown(raw names_digest(a)); exit 0i32; }
+    if (raw t_eq(what, "text"))  { drop line("done", raw hex(raw digest_of(a))); exit 0i32; }
+    if (argv.len < 4i64) { exit 2i32; }
+    string:b = string_from_bytes(argv[3i64].ptr, argv[3i64].len);
+    if (raw t_eq(what, "find")) { drop line("found", raw find_program(a, b)); exit 0i32; }
+    if (argv.len < 5i64) { exit 2i32; }
+
+    // job HOW DIR PROGRAM NAME ARGUMENT...
+    if (raw t_eq(what, "job")) {
+        JobSpec:s = raw spec_of(argv, 4i64, a, b);
+        Started:st = raw job_start(@s);
+        drop line("start", raw fault(st.fault));
+        if (st.fault != StartFault.None) { exit 0i32; }
+        // `k`: a signal at once, when it may still be the launcher
+        if (raw t_has_byte(a, 107u8)) { drop job_signal(@st.job, 15i64); }
+        Ended:e = raw job_finish(@st.job, raw t_has_byte(a, 122u8));
+        drop ended(e, @st.job);
+        drop job_free(@st.job);
+        exit 0i32;
+    }
+    // many HOW COUNT PROGRAM NAME ARGUMENT...: that many at once, and then each is waited for
+    if (raw t_eq(what, "many")) {
+        int64:n = 0i64;
+        for (int64:i in 0i64...b.len) { n = (n * 10i64) + ((b.ptr[i] => int64) - 48i64); }
+        JobSpec:s = raw spec_of(argv, 4i64, a, "");
+        List<Job>:jobs = raw list_init::<Job>(16i64);
+        for (int64:i in 0i64...n) {
+            Started:st = raw job_start(@s);
+            drop line("start", raw fault(st.fault));
+            if (st.fault == StartFault.None) { drop list_push(@jobs, move(st.job)); }
+        }
+        for (int64:i in 0i64...jobs.count) {
+            Ended:e = raw job_finish(@jobs[i], false);
+            drop ended(e, @jobs[i]);
+            drop job_free(@jobs[i]);
+        }
+        // the places are free again
+        Started:again = raw job_start(@s);
+        drop line("again", raw fault(again.fault));
+        if (again.fault == StartFault.None) {
+            Ended:e = raw job_finish(@again.job, false);
+            drop ended(e, @again.job);
+            drop job_free(@again.job);
+        }
+        exit 0i32;
+    }
+    exit 2i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs) { exit 3i32; },
+        (nproc.EProcSpawn) { exit 3i32; },
+        (nproc.EProcDeadline) { exit 3i32; },
+        (nproc.EProcWait) { exit 3i32; },
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

@@ -1,0 +1,340 @@
+// The command line (doc 00 section 2). `MAKEFLAGS` is read with the same table,
+// since it's a command line that a make wrote for the one it starts.
+mod:cli;
+
+use "../base/text.npk".*;
+use "../eval/assign.npk".*;
+
+#[derive(Copy)]
+pub enum:Opt = {
+    None;
+    AlwaysMake; Directory; EnvWins; File; Help; IgnoreErrors; IncludeDir; Jobs; KeepGoing; Load; JustPrint; OldFile; Sync;
+    PrintData; Question; NoRules; NoVars; Silent; NoSilent; NoKeepGoing; Touch; Version; PrintDir; NoPrintDir; NewFile;
+    WarnUndefined; Eval; Auth; SyncLock;
+    Npkfile; Makefile; Hash; Explain; ExplainFile; Graph; TraceFile; Rehash; FreshProofs; StrictTools;
+    Refused;       // GNU Make has it, and npkmake doesn't
+};
+
+#[derive(Copy)]
+enum:Takes = { Nothing; Word; MaybeWord; MaybeNumber; };
+
+struct:Row = { Opt:id; uint8:letter; Takes:takes; };
+
+pub struct:Options = {
+    bool:always_make; bool:env_wins; bool:help; bool:ignore_errors; bool:just_print; bool:print_data; bool:question;
+    bool:no_rules; bool:no_vars; bool:touch; bool:version; bool:warn_undefined;
+    int64:keep_going;            // 0 unsaid, 1 `-k`, 2 `-S`: the last one counts
+    int64:silent;                // 0 unsaid, 1 `-s`, 2 `--no-silent`
+    int64:print_dir;             // 0 unsaid, 1 `-w`, 2 `--no-print-directory`
+    int64:jobs;                  // -1 unsaid, 0 `-j` without a number
+    string:load;                 // "" unsaid; without zeros at its end
+    string:sync;                 // "" unsaid; none, line, target or recurse
+    List<string>:dirs; List<string>:files; List<string>:includes; List<string>:old_files; List<string>:new_files;
+    List<string>:evals;
+    List<bool>:file_is_npk;      // for each of `files`, when an option said which kind it is
+    List<bool>:file_kind_said;
+    string:auth;                 // the last job server that was named, as it was named
+    string:mutex;
+    bool:hash; bool:explain; string:explain_file; string:graph; string:trace_file;
+    bool:rehash; bool:fresh_proofs; bool:strict_tools;
+    List<string>:goals;
+    List<string>:assigns;        // `NAME=VALUE`, in order
+    bool:failed;
+    string:msg;
+};
+
+pub func:options_init = Options() never fails {
+    pass Options{
+        always_make: false, env_wins: false, help: false, ignore_errors: false, just_print: false, print_data: false,
+        question: false, no_rules: false, no_vars: false, touch: false, version: false, warn_undefined: false,
+        keep_going: 0i64, silent: 0i64, print_dir: 0i64, jobs: 0i64 - 1i64, load: "", sync: "",
+        dirs: raw list_init::<string>(1i64), files: raw list_init::<string>(1i64), includes: raw list_init::<string>(1i64),
+        old_files: raw list_init::<string>(1i64), new_files: raw list_init::<string>(1i64),
+        evals: raw list_init::<string>(1i64), file_is_npk: raw list_init::<bool>(1i64),
+        file_kind_said: raw list_init::<bool>(1i64), auth: "", mutex: "",
+        hash: false, explain: false, explain_file: "", graph: "", trace_file: "",
+        rehash: false, fresh_proofs: false, strict_tools: false,
+        goals: raw list_init::<string>(4i64), assigns: raw list_init::<string>(4i64), failed: false, msg: "" };
+};
+
+func:row = Row(Opt:id, uint8:letter, Takes:takes) never fails { pass Row{ id: id, letter: letter, takes: takes }; };
+
+func:short_row = Row(uint8:c) never fails {
+    pick (c) {
+        (66u8)  { pass (raw row(Opt.AlwaysMake, c, Takes.Nothing)); },     // B
+        (67u8)  { pass (raw row(Opt.Directory, c, Takes.Word)); },         // C
+        (101u8) { pass (raw row(Opt.EnvWins, c, Takes.Nothing)); },        // e
+        (102u8) { pass (raw row(Opt.File, c, Takes.Word)); },              // f
+        (104u8) { pass (raw row(Opt.Help, c, Takes.Nothing)); },           // h
+        (105u8) { pass (raw row(Opt.IgnoreErrors, c, Takes.Nothing)); },   // i
+        (73u8)  { pass (raw row(Opt.IncludeDir, c, Takes.Word)); },        // I
+        (106u8) { pass (raw row(Opt.Jobs, c, Takes.MaybeNumber)); },       // j
+        (107u8) { pass (raw row(Opt.KeepGoing, c, Takes.Nothing)); },      // k
+        (108u8) { pass (raw row(Opt.Load, c, Takes.MaybeNumber)); },       // l
+        (110u8) { pass (raw row(Opt.JustPrint, c, Takes.Nothing)); },      // n
+        (111u8) { pass (raw row(Opt.OldFile, c, Takes.Word)); },           // o
+        (79u8)  { pass (raw row(Opt.Sync, c, Takes.MaybeWord)); },         // O
+        (112u8) { pass (raw row(Opt.PrintData, c, Takes.Nothing)); },      // p
+        (113u8) { pass (raw row(Opt.Question, c, Takes.Nothing)); },       // q
+        (114u8) { pass (raw row(Opt.NoRules, c, Takes.Nothing)); },        // r
+        (82u8)  { pass (raw row(Opt.NoVars, c, Takes.Nothing)); },         // R
+        (115u8) { pass (raw row(Opt.Silent, c, Takes.Nothing)); },         // s
+        (83u8)  { pass (raw row(Opt.NoKeepGoing, c, Takes.Nothing)); },    // S
+        (116u8) { pass (raw row(Opt.Touch, c, Takes.Nothing)); },          // t
+        (118u8) { pass (raw row(Opt.Version, c, Takes.Nothing)); },        // v
+        (119u8) { pass (raw row(Opt.PrintDir, c, Takes.Nothing)); },       // w
+        (87u8)  { pass (raw row(Opt.NewFile, c, Takes.Word)); },           // W
+        (69u8)  { pass (raw row(Opt.Eval, c, Takes.Word)); },              // E
+        (98u8)  { pass (raw row(Opt.Refused, c, Takes.Nothing)); },        // b, m: old, and without effect
+        (109u8) { pass (raw row(Opt.Refused, c, Takes.Nothing)); },
+        (100u8) { pass (raw row(Opt.Refused, c, Takes.Nothing)); },        // d
+        (76u8)  { pass (raw row(Opt.Refused, c, Takes.Nothing)); },        // L
+        (*)     { pass (raw row(Opt.None, c, Takes.Nothing)); }
+    }
+    pass (raw row(Opt.None, c, Takes.Nothing));
+};
+
+// The long names, GNU Make's own among them that npkmake doesn't have: a name
+// may be cut short as long as it fits one option, so all have to be known.
+func:LONG = string() never fails {
+    pass "always-make=B directory=C environment-overrides=e file=f makefile=makefile help=h ignore-errors=i include-dir=I jobs=j keep-going=k load-average=l max-load=l just-print=n dry-run=n recon=n old-file=o assume-old=o output-sync=O print-data-base=p question=q no-builtin-rules=r no-builtin-variables=R silent=s quiet=s no-keep-going=S stop=S touch=t version=v print-directory=w what-if=W new-file=W assume-new=W eval=E no-print-directory=no-print-directory no-silent=no-silent warn-undefined-variables=warn-undefined-variables jobserver-auth=jobserver-auth jobserver-fds=jobserver-auth sync-mutex=sync-mutex debug=refused? trace=refused jobserver-style=refused! shuffle=refused? check-symlink-times=refused temp-stdin=refused! npkfile=npkfile hash=hash explain=explain explain-file=explain-file graph=graph trace-file=trace-file rehash=rehash fresh-proofs=fresh-proofs strict-tools=strict-tools ";
+};
+
+func:long_row = Row(string:key) never fails {
+    if (key.len == 1i64) { pass (raw short_row(key.ptr[0i64])); }
+    if (raw t_eq(key, "makefile"))           { pass (raw row(Opt.Makefile, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "npkfile"))            { pass (raw row(Opt.Npkfile, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "no-print-directory")) { pass (raw row(Opt.NoPrintDir, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "no-silent"))          { pass (raw row(Opt.NoSilent, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "warn-undefined-variables")) { pass (raw row(Opt.WarnUndefined, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "jobserver-auth"))     { pass (raw row(Opt.Auth, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "sync-mutex"))         { pass (raw row(Opt.SyncLock, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "hash"))               { pass (raw row(Opt.Hash, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "explain"))            { pass (raw row(Opt.Explain, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "explain-file"))       { pass (raw row(Opt.ExplainFile, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "graph"))              { pass (raw row(Opt.Graph, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "trace-file"))         { pass (raw row(Opt.TraceFile, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "rehash"))             { pass (raw row(Opt.Rehash, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "fresh-proofs"))       { pass (raw row(Opt.FreshProofs, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "strict-tools"))       { pass (raw row(Opt.StrictTools, 0u8, Takes.Nothing)); }
+    if (raw t_eq(key, "refused!"))           { pass (raw row(Opt.Refused, 0u8, Takes.Word)); }
+    if (raw t_eq(key, "refused?"))           { pass (raw row(Opt.Refused, 0u8, Takes.MaybeWord)); }
+    pass (raw row(Opt.Refused, 0u8, Takes.Nothing));
+};
+
+func:o_fail = NIL(Options->:o, string:a, string:b, string:c) never fails {
+    if (o.failed) { pass NIL; }
+    o.failed = true;
+    o.msg = string_concat(string_concat(a, b), c);
+    pass NIL;
+};
+
+// Finds the option that a long name means: the one that it is, or the only one
+// that begins so. `None` when there's none, and then the fault is told.
+func:find_long = Row(Options->:o, string:name) never fails {
+    string:all = raw LONG();
+    string:hit = "";
+    int64:hits = 0i64;
+    int64:at = 0i64;
+    while (at < all.len) decreases all.len - at {
+        int64:eq = at;
+        while (eq < all.len) decreases all.len - eq { if (all.ptr[eq] == 61u8) { break; } eq = eq + 1i64; }
+        int64:sp = eq;
+        while (sp < all.len) decreases all.len - sp { if (all.ptr[sp] == 32u8) { break; } sp = sp + 1i64; }
+        string:n = raw t_slice(all, at, eq);
+        string:key = raw t_slice(all, eq + 1i64, sp);
+        at = sp + 1i64;
+        if (raw t_eq(n, name)) { pass (raw long_row(key)); }
+        if ((name.len > 0i64) && (raw t_starts(n, name))) {
+            // `--jobserver` fits two names of one option, and that's no doubt
+            if ((hits == 0i64) || (!(raw t_eq(hit, key)))) { hits = hits + 1i64; }
+            hit = move(key);
+        }
+    }
+    if (hits == 1i64) { pass (raw long_row(hit)); }
+    if (hits > 1i64) { drop o_fail(o, "more than one option begins with --", name, ""); }
+    else { drop o_fail(o, "no such option: --", name, ""); }
+    pass (raw row(Opt.None, 0u8, Takes.Nothing));
+};
+
+func:all_digits = bool(string:s) never fails {
+    if (s.len == 0i64) { pass false; }
+    for (int64:i in 0i64...s.len) { if ((s.ptr[i] < 48u8) || (s.ptr[i] > 57u8)) { pass false; } }
+    pass true;
+};
+
+// Digits with at most one dot, without the zeros that say nothing.
+func:load_text = string(string:s) never fails {
+    int64:i = 0i64;
+    int64:dot = 0i64 - 1i64;
+    while (i < s.len) decreases s.len - i {
+        if ((s.ptr[i] == 46u8) && (dot < 0i64)) { dot = i; }
+        else { if ((s.ptr[i] < 48u8) || (s.ptr[i] > 57u8)) { break; } }
+        i = i + 1i64;
+    }
+    int64:lo = 0i64;
+    while ((lo + 1i64) < i) decreases i - lo { if ((s.ptr[lo] != 48u8) || (s.ptr[lo + 1i64] == 46u8)) { break; } lo = lo + 1i64; }
+    int64:hi = i;
+    if (dot >= 0i64) {
+        while (hi > dot) decreases hi { if ((s.ptr[hi - 1i64] != 48u8) && (s.ptr[hi - 1i64] != 46u8)) { break; } hi = hi - 1i64; }
+    }
+    if (hi <= lo) { pass "0"; }
+    string:t = raw t_slice(s, lo, hi);
+    if (t.ptr[0i64] == 46u8) { pass string_concat("0", t); }
+    pass t;
+};
+
+func:add_once = NIL(List<string>->:l, string:s) never fails {
+    for (int64:i in 0i64...l.count) { if (raw t_eq(string_from_bytes((<-l)[i].ptr, (<-l)[i].len), s)) { pass NIL; } }
+    drop l_push(l, s);
+    pass NIL;
+};
+
+func:add_file = NIL(Options->:o, string:name, bool:said, bool:npk) never fails {
+    drop l_push(@o.files, name);
+    drop list_push(@o.file_kind_said, said);
+    drop list_push(@o.file_is_npk, npk);
+    pass NIL;
+};
+
+// One option with its word. `has` tells an empty word from none.
+func:take = NIL(Options->:o, Opt:id, string:shown, string:word, bool:has) never fails {
+    pick (id) {
+        (Opt.AlwaysMake)    { o.always_make = true; },
+        (Opt.Directory)     { drop l_push(@o.dirs, word); },
+        (Opt.EnvWins)       { o.env_wins = true; },
+        (Opt.File)          { drop add_file(o, word, false, false); },
+        (Opt.Makefile)      { drop add_file(o, word, true, false); },
+        (Opt.Npkfile)       { drop add_file(o, word, true, true); },
+        (Opt.Help)          { o.help = true; },
+        (Opt.IgnoreErrors)  { o.ignore_errors = true; },
+        (Opt.IncludeDir)    { drop add_once(@o.includes, word); },
+        (Opt.KeepGoing)     { o.keep_going = 1i64; },
+        (Opt.NoKeepGoing)   { o.keep_going = 2i64; },
+        (Opt.JustPrint)     { o.just_print = true; },
+        (Opt.OldFile)       { drop l_push(@o.old_files, word); },
+        (Opt.NewFile)       { drop l_push(@o.new_files, word); },
+        (Opt.PrintData)     { o.print_data = true; },
+        (Opt.Question)      { o.question = true; },
+        (Opt.NoRules)       { o.no_rules = true; },
+        (Opt.NoVars)        { o.no_vars = true; o.no_rules = true; },
+        (Opt.Silent)        { o.silent = 1i64; },
+        (Opt.NoSilent)      { o.silent = 2i64; },
+        (Opt.Touch)         { o.touch = true; },
+        (Opt.Version)       { o.version = true; },
+        (Opt.PrintDir)      { o.print_dir = 1i64; },
+        (Opt.NoPrintDir)    { o.print_dir = 2i64; },
+        (Opt.WarnUndefined) { o.warn_undefined = true; },
+        (Opt.Eval)          { drop add_once(@o.evals, word); },
+        (Opt.Auth)          { o.auth = raw t_copy(word); },
+        (Opt.SyncLock)         { o.mutex = raw t_copy(word); },
+        (Opt.Jobs)          {
+            o.jobs = 0i64;
+            if (has) {
+                int64:n = 0i64;
+                if (raw all_digits(word)) {
+                    for (int64:i in 0i64...word.len) { if (n < 1000000i64) { n = (n * 10i64) + ((word.ptr[i] => int64) - 48i64); } }
+                }
+                if (n < 1i64) { drop o_fail(o, "-j needs a whole number above 0, and got ", word, ""); }
+                o.jobs = n;
+            }
+        },
+        (Opt.Load)          { o.load = ""; if (has) { o.load = raw load_text(word); } },
+        (Opt.Sync)          {
+            o.sync = "target";
+            if (has) {
+                o.sync = raw t_copy(word);
+                bool:known = ((raw t_eq(word, "none")) || (raw t_eq(word, "line")) || (raw t_eq(word, "target")) || (raw t_eq(word, "recurse")));
+                if (!known) { drop o_fail(o, "-O takes none, line, target or recurse, and got ", word, ""); }
+            }
+        },
+        (Opt.Hash)          { o.hash = true; },
+        (Opt.Explain)       { o.explain = true; },
+        (Opt.ExplainFile)   { o.explain_file = raw t_copy(word); },
+        (Opt.Graph)         {
+            o.graph = raw t_copy(word);
+            if (!((raw t_eq(word, "dot")) || (raw t_eq(word, "json")))) { drop o_fail(o, "--graph takes dot or json, and got ", word, ""); }
+        },
+        (Opt.TraceFile)     { o.trace_file = raw t_copy(word); },
+        (Opt.Rehash)        { o.rehash = true; },
+        (Opt.FreshProofs)   { o.fresh_proofs = true; },
+        (Opt.StrictTools)   { o.strict_tools = true; },
+        (Opt.Refused)       { drop o_fail(o, "npkmake doesn't have GNU Make's option ", shown, ""); },
+        (Opt.None)          { drop o_fail(o, "no such option: ", shown, ""); }
+    }
+    pass NIL;
+};
+
+// A word that's no option: a variable or a goal. A dash by itself is neither.
+func:plain_word = NIL(Options->:o, string:w) never fails {
+    if ((w.len == 0i64) || (raw t_eq(w, "-"))) { pass NIL; }
+    Assign:a = raw assign_at(w, 0i64);
+    if (a.op != Op.None) { drop l_push(@o.assigns, w); } else { drop l_push(@o.goals, w); }
+    pass NIL;
+};
+
+// Reads words from left to right. Options may stand behind goals, up to `--`.
+pub func:options_read = NIL(Options->:o, List<string>:words) never fails {
+    int64:i = 0i64;
+    bool:ended = false;
+    while ((i < words.count) && (!o.failed)) decreases words.count - i {
+        string:w = raw t_copy(raw l_view(words, i));
+        i = i + 1i64;
+        if (ended || (w.len < 2i64)) { drop plain_word(o, w); continue; }
+        if (w.ptr[0i64] != 45u8) { drop plain_word(o, w); continue; }
+        if (raw t_eq(w, "--")) { ended = true; continue; }
+        bool:next = (i < words.count);
+        if (w.ptr[1i64] == 45u8) {
+            int64:eq = 2i64;
+            while (eq < w.len) decreases w.len - eq { if (w.ptr[eq] == 61u8) { break; } eq = eq + 1i64; }
+            bool:has = (eq < w.len);
+            string:shown = raw t_slice(w, 0i64, eq);
+            string:word = raw t_slice(w, eq + 1i64, w.len);
+            Row:r = raw find_long(o, raw t_slice(w, 2i64, eq));
+            if (o.failed) { break; }
+            if (has && (word.len == 0i64) && (r.takes == Takes.Word)) { drop o_fail(o, shown, " needs a word, and got an empty one", ""); break; }
+            if (has && (r.takes == Takes.Nothing)) { drop o_fail(o, shown, " takes no word", ""); break; }
+            if (!has) {
+                if (r.takes == Takes.Word) {
+                    if (!next) { drop o_fail(o, shown, " needs a word", ""); break; }
+                    word = raw t_copy(raw l_view(words, i)); has = true; i = i + 1i64;
+                    if (word.len == 0i64) { drop o_fail(o, shown, " needs a word, and got an empty one", ""); break; }
+                }
+                if ((r.takes == Takes.MaybeNumber) && next) {
+                    if (raw number_follows(r.id, raw l_view(words, i))) { word = raw t_copy(raw l_view(words, i)); has = true; i = i + 1i64; }
+                }
+            }
+            drop take(o, r.id, shown, word, has);
+            continue;
+        }
+        // letters, joined; the first one that takes a word gets the rest
+        int64:k = 1i64;
+        while ((k < w.len) && (!o.failed)) decreases w.len - k {
+            Row:r = raw short_row(w.ptr[k]);
+            string:shown = string_concat("-", raw t_slice(w, k, k + 1i64));
+            k = k + 1i64;
+            if (r.takes == Takes.Nothing) { drop take(o, r.id, shown, "", false); continue; }
+            string:word = raw t_slice(w, k, w.len);
+            bool:has = (k < w.len);
+            k = w.len;
+            if ((!has) && next) {
+                bool:mine = (r.takes == Takes.Word);
+                if (r.takes == Takes.MaybeNumber) { mine = raw number_follows(r.id, raw l_view(words, i)); }
+                if (mine) { word = raw t_copy(raw l_view(words, i)); has = true; i = i + 1i64; }
+            }
+            if ((r.takes == Takes.Word) && (word.len == 0i64)) { drop o_fail(o, shown, " needs a word", ""); break; }
+            drop take(o, r.id, shown, word, has);
+        }
+    }
+    pass NIL;
+};
+
+// `-j 3` and `-l 2.5` take the next word when it's a number.
+func:number_follows = bool(Opt:id, string:w) never fails {
+    if (id == Opt.Jobs) { pass (raw all_digits(w)); }
+    if (w.len == 0i64) { pass false; }
+    for (int64:i in 0i64...w.len) {
+        if (((w.ptr[i] < 48u8) || (w.ptr[i] > 57u8)) && (w.ptr[i] != 46u8)) { pass false; }
+    }
+    pass true;
+};

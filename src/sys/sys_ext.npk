@@ -8,7 +8,21 @@ use "../../.nitpick/lib/nio.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../base/text.npk".*;
 
+func:NR_READ = int64() never fails       { pass 0i64; };
+func:NR_POLL = int64() never fails       { pass 7i64; };
+func:NR_SIGACTION = int64() never fails  { pass 13i64; };
+func:NR_SIGPROCMASK = int64() never fails { pass 14i64; };
 func:NR_ACCESS = int64() never fails { pass 21i64; };
+func:NR_EXECVE = int64() never fails     { pass 59i64; };
+func:NR_WAIT4 = int64() never fails      { pass 61i64; };
+func:NR_KILL = int64() never fails       { pass 62i64; };
+func:NR_CHDIR = int64() never fails      { pass 80i64; };
+func:NR_READLINK = int64() never fails   { pass 89i64; };
+func:NR_SETPGID = int64() never fails    { pass 109i64; };
+func:NR_GETPGID = int64() never fails    { pass 121i64; };
+func:NR_GETDENTS64 = int64() never fails { pass 217i64; };
+func:NR_MKNODAT = int64() never fails    { pass 259i64; };
+func:NR_SIGNALFD4 = int64() never fails  { pass 289i64; };
 func:NR_FLOCK = int64() never fails  { pass 73i64; };
 func:NR_FSYNC = int64() never fails  { pass 74i64; };
 func:NR_RENAME = int64() never fails { pass 82i64; };
@@ -19,8 +33,10 @@ func:NR_STATX = int64() never fails  { pass 332i64; };
 // type, mode, mtime, ctime, inode, size
 func:STATX_WANTED = int64() never fails { pass 963i64; };
 
+#[derive(Copy)]
 pub enum:Found = { Yes; No; Unknown; };   // Unknown: the kernel wouldn't say, or left a field out
 
+#[derive(Copy)]
 pub struct:Stat = { Found:found; StatStamp:stamp; };
 
 pub func:stamp_none = StatStamp() never fails {
@@ -28,23 +44,14 @@ pub func:stamp_none = StatStamp() never fails {
                     mtime_sec: 0i64, mtime_nsec: 0u32, ctime_sec: 0i64, ctime_nsec: 0u32 };
 };
 
-// `statx` on a name, a symbolic link followed. A stamp exists only if the
-// kernel filled in every field that was asked for.
-pub func:sx_stat = Stat(string:path) never fails {
-    Result<cstring>:cp = to_cstring(path);
-    if (cp.is_error) { pass Stat{ found: Found.Unknown, stamp: raw stamp_none() }; }
-    wild int8->:b = calloc(1i64, 256i64);
-    defer { dalloc(b); }
-    Result<int64>:r = sys(raw NR_STATX(), raw AT_FDCWD(), cp.value.ptr, 0i64, raw STATX_WANTED(), b);
-    if (r.is_error) {
-        if (r.err == NotFound) { pass Stat{ found: Found.No, stamp: raw stamp_none() }; }
-        pass Stat{ found: Found.Unknown, stamp: raw stamp_none() };
-    }
+func:stat_none = Stat(Found:f) never fails { pass Stat{ found: f, stamp: raw stamp_none() }; };
+
+// What a filled `struct statx` says. A stamp exists only if the kernel filled in
+// every field that was asked for. Mode is at byte 28, inode 32, size 40, ctime
+// 96, mtime 112, device 136.
+pub func:stat_read = Stat(wild int8->:b) never fails {
     int64:mask = (<-(#ptr_add<uint32>(b, 0i64))) => int64;
-    if ((mask & (raw STATX_WANTED())) != (raw STATX_WANTED())) {
-        pass Stat{ found: Found.Unknown, stamp: raw stamp_none() };
-    }
-    // `struct statx`: mode at byte 28, inode 32, size 40, ctime 96, mtime 112, device 136.
+    if ((mask & (raw STATX_WANTED())) != (raw STATX_WANTED())) { pass (raw stat_none(Found.Unknown)); }
     StatStamp:s = StatStamp{
         dev_major:  <-(#ptr_add<uint32>(b, 34i64)),
         dev_minor:  <-(#ptr_add<uint32>(b, 35i64)),
@@ -59,7 +66,37 @@ pub func:sx_stat = Stat(string:path) never fails {
     pass Stat{ found: Found.Yes, stamp: s };
 };
 
+func:stat_at = Stat(int64:dir, string:path, int64:flags) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass (raw stat_none(Found.Unknown)); }
+    wild int8->:b = calloc(1i64, 256i64);
+    defer { dalloc(b); }
+    Result<int64>:r = sys(raw NR_STATX(), dir, cp.value.ptr, flags, raw STATX_WANTED(), b);
+    if (r.is_error) {
+        if (r.err == NotFound) { pass (raw stat_none(Found.No)); }
+        // Below a file there's nothing. The kernel's word for that has no name
+        // in Nitpick, so what stands above is looked at.
+        string:up = raw p_dir(path);
+        if (up.len > 0i64) {
+            Stat:above = raw stat_at(dir, up, 0i64);
+            if (above.found == Found.No) { pass (raw stat_none(Found.No)); }
+            if (above.found == Found.Yes) { if (!(raw is_directory(above.stamp))) { pass (raw stat_none(Found.No)); } }
+        }
+        pass (raw stat_none(Found.Unknown));
+    }
+    pass (raw stat_read(b));
+};
+
+// `statx` on a name, a symbolic link followed.
+pub func:sx_stat = Stat(string:path) never fails { pass (raw stat_at(raw AT_FDCWD(), path, 0i64)); };
+// The link itself. `AT_SYMLINK_NOFOLLOW` is 256.
+pub func:sx_lstat = Stat(string:path) never fails { pass (raw stat_at(raw AT_FDCWD(), path, 256i64)); };
+// An open file. `AT_EMPTY_PATH` is 4096.
+pub func:sx_fstat = Stat(fd:f) never fails { pass (raw stat_at((f => int32) => int64, "", 4096i64)); };
+
 pub func:is_regular = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 32768u32); };
+pub func:is_symlink = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 40960u32); };
+pub func:is_fifo = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 4096u32); };
 pub func:is_directory = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 16384u32); };
 
 pub func:sx_executable = bool(string:path) never fails {
@@ -172,3 +209,188 @@ func:put_out = NIL(fd:sink, string:s) never fails {
 
 pub func:say = NIL(string:s) never fails { drop put_out(raw nio_stdout_fd(), s); pass NIL; };
 pub func:say_err = NIL(string:s) never fails { drop put_out(raw nio_stderr_fd(), s); pass NIL; };
+
+// --- directories and links -----------------------------------------------------
+
+// The directory we're in, absolute.
+pub func:sys_dir = string() { pass (relay sys_cwd()); };
+
+pub func:sx_chdir = bool(string:path) never fails { pass (raw one_name(raw NR_CHDIR(), path, 0i64)); };
+
+// A FIFO that only its owner may open. 4480 is `S_IFIFO | 0600`.
+pub func:sx_mkfifo = NIL(string:path) {
+    cstring:cp = relay to_cstring(path);
+    discard(relay sys(raw NR_MKNODAT(), raw AT_FDCWD(), cp.ptr, 4480i64, 0i64));
+    pass NIL;
+};
+
+// What a symbolic link says. The kernel holds that to 4,096 bytes.
+pub func:sx_readlink = string(string:path) {
+    cstring:cp = relay to_cstring(path);
+    wild int8->:b = alloc(4097i64);
+    defer { dalloc(b); }
+    int64:n = relay sys(raw NR_READLINK(), cp.ptr, b, 4097i64);
+    pass string_concat(string_from_bytes(b, n), "");
+};
+
+pub struct:Listing = { bool:ok; List<string>:names; };
+
+// The names in a directory, sorted as bytes, without `.` and `..`.
+pub func:sx_list = Listing(string:path) never fails {
+    Listing:l = Listing{ ok: false, names: raw list_init::<string>(16i64) };
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass l; }
+    // O_RDONLY | O_DIRECTORY | O_CLOEXEC
+    Result<fd>:f = open(cp.value, 589824i64, 0i64);
+    if (f.is_error) { pass l; }
+    wild int8->:b = alloc(32768i64);
+    defer { dalloc(b); }
+    l.ok = true;
+    // each call takes entries off what the directory still holds, and 0 ends it
+    while (true) unbounded {
+        Result<int64>:r = sys(raw NR_GETDENTS64(), f.value, b, 32768i64);
+        if (r.is_error) { l.ok = false; break; }
+        if (r.value == 0i64) { break; }
+        int64:at = 0i64;
+        while (at < r.value) decreases r.value - at {
+            // `linux_dirent64`: the entry's length at byte 16, its name from byte 19 up to a NUL
+            int64:lo = (b[at + 16i64] =>! uint8) => int64;
+            int64:hi = (b[at + 17i64] =>! uint8) => int64;
+            int64:len = lo + (hi * 256i64);
+            if (len < 20i64) { l.ok = false; break; }
+            int64:n = 0i64;
+            while ((at + 19i64 + n) < (at + len)) decreases len - n {
+                if (b[at + 19i64 + n] == 0i8) { break; }
+                n = n + 1i64;
+            }
+            string:name = string_from_bytes(#ptr_add<int8>(b, at + 19i64), n);
+            bool:dots = ((raw t_eq(name, ".")) || (raw t_eq(name, "..")));
+            if (!dots) { drop l_push(@l.names, name); }
+            at = at + len;
+        }
+        if (!l.ok) { break; }
+    }
+    Result<NIL>:c = close(f.value);
+    if (c.is_error) { }
+    drop l_sort(@l.names);
+    pass l;
+};
+
+// --- descriptors ---------------------------------------------------------------
+
+func:num = int64(fd:f) never fails { pass (f => int32) => int64; };
+
+// Is it open? And its file status flags.
+pub func:sx_fd_open = bool(int64:f) never fails {
+    Result<int64>:r = sys(raw SYS_FCNTL(), f, raw fcntl_cmd(Fcmd.GetFd), 0i64);
+    pass (!r.is_error);
+};
+pub func:sx_fd_flags = int64(int64:f) {
+    pass (relay sys(raw SYS_FCNTL(), f, raw fcntl_cmd(Fcmd.GetFl), 0i64));
+};
+
+// What `poll` waits for: a list of descriptors, each for reading. The answer
+// has their `revents` in the same order; all 0 after the time ran out.
+// `ms` below 0 waits for as long as it takes. A signal that breaks the wait off
+// comes back as `Interrupted`.
+pub func:sx_poll = List<int64>(List<int64>:fds, int64:ms) {
+    wild int8->:b = calloc(fds.count + 1i64, 8i64);
+    defer { dalloc(b); }
+    wild int32->:w = b =>! wild int32->;
+    wild int16->:h = b =>! wild int16->;
+    for (int64:i in 0i64...fds.count) {
+        w[i * 2i64] = fds[i] =>! int32;
+        h[(i * 4i64) + 2i64] = 1i16;     // POLLIN
+    }
+    discard(relay sys(raw NR_POLL(), b, fds.count, ms));
+    List<int64>:out = raw list_init::<int64>(fds.count + 1i64);
+    for (int64:k in 0i64...fds.count) { drop list_push(@out, h[(k * 4i64) + 3i64] => int64); }
+    pass out;
+};
+
+// --- signals and processes -----------------------------------------------------
+
+// A set of signals: bit `n - 1` stands for signal `n`.
+pub func:sig_bit = int64(int64:n) never fails {
+    int64:m = 1i64;
+    for (int64:i in 1i64...n) { m = m << 1i64; }
+    pass m;
+};
+
+// Sets the mask of blocked signals, and gives the one before. 2 is SIG_SETMASK.
+pub func:sx_sigmask = int64(int64:set) {
+    wild int64->:b = (calloc(2i64, 8i64)) =>! wild int64->;
+    defer { dalloc(b =>! wild int8->); }
+    b[0i64] = set;
+    discard(relay sys(raw NR_SIGPROCMASK(), 2i64, b, #ptr_add<int64>(b, 1i64), 8i64));
+    pass b[1i64];
+};
+
+// Puts one signal back to what the system does by default.
+pub func:sx_sig_default = NIL(int64:n) {
+    wild int8->:b = calloc(1i64, 32i64);
+    defer { dalloc(b); }
+    discard(relay sys(raw NR_SIGACTION(), n, b, 0i64, 8i64));
+    pass NIL;
+};
+
+// A descriptor that can be read when one of the set arrives. They have to be
+// blocked as well. 526336 is `SFD_CLOEXEC | SFD_NONBLOCK`.
+pub func:sx_signalfd = int64(int64:set) {
+    wild int64->:b = (calloc(1i64, 8i64)) =>! wild int64->;
+    defer { dalloc(b =>! wild int8->); }
+    b[0i64] = set;
+    pass (relay sys(raw NR_SIGNALFD4(), 0i64 - 1i64, b, 8i64, 526336i64));
+};
+
+// The number of the next signal that waits there. Without one: `WouldBlock`.
+pub func:sx_signal_next = int64(int64:sfd) {
+    wild int8->:b = calloc(1i64, 128i64);
+    defer { dalloc(b); }
+    discard(relay sys(raw NR_READ(), sfd, b, 128i64));
+    pass (<-(#ptr_add<uint32>(b, 0i64))) => int64;
+};
+
+pub func:sx_kill = NIL(int64:who, int64:n) {
+    discard(relay sys(raw NR_KILL(), who, n));
+    pass NIL;
+};
+pub func:sx_setpgid = NIL(int64:who, int64:group) {
+    discard(relay sys(raw NR_SETPGID(), who, group));
+    pass NIL;
+};
+pub func:sx_getpgid = int64(int64:who) { pass (relay sys(raw NR_GETPGID(), who)); };
+
+// This doesn't come back when it works. The pointers are NUL-terminated blocks.
+pub func:sx_execve = NIL(string:path, wild int8->:argv, wild int8->:envp) {
+    cstring:cp = relay to_cstring(path);
+    discard(relay sys(raw NR_EXECVE(), cp.ptr, argv, envp));
+    pass NIL;
+};
+
+#[derive(Copy)]
+pub struct:Ended = {
+    int64:child;       // 0: none has ended yet
+    bool:exited;       // by itself; else a signal ended it
+    int64:code;        // the exit code, or the signal's number
+    int64:utime_us;
+    int64:stime_us;
+    int64:maxrss_kb;
+};
+
+// `wait4`, and what the child used. With `now` it doesn't wait.
+pub func:sx_wait = Ended(int64:who, bool:now) {
+    wild int8->:b = calloc(1i64, 160i64);
+    defer { dalloc(b); }
+    int64:flags = 0i64;
+    if (now) { flags = 1i64; }
+    int64:got = relay sys(raw NR_WAIT4(), who, b, flags, #ptr_add<int8>(b, 8i64));
+    int64:st = (<-(#ptr_add<int32>(b, 0i64))) => int64;
+    int64:sig = st & 127i64;
+    int64:code = (st >> 8i64) & 255i64;
+    if (sig != 0i64) { code = sig; }
+    wild int64->:u = (#ptr_add<int8>(b, 8i64)) =>! wild int64->;
+    pass Ended{ child: got, exited: (sig == 0i64), code: code,
+                utime_us: (u[0i64] * 1000000i64) + u[1i64], stime_us: (u[2i64] * 1000000i64) + u[3i64],
+                maxrss_kb: u[4i64] };
+};

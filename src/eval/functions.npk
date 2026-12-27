@@ -1,0 +1,653 @@
+// The functions of doc 01 section 2.2.
+mod:functions;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../sys/launch.npk".*;
+use "../sys/path_tool_hash.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./assign.npk".*;
+use "./expand.npk".*;
+use "./glob.npk".*;
+use "./vars.npk".*;
+use "./words.npk".*;
+
+#[derive(Copy)]
+pub enum:Fn = {
+    None;
+    Subst; Patsubst; Strip; Findstring; Filter; FilterOut; Sort; Word; Wordlist; Words; Firstword; Lastword;
+    Dir; Notdir; Suffix; Basename; Addsuffix; Addprefix; Join; Wildcard; Realpath; Abspath;
+    If; Or; And; Foreach; Call; Value; Eval; Origin; Flavor; Shell;
+    Error; Warning; Info; Let; Intcmp;
+    File; Guile;     // known, and refused
+};
+
+// `most` 0 stands for as many as there are. `raw_`: the function expands its
+// arguments itself, those that it needs.
+pub struct:Function = { Fn:id; string:name; int64:least; int64:most; bool:raw_; };
+
+func:fun = Function(Fn:id, string:name, int64:least, int64:most, bool:raw_) never fails {
+    pass Function{ id: id, name: raw t_copy(name), least: least, most: most, raw_: raw_ };
+};
+
+pub func:function_named = Function(string:n) never fails {
+    if (raw t_eq(n, "subst"))      { pass (raw fun(Fn.Subst, n, 3i64, 3i64, false)); }
+    if (raw t_eq(n, "patsubst"))   { pass (raw fun(Fn.Patsubst, n, 3i64, 3i64, false)); }
+    if (raw t_eq(n, "strip"))      { pass (raw fun(Fn.Strip, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "findstring")) { pass (raw fun(Fn.Findstring, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "filter"))     { pass (raw fun(Fn.Filter, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "filter-out")) { pass (raw fun(Fn.FilterOut, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "sort"))       { pass (raw fun(Fn.Sort, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "word"))       { pass (raw fun(Fn.Word, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "wordlist"))   { pass (raw fun(Fn.Wordlist, n, 3i64, 3i64, false)); }
+    if (raw t_eq(n, "words"))      { pass (raw fun(Fn.Words, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "firstword"))  { pass (raw fun(Fn.Firstword, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "lastword"))   { pass (raw fun(Fn.Lastword, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "dir"))        { pass (raw fun(Fn.Dir, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "notdir"))     { pass (raw fun(Fn.Notdir, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "suffix"))     { pass (raw fun(Fn.Suffix, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "basename"))   { pass (raw fun(Fn.Basename, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "addsuffix"))  { pass (raw fun(Fn.Addsuffix, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "addprefix"))  { pass (raw fun(Fn.Addprefix, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "join"))       { pass (raw fun(Fn.Join, n, 2i64, 2i64, false)); }
+    if (raw t_eq(n, "wildcard"))   { pass (raw fun(Fn.Wildcard, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "realpath"))   { pass (raw fun(Fn.Realpath, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "abspath"))    { pass (raw fun(Fn.Abspath, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "if"))         { pass (raw fun(Fn.If, n, 2i64, 3i64, true)); }
+    if (raw t_eq(n, "or"))         { pass (raw fun(Fn.Or, n, 1i64, 0i64, true)); }
+    if (raw t_eq(n, "and"))        { pass (raw fun(Fn.And, n, 1i64, 0i64, true)); }
+    if (raw t_eq(n, "foreach"))    { pass (raw fun(Fn.Foreach, n, 3i64, 3i64, true)); }
+    if (raw t_eq(n, "call"))       { pass (raw fun(Fn.Call, n, 1i64, 0i64, false)); }
+    if (raw t_eq(n, "value"))      { pass (raw fun(Fn.Value, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "eval"))       { pass (raw fun(Fn.Eval, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "origin"))     { pass (raw fun(Fn.Origin, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "flavor"))     { pass (raw fun(Fn.Flavor, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "shell"))      { pass (raw fun(Fn.Shell, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "error"))      { pass (raw fun(Fn.Error, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "warning"))    { pass (raw fun(Fn.Warning, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "info"))       { pass (raw fun(Fn.Info, n, 0i64, 1i64, false)); }
+    if (raw t_eq(n, "let"))        { pass (raw fun(Fn.Let, n, 3i64, 3i64, true)); }
+    if (raw t_eq(n, "intcmp"))     { pass (raw fun(Fn.Intcmp, n, 2i64, 5i64, true)); }
+    if (raw t_eq(n, "file"))       { pass (raw fun(Fn.File, n, 0i64, 0i64, true)); }
+    if (raw t_eq(n, "guile"))      { pass (raw fun(Fn.Guile, n, 0i64, 0i64, true)); }
+    pass (raw fun(Fn.None, "", 0i64, 0i64, false));
+};
+
+// The function whose name stands at `at` with white space behind it.
+pub func:function_at = Function(string:text, int64:at) never fails {
+    int64:e = at;
+    while (e < text.len) decreases text.len - e {
+        uint8:c = text.ptr[e];
+        if (!(((c >= 97u8) && (c <= 122u8)) || (c == 45u8))) { break; }
+        e = e + 1i64;
+    }
+    bool:space = (e == text.len);       // cut off behind the name: what's missing is its bracket
+    if (e < text.len) { space = raw is_space(text.ptr[e]); }
+    if ((!space) || (e == at) || ((e - at) > 10i64)) { pass (raw fun(Fn.None, "", 0i64, 0i64, false)); }
+    pass (raw function_named(raw t_slice(text, at, e)));
+};
+
+// `rest` is what stands behind the name, up to the closing bracket.
+pub func:function_call = string(Vars->:v, Function->:f, string:rest, uint8:open) never fails {
+    int64:from = 0i64;
+    while (from < rest.len) decreases rest.len - from { if (!(raw is_space(rest.ptr[from]))) { break; } from = from + 1i64; }
+    uint8:close_ = 41u8;
+    if (open == 123u8) { close_ = 125u8; }
+    List<string>:args = raw list_init::<string>(4i64);
+    int64:deep = 0i64;
+    int64:at = from;
+    for (int64:i in from..rest.len) {
+        bool:cut = (i == rest.len);
+        if (!cut) {
+            uint8:c = rest.ptr[i];
+            if (c == open) { deep = deep + 1i64; }
+            if (c == close_) { deep = deep - 1i64; }
+            if ((c == 44u8) && (deep == 0i64)) { cut = ((f.most == 0i64) || ((args.count + 1i64) < f.most)); }
+        }
+        if (cut) { drop l_push(@args, raw t_slice(rest, at, i)); at = i + 1i64; }
+    }
+    if (args.count < f.least) {
+        string:m = string_concat("insufficient number of arguments (", int_to_string(args.count));
+        m = string_concat(string_concat(m, ") to function '"), string_from_bytes(f.name.ptr, f.name.len));
+        drop v_fail(v, string_concat(m, "'"));
+        pass "";
+    }
+    if (!(raw v_enter(v))) { pass ""; }      // the arguments stand in this function too
+    if (!f.raw_) {
+        for (int64:k in 0i64...args.count) { args[k] = raw expand(v, raw t_copy(raw l_view(args, k))); }
+    }
+    string:out = "";
+    if (!v.failed) { out = raw apply(v, f.id, @args); }
+    drop v_leave(v);
+    pass out;
+};
+
+// Prints what `info` and its kind say. 1 is our output, 2 our errors.
+pub func:v_say = NIL(Vars->:v, int64:to, string:text) never fails {
+    if (to == 1i64) { drop say(string_concat(text, "\n")); pass NIL; }
+    string:m = string_concat(string_from_bytes(v.file.ptr, v.file.len), ":");
+    m = string_concat(string_concat(m, int_to_string(v.line)), ": ");
+    drop say_err(string_concat(string_concat(m, text), "\n"));
+    pass NIL;
+};
+
+// --- the environment of a recipe and of `$(shell)` ---------------------------------
+
+func:env_value = EnvVar(Vars->:v, string:name) never fails {
+    string:prefix = string_concat(name, "=");
+    for (int64:i in 0i64...v.env.count) {
+        string:e = string_from_bytes(v.env[i].ptr, v.env[i].len);
+        if (raw t_starts(e, prefix)) { pass EnvVar{ set: true, value: raw t_slice(e, prefix.len, e.len) }; }
+    }
+    pass EnvVar{ set: false, value: "" };
+};
+
+// `NAME=value` for each variable that's passed on, sorted by name.
+pub func:v_environment = List<string>(Vars->:v) never fails {
+    List<string>:out = raw list_init::<string>(32i64);
+    bool:shell_said = false;
+    for (int64:s in 1i64...v.front.count) {
+        // local ones never go out, so the file's own is looked for behind them
+        int64:i = v.front[s];
+        while (i != 0i64) unbounded { if (v.all[i].origin != Origin.Automatic) { break; } i = v.all[i].hides; }
+        if (i == 0i64) { continue; }
+        string:name = raw t_copy(raw v_name(v, i));
+        if (raw t_eq(name, "SHELL")) { if (v.all[i].pass_on != Pass.Exported) { continue; } shell_said = true; }
+        if (raw t_eq(name, "MAKELEVEL")) { continue; }
+        if (!(raw v_goes_out(v, i))) { continue; }
+        string:value = "";
+        if (v.all[i].busy > 0i64) {
+            // it's being worked out right now, and needs a shell for that: the
+            // shell gets what we were started with
+            EnvVar:was = raw env_value(v, name);
+            if (!was.set) { continue; }
+            value = raw t_copy(string_from_bytes(was.value.ptr, was.value.len));
+        } else {
+            // what came from outside goes on as it came, `$` and all
+            bool:theirs = ((v.all[i].origin == Origin.Environment) || (v.all[i].origin == Origin.EnvironmentOverride));
+            if (theirs) { value = raw t_copy(raw v_value(v, i)); } else { value = raw expand_entry(v, i); }
+        }
+        drop l_push(@out, string_concat(string_concat(name, "="), value));
+    }
+    if (!shell_said) {
+        EnvVar:sh = raw env_value(v, "SHELL");
+        if (sh.set) { drop l_push(@out, string_concat("SHELL=", string_from_bytes(sh.value.ptr, sh.value.len))); }
+    }
+    drop l_push(@out, string_concat("MAKELEVEL=", int_to_string(v.level + 1i64)));
+    drop l_sort(@out);
+    pass out;
+};
+
+func:from_list = string(List<string>:env, string:name) never fails {
+    string:prefix = string_concat(name, "=");
+    for (int64:i in 0i64...env.count) {
+        if (raw t_starts(raw l_view(env, i), prefix)) { pass (raw t_slice(raw l_view(env, i), prefix.len, env[i].len)); }
+    }
+    pass "";
+};
+
+// Runs a text with the shell. Newlines become spaces, and at the end `ends` of
+// them go: all of them for `$(shell)`, and one for `!=`.
+pub func:run_shell = string(Vars->:v, string:text, int64:ends) never fails {
+    if (v.failed || ((raw trim(text)).len == 0i64)) { pass ""; }
+    string:shell = raw trim(raw expand(v, "$(SHELL)"));
+    if (shell.len == 0i64) { shell = "/bin/sh"; }
+    List<string>:flags = raw words_of(raw expand(v, "$(.SHELLFLAGS)"));
+    List<string>:env = raw v_environment(v);
+    if (v.failed) { pass ""; }
+    JobSpec:s = JobSpec{ program: raw find_program(shell, raw from_list(env, "PATH")), argv: raw list_init::<string>(4i64),
+                         env: move(env), dir: "", group: false, one_pipe: false, own_errors: true };
+    drop l_push(@s.argv, shell);
+    for (int64:i in 0i64...flags.count) { drop l_push(@s.argv, raw l_view(flags, i)); }
+    drop l_push(@s.argv, text);
+    int64:status = 127i64;
+    string:out = "";
+    if (s.program.len == 0i64) {
+        drop say_err(string_concat(string_concat("npkmake: ", shell), ": no such shell\n"));
+    } else {
+        Started:st = raw job_start(@s);
+        if (st.fault != StartFault.None) { drop v_fail(v, "a shell couldn't be started"); pass ""; }
+        Ended:e = raw job_finish(@st.job, true);
+        out = raw buf_take(@st.job.said);
+        drop job_free(@st.job);
+        status = e.code;
+        if (!e.exited) { status = 128i64 + e.code; }
+    }
+    drop v_set(v, ".SHELLSTATUS", int_to_string(status), Flavor.Simple, Origin.Override);
+    int64:end_ = out.len;
+    while ((end_ > 0i64) && ((out.len - end_) < ends)) decreases end_ {
+        if (out.ptr[end_ - 1i64] != 10u8) { break; }
+        end_ = end_ - 1i64;
+    }
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...end_) {
+        if (out.ptr[i] == 10u8) { drop buf_byte(@b, 32u8); } else { drop buf_byte(@b, out.ptr[i]); }
+    }
+    pass (raw buf_take(@b));
+};
+
+// --- names of files -------------------------------------------------------------------
+
+// The end of the directory part: behind the last slash, or 0.
+func:dir_end = int64(string:w) never fails {
+    int64:i = w.len;
+    while (i > 0i64) decreases i { if (w.ptr[i - 1i64] == 47u8) { break; } i = i - 1i64; }
+    pass i;
+};
+// Where the suffix begins: the last dot behind the last slash, or the end.
+func:suffix_at = int64(string:w) never fails {
+    int64:lo = raw dir_end(w);
+    int64:i = w.len;
+    while (i > lo) decreases i { if (w.ptr[i - 1i64] == 46u8) { pass (i - 1i64); } i = i - 1i64; }
+    pass w.len;
+};
+
+// An absolute name without `.`, `..` and doubled slashes. Links aren't looked at.
+func:absolute = string(string:w) never fails {
+    string:full = raw t_copy(w);
+    if (w.ptr[0i64] != 47u8) {
+        Result<string>:cw = sys_dir();
+        if (cw.is_error) { pass ""; }
+        full = string_concat(string_concat(cw.value, "/"), w);
+    }
+    List<string>:parts = raw list_init::<string>(8i64);
+    int64:from = 0i64;
+    for (int64:i in 0i64..full.len) {
+        bool:cut = (i == full.len);
+        if (!cut) { cut = (full.ptr[i] == 47u8); }
+        if (!cut) { continue; }
+        string:p = raw t_slice(full, from, i);
+        from = i + 1i64;
+        if ((p.len == 0i64) || (raw t_eq(p, "."))) { continue; }
+        if (raw t_eq(p, "..")) { if (parts.count > 0i64) { discard(raw list_pop(@parts)); } continue; }
+        drop l_push(@parts, p);
+    }
+    if (parts.count == 0i64) { pass "/"; }
+    Buf:b = raw buf_init();
+    for (int64:k in 0i64...parts.count) { drop buf_byte(@b, 47u8); drop buf_str(@b, raw l_view(parts, k)); }
+    pass (raw buf_take(@b));
+};
+
+// The name of the file itself, with each link on the way resolved, or "" when
+// it isn't there. The kernel stops at 40 links, and so does this.
+func:real = string(string:w) never fails {
+    string:done = "";
+    string:rest = raw t_copy(w);
+    if (w.ptr[0i64] != 47u8) {
+        Result<string>:cw = sys_dir();
+        if (cw.is_error) { pass ""; }
+        done = raw t_copy(cw.value);
+        if (raw t_eq(done, "/")) { done = ""; }
+    }
+    int64:links = 0i64;
+    // each turn takes a part off, and only a link puts some on, 40 times at most
+    while (rest.len > 0i64) unbounded {
+        int64:cut = 0i64;
+        while (cut < rest.len) decreases rest.len - cut { if (rest.ptr[cut] == 47u8) { break; } cut = cut + 1i64; }
+        string:p = raw t_slice(rest, 0i64, cut);
+        bool:more = (cut < rest.len);
+        string:left = raw t_slice(rest, cut + 1i64, rest.len);
+        rest = move(left);
+        if (p.len == 0i64) { continue; }
+        string:here = raw t_copy(done);
+        if (here.len == 0i64) { here = "/"; }
+        if (!(raw is_directory((raw sx_stat(here)).stamp))) { pass ""; }
+        if (raw t_eq(p, ".")) { continue; }
+        if (raw t_eq(p, "..")) { done = raw p_dir(done); continue; }
+        string:next = string_concat(string_concat(done, "/"), p);
+        Stat:st = raw sx_lstat(next);
+        if (st.found != Found.Yes) { pass ""; }
+        if (raw is_symlink(st.stamp)) {
+            links = links + 1i64;
+            if (links > 40i64) { pass ""; }
+            Result<string>:to = sx_readlink(next);
+            if (to.is_error) { pass ""; }
+            if (to.value.len == 0i64) { pass ""; }
+            if (to.value.ptr[0i64] == 47u8) { done = ""; }
+            string:t = raw t_copy(to.value);
+            if (more) { t = string_concat(string_concat(t, "/"), rest); }
+            rest = move(t);
+            continue;
+        }
+        if (more) { if (!(raw is_directory(st.stamp))) { pass ""; } }
+        done = move(next);
+    }
+    if (done.len == 0i64) { pass "/"; }
+    if (!((raw sx_stat(done)).found == Found.Yes)) { pass ""; }
+    pass done;
+};
+
+// --- the functions ------------------------------------------------------------------------
+
+func:arg = string(List<string>->:a, int64:i) never fails {
+    if (i >= a.count) { pass ""; }
+    pass string_from_bytes((<-a)[i].ptr, (<-a)[i].len);
+};
+
+// A number of a word. -1 when it's none, and then the fault is told.
+func:index = int64(Vars->:v, string:text, string:fn_, bool:second) never fails {
+    string:which = "first";
+    if (second) { which = "second"; }
+    string:m = string_concat(string_concat("invalid ", which), string_concat(string_concat(" argument to '", fn_), "' function: "));
+    string:t = raw trim(text);
+    if (t.len == 0i64) { drop v_fail(v, string_concat(m, "empty value")); pass (0i64 - 1i64); }
+    Number:n = raw number_of(t);
+    string:quoted = string_concat(string_concat("'", text), "'");
+    if (!n.ok) { drop v_fail(v, string_concat(m, quoted)); pass (0i64 - 1i64); }
+    int64:x = raw small_number(@n);
+    if (n.digits.len > 18i64) { drop v_fail(v, string_concat(m, string_concat(quoted, " out of range"))); pass (0i64 - 1i64); }
+    pass x;
+};
+
+func:replace = string(string:from, string:to, string:text) never fails {
+    if (from.len == 0i64) { pass string_concat(text, to); }
+    Buf:b = raw buf_init();
+    int64:at = 0i64;
+    int64:hit = raw t_search(text, from, 0i64);
+    while (hit >= 0i64) decreases text.len - at {
+        drop buf_str(@b, raw t_slice(text, at, hit));
+        drop buf_str(@b, to);
+        at = hit + from.len;
+        hit = raw t_search(text, from, at);
+    }
+    drop buf_str(@b, raw t_slice(text, at, text.len));
+    pass (raw buf_take(@b));
+};
+
+func:filter = string(string:patterns, string:text, bool:keep) never fails {
+    List<string>:ps = raw words_of(patterns);
+    List<Pattern>:made = raw list_init::<Pattern>(ps.count + 1i64);
+    for (int64:i in 0i64...ps.count) { drop list_push(@made, raw pattern_of(raw l_view(ps, i))); }
+    List<string>:out = raw list_init::<string>(8i64);
+    List<string>:ws = raw words_of(text);
+    for (int64:k in 0i64...ws.count) {
+        bool:fits = false;
+        for (int64:j in 0i64...made.count) { if (raw pattern_fits(@made[j], raw l_view(ws, k))) { fits = true; break; } }
+        if (fits == keep) { drop l_push(@out, raw l_view(ws, k)); }
+    }
+    pass (raw join_words(out));
+};
+
+// Each word by itself: `dir`, `suffix` and their kind.
+func:per_word = string(Fn:id, string:text, string:extra) never fails {
+    List<string>:out = raw list_init::<string>(8i64);
+    List<string>:ws = raw words_of(text);
+    for (int64:i in 0i64...ws.count) {
+        string:w = raw t_copy(raw l_view(ws, i));
+        pick (id) {
+            (Fn.Dir)       {
+                int64:e = raw dir_end(w);
+                if (e == 0i64) { drop l_push(@out, "./"); } else { drop l_push(@out, raw t_slice(w, 0i64, e)); }
+            },
+            (Fn.Notdir)    { drop l_push(@out, raw t_slice(w, raw dir_end(w), w.len)); },
+            (Fn.Suffix)    { int64:s = raw suffix_at(w); if (s < w.len) { drop l_push(@out, raw t_slice(w, s, w.len)); } },
+            (Fn.Basename)  { drop l_push(@out, raw t_slice(w, 0i64, raw suffix_at(w))); },
+            (Fn.Addsuffix) { drop l_push(@out, string_concat(w, extra)); },
+            (Fn.Addprefix) { drop l_push(@out, string_concat(extra, w)); },
+            (Fn.Abspath)   { string:a = raw absolute(w); if (a.len > 0i64) { drop l_push(@out, a); } },
+            (Fn.Realpath)  { string:r = raw real(w); if (r.len > 0i64) { drop l_push(@out, r); } },
+            (Fn.Wildcard)  {
+                List<string>:g = raw glob(w);
+                for (int64:k in 0i64...g.count) { drop l_push(@out, raw l_view(g, k)); }
+            },
+            (*) { }
+        }
+    }
+    pass (raw join_words(out));
+};
+
+func:sorted = string(string:text) never fails {
+    List<string>:ws = raw words_of(text);
+    drop l_sort(@ws);
+    List<string>:out = raw list_init::<string>(ws.count + 1i64);
+    for (int64:i in 0i64...ws.count) {
+        if (out.count > 0i64) { if (raw t_eq(raw l_view(out, out.count - 1i64), raw l_view(ws, i))) { continue; } }
+        drop l_push(@out, raw l_view(ws, i));
+    }
+    pass (raw join_words(out));
+};
+
+func:joined = string(string:x, string:y) never fails {
+    List<string>:a = raw words_of(x);
+    List<string>:b = raw words_of(y);
+    List<string>:out = raw list_init::<string>(a.count + 1i64);
+    int64:n = a.count;
+    if (b.count > n) { n = b.count; }
+    for (int64:i in 0i64...n) {
+        string:w = "";
+        if (i < a.count) { w = raw t_copy(raw l_view(a, i)); }
+        if (i < b.count) { w = string_concat(w, raw l_view(b, i)); }
+        drop l_push(@out, w);
+    }
+    pass (raw join_words(out));
+};
+
+// The words from `lo` to `hi`, counted from 1, with the white space between them
+// as it stands.
+func:word_range = string(string:text, int64:lo, int64:hi) never fails {
+    int64:n = 0i64;
+    int64:from = 0i64 - 1i64;
+    int64:to = 0i64;
+    Span:w = raw next_word(text, 0i64);
+    while (w.lo < w.hi) decreases text.len - w.lo {
+        n = n + 1i64;
+        if (n > hi) { break; }
+        if (n == lo) { from = w.lo; }
+        to = w.hi;
+        w = raw next_word(text, w.hi);
+    }
+    if (from < 0i64) { pass ""; }
+    pass (raw t_slice(text, from, to));
+};
+
+func:do_foreach = string(Vars->:v, List<string>->:a) never fails {
+    string:name = raw word_range(raw expand(v, raw t_copy(raw arg(a, 0i64))), 1i64, 1i64);
+    List<string>:ws = raw words_of(raw expand(v, raw t_copy(raw arg(a, 1i64))));
+    string:body = raw t_copy(raw arg(a, 2i64));
+    if (v.failed) { pass ""; }
+    int64:keep = v.locals.count;
+    int64:i = raw v_push(v, name, "");
+    Buf:b = raw buf_init();
+    for (int64:k in 0i64...ws.count) {
+        v.all[i].value = raw t_copy(raw l_view(ws, k));
+        if (k > 0i64) { drop buf_byte(@b, 32u8); }
+        drop buf_str(@b, raw expand(v, body));
+        if (v.failed) { break; }
+    }
+    drop v_pop(v, keep);
+    pass (raw buf_take(@b));
+};
+
+func:do_let = string(Vars->:v, List<string>->:a) never fails {
+    List<string>:names = raw words_of(raw expand(v, raw t_copy(raw arg(a, 0i64))));
+    string:text = raw expand(v, raw t_copy(raw arg(a, 1i64)));
+    if (v.failed) { pass ""; }
+    int64:keep = v.locals.count;
+    int64:at = 0i64;
+    for (int64:i in 0i64...names.count) {
+        Span:w = raw next_word(text, at);
+        int64:hi = w.hi;
+        // the last name takes all that's left, with the white space at the end
+        if (i == (names.count - 1i64)) { hi = text.len; }
+        discard(raw v_push(v, raw l_view(names, i), raw t_slice(text, w.lo, hi)));
+        at = w.hi;
+    }
+    string:out = raw expand(v, raw t_copy(raw arg(a, 2i64)));
+    drop v_pop(v, keep);
+    pass out;
+};
+
+func:do_call = string(Vars->:v, List<string>->:a) never fails {
+    string:name = raw word_range(raw arg(a, 0i64), 1i64, 1i64);
+    if (name.len == 0i64) { pass ""; }
+    Function:f = raw function_named(name);
+    if (f.id != Fn.None) {
+        List<string>:rest = raw list_init::<string>(a.count + 1i64);
+        for (int64:i in 1i64...a.count) { drop l_push(@rest, raw arg(a, i)); }
+        if (rest.count < f.least) {
+            string:m = string_concat("insufficient number of arguments (", int_to_string(rest.count));
+            drop v_fail(v, string_concat(string_concat(string_concat(m, ") to function '"), name), "'"));
+            pass "";
+        }
+        pass (raw function_apply(v, f.id, rest));
+    }
+    int64:at = raw v_find(v, name);
+    if (at == 0i64) { pass ""; }
+    int64:keep = v.locals.count;
+    int64:outer = v.args;
+    int64:called = (raw next_word(raw arg(a, 0i64), 0i64)).hi;     // white space before the name stays in `$(0)`
+    int64:n = a.count;
+    if (n < outer) { n = outer; }        // `$(3)` of whoever called us isn't ours
+    for (int64:i in 0i64...n) {
+        if (i == 0i64) { discard(raw v_push(v, "0", raw t_slice(raw arg(a, 0i64), 0i64, called))); }
+        else { discard(raw v_push(v, int_to_string(i), raw t_copy(raw arg(a, i)))); }
+    }
+    v.args = a.count;
+    at = raw v_find(v, name);            // a name that's a number means the new argument
+    if (at == 0i64) { v.args = outer; drop v_pop(v, keep); pass ""; }
+    bool:before = v.all[at].callable;
+    v.all[at].callable = true;
+    string:out = raw expand_entry(v, at);
+    v.all[at].callable = before;
+    v.args = outer;
+    drop v_pop(v, keep);
+    pass out;
+};
+
+func:do_intcmp = string(Vars->:v, List<string>->:a) never fails {
+    string:x = raw expand(v, raw t_copy(raw arg(a, 0i64)));
+    string:y = raw expand(v, raw t_copy(raw arg(a, 1i64)));
+    if (v.failed) { pass ""; }
+    Number:p = raw number_of(x);
+    Number:q = raw number_of(y);
+    if ((!p.ok) || (!q.ok)) {
+        string:which = "first";
+        string:bad = raw t_copy(x);
+        if (p.ok) { which = "second"; bad = raw t_copy(y); }
+        string:m = string_concat(string_concat("non-numeric ", which), " argument to 'intcmp' function: ");
+        if ((raw trim(bad)).len == 0i64) { m = string_concat(m, "empty value"); }
+        else { m = string_concat(string_concat(string_concat(m, "'"), bad), "'"); }
+        drop v_fail(v, m);
+        pass "";
+    }
+    int64:c = raw number_cmp(@p, @q);
+    if (a.count == 2i64) { if (c == 0i64) { pass (raw plain_number(@p)); } pass ""; }
+    int64:part = 2i64;
+    if (c == 0i64) { part = 3i64; }
+    if (c > 0i64) { part = 4i64; if (a.count == 4i64) { part = 3i64; } }
+    pass (raw expand(v, raw t_copy(raw arg(a, part))));
+};
+
+func:plain_number = string(Number->:n) never fails {
+    if (n.digits.len == 0i64) { pass "0"; }
+    string:d = string_from_bytes(n.digits.ptr, n.digits.len);
+    if (n.minus) { pass string_concat("-", d); }
+    pass (raw t_copy(d));
+};
+
+// The arguments are expanded, unless the function does that itself.
+pub func:function_apply = string(Vars->:v, Fn:id, List<string>:given) never fails {
+    if (v.failed) { pass ""; }
+    if (!(raw v_enter(v))) { pass ""; }
+    List<string>:a = raw l_copy(given);
+    string:out = raw apply(v, id, @a);
+    drop v_leave(v);
+    pass out;
+};
+
+func:apply = string(Vars->:v, Fn:id, List<string>->:a) never fails {
+    pick (id) {
+        (Fn.Subst)      { pass (raw replace(raw arg(a, 0i64), raw arg(a, 1i64), raw arg(a, 2i64))); },
+        (Fn.Patsubst)   { pass (raw pattern_words(raw arg(a, 0i64), raw arg(a, 1i64), raw arg(a, 2i64))); },
+        (Fn.Strip)      { pass (raw join_words(raw words_of(raw arg(a, 0i64)))); },
+        (Fn.Findstring) {
+            if ((raw t_search(raw arg(a, 1i64), raw arg(a, 0i64), 0i64)) >= 0i64) { pass (raw t_copy(raw arg(a, 0i64))); }
+            pass "";
+        },
+        (Fn.Filter)     { pass (raw filter(raw arg(a, 0i64), raw arg(a, 1i64), true)); },
+        (Fn.FilterOut)  { pass (raw filter(raw arg(a, 0i64), raw arg(a, 1i64), false)); },
+        (Fn.Sort)       { pass (raw sorted(raw arg(a, 0i64))); },
+        (Fn.Word)       {
+            int64:n = raw index(v, raw arg(a, 0i64), "word", false);
+            if (v.failed) { pass ""; }
+            if (n <= 0i64) { drop v_fail(v, "first argument to 'word' function must be greater than 0"); pass ""; }
+            pass (raw word_range(raw arg(a, 1i64), n, n));
+        },
+        (Fn.Wordlist)   {
+            int64:lo = raw index(v, raw arg(a, 0i64), "wordlist", false);
+            if (v.failed) { pass ""; }
+            if (lo < 1i64) {
+                drop v_fail(v, string_concat(string_concat("invalid first argument to 'wordlist' function: '", int_to_string(lo)), "'"));
+                pass "";
+            }
+            int64:hi = raw index(v, raw arg(a, 1i64), "wordlist", true);
+            if (v.failed) { pass ""; }
+            if (hi < 0i64) {
+                drop v_fail(v, string_concat(string_concat("invalid second argument to 'wordlist' function: '", int_to_string(hi)), "'"));
+                pass "";
+            }
+            pass (raw word_range(raw arg(a, 2i64), lo, hi));
+        },
+        (Fn.Words)      { pass int_to_string((raw words_of(raw arg(a, 0i64))).count); },
+        (Fn.Firstword)  { pass (raw word_range(raw arg(a, 0i64), 1i64, 1i64)); },
+        (Fn.Lastword)   {
+            List<string>:ws = raw words_of(raw arg(a, 0i64));
+            if (ws.count == 0i64) { pass ""; }
+            pass (raw t_copy(raw l_view(ws, ws.count - 1i64)));
+        },
+        (Fn.Addsuffix)  { pass (raw per_word(id, raw arg(a, 1i64), raw arg(a, 0i64))); },
+        (Fn.Addprefix)  { pass (raw per_word(id, raw arg(a, 1i64), raw arg(a, 0i64))); },
+        (Fn.Join)       { pass (raw joined(raw arg(a, 0i64), raw arg(a, 1i64))); },
+        (Fn.If)         {
+            string:c = raw expand(v, raw trim(raw arg(a, 0i64)));
+            if (v.failed) { pass ""; }
+            if (c.len > 0i64) { pass (raw expand(v, raw t_copy(raw arg(a, 1i64)))); }
+            pass (raw expand(v, raw t_copy(raw arg(a, 2i64))));
+        },
+        (Fn.Or)         {
+            for (int64:i in 0i64...a.count) {
+                string:c = raw expand(v, raw trim(raw arg(a, i)));
+                if (v.failed || (c.len > 0i64)) { pass c; }
+            }
+            pass "";
+        },
+        (Fn.And)        {
+            string:last = "";
+            for (int64:i in 0i64...a.count) {
+                last = raw expand(v, raw trim(raw arg(a, i)));
+                if (v.failed || (last.len == 0i64)) { pass ""; }
+            }
+            pass last;
+        },
+        (Fn.Foreach)    { pass (raw do_foreach(v, a)); },
+        (Fn.Let)        { pass (raw do_let(v, a)); },
+        (Fn.Call)       { pass (raw do_call(v, a)); },
+        (Fn.Intcmp)     { pass (raw do_intcmp(v, a)); },
+        (Fn.Value)      {
+            int64:i = raw v_find(v, raw arg(a, 0i64));
+            if (i == 0i64) { pass ""; }
+            pass (raw t_copy(raw v_value(v, i)));
+        },
+        (Fn.Eval)       { drop eval_text(v, raw t_copy(raw arg(a, 0i64))); pass ""; },
+        (Fn.Origin)     {
+            int64:i = raw v_find(v, raw arg(a, 0i64));
+            if (i == 0i64) { if (raw t_eq(raw arg(a, 0i64), ".VARIABLES")) { pass "default"; } pass "undefined"; }
+            pass (raw origin_name(v.all[i].origin));
+        },
+        (Fn.Flavor)     {
+            int64:i = raw v_find(v, raw arg(a, 0i64));
+            if (i == 0i64) { if (raw t_eq(raw arg(a, 0i64), ".VARIABLES")) { pass "simple"; } pass "undefined"; }
+            if (v.all[i].flavor == Flavor.Simple) { pass "simple"; }
+            pass "recursive";
+        },
+        (Fn.Shell)      { pass (raw run_shell(v, raw arg(a, 0i64), 4611686018427387904i64)); },
+        (Fn.Error)      { drop v_fail_here(v, raw arg(a, 0i64)); pass ""; },
+        (Fn.Warning)    { drop v_say(v, 2i64, raw arg(a, 0i64)); pass ""; },
+        (Fn.Info)       { drop v_say(v, 1i64, raw arg(a, 0i64)); pass ""; },
+        (Fn.File)       { drop v_fail(v, "npkmake doesn't have the function 'file'"); pass ""; },
+        (Fn.Guile)      { drop v_fail(v, "npkmake doesn't have the function 'guile'"); pass ""; },
+        (Fn.None)       { pass ""; },
+        (*)             { pass (raw per_word(id, raw arg(a, 0i64), "")); }
+    }
+    pass "";
+};

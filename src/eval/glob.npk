@@ -1,0 +1,208 @@
+// Names of files that fit a pattern, sorted as bytes.
+mod:glob;
+
+use "../base/text.npk".*;
+use "../sys/sys_ext.npk".*;
+
+pub func:has_magic = bool(string:p) never fails {
+    bool:open = false;
+    int64:i = 0i64;
+    while (i < p.len) decreases p.len - i {
+        uint8:c = p.ptr[i];
+        if ((c == 42u8) || (c == 63u8)) { pass true; }
+        if (c == 91u8) { open = true; }
+        if ((c == 93u8) && open) { pass true; }
+        if (c == 92u8) { i = i + 1i64; }
+        i = i + 1i64;
+    }
+    pass false;
+};
+
+// The pattern without the backslashes that make a character plain.
+pub func:unquote = string(string:p) never fails {
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    while (i < p.len) decreases p.len - i {
+        if ((p.ptr[i] == 92u8) && ((i + 1i64) < p.len)) { i = i + 1i64; }
+        drop buf_byte(@b, p.ptr[i]);
+        i = i + 1i64;
+    }
+    pass (raw buf_take(@b));
+};
+
+func:in_class = bool(string:name, uint8:c) never fails {
+    bool:lower = ((c >= 97u8) && (c <= 122u8));
+    bool:upper = ((c >= 65u8) && (c <= 90u8));
+    bool:digit = ((c >= 48u8) && (c <= 57u8));
+    bool:graph = ((c >= 33u8) && (c <= 126u8));
+    if (raw t_eq(name, "alpha"))  { pass (lower || upper); }
+    if (raw t_eq(name, "digit"))  { pass digit; }
+    if (raw t_eq(name, "alnum"))  { pass (lower || upper || digit); }
+    if (raw t_eq(name, "lower"))  { pass lower; }
+    if (raw t_eq(name, "upper"))  { pass upper; }
+    if (raw t_eq(name, "space"))  { pass ((c == 32u8) || ((c >= 9u8) && (c <= 13u8))); }
+    if (raw t_eq(name, "blank"))  { pass ((c == 32u8) || (c == 9u8)); }
+    if (raw t_eq(name, "punct"))  { pass (graph && (!(lower || upper || digit))); }
+    if (raw t_eq(name, "print"))  { pass (graph || (c == 32u8)); }
+    if (raw t_eq(name, "graph"))  { pass graph; }
+    if (raw t_eq(name, "cntrl"))  { pass ((c < 32u8) || (c == 127u8)); }
+    if (raw t_eq(name, "xdigit")) { pass (digit || ((c >= 97u8) && (c <= 102u8)) || ((c >= 65u8) && (c <= 70u8))); }
+    pass false;
+};
+
+// A `[...]` at `at`: where it ends, and whether `c` is in it. `next` is 0 when
+// no `]` closes it, and then the `[` is a plain character.
+#[derive(Copy)]
+struct:Set = { int64:next; bool:hit; };
+
+func:set_at = Set(string:p, int64:at, uint8:c) never fails {
+    int64:i = at + 1i64;
+    bool:not_ = false;
+    if (i < p.len) { if ((p.ptr[i] == 33u8) || (p.ptr[i] == 94u8)) { not_ = true; i = i + 1i64; } }
+    bool:hit = false;
+    bool:first = true;
+    while (i < p.len) decreases p.len - i {
+        uint8:lo = p.ptr[i];
+        if ((lo == 93u8) && (!first)) { pass Set{ next: i + 1i64, hit: (hit != not_) }; }
+        first = false;
+        if (lo == 91u8) {
+            if ((i + 1i64) < p.len) {
+                if (p.ptr[i + 1i64] == 58u8) {
+                    int64:e = i + 2i64;
+                    while ((e + 1i64) < p.len) decreases p.len - e {
+                        if ((p.ptr[e] == 58u8) && (p.ptr[e + 1i64] == 93u8)) { break; }
+                        e = e + 1i64;
+                    }
+                    if ((e + 1i64) < p.len) {
+                        if (raw in_class(raw t_slice(p, i + 2i64, e), c)) { hit = true; }
+                        i = e + 2i64;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (lo == 92u8) { if ((i + 1i64) < p.len) { i = i + 1i64; lo = p.ptr[i]; } }
+        i = i + 1i64;
+        uint8:hi = lo;
+        if ((i + 1i64) < p.len) {
+            if ((p.ptr[i] == 45u8) && (p.ptr[i + 1i64] != 93u8)) {
+                i = i + 1i64;
+                hi = p.ptr[i];
+                if (hi == 92u8) { if ((i + 1i64) < p.len) { i = i + 1i64; hi = p.ptr[i]; } }
+                i = i + 1i64;
+            }
+        }
+        if ((c >= lo) && (c <= hi)) { hit = true; }
+    }
+    pass Set{ next: 0i64, hit: false };
+};
+
+// Does the whole name fit? A name that begins with `.` needs the pattern to
+// say so. On a mismatch the last `*` takes one character more, so the work is
+// at most the product of the two lengths.
+pub func:glob_fits = bool(string:p, string:name) never fails {
+    if (name.len > 0i64) {
+        if (name.ptr[0i64] == 46u8) {
+            if (p.len == 0i64) { pass false; }
+            bool:said = (p.ptr[0i64] == 46u8);
+            if ((p.ptr[0i64] == 92u8) && (p.len > 1i64)) { said = (p.ptr[1i64] == 46u8); }
+            if (!said) { pass false; }
+        }
+    }
+    int64:i = 0i64;
+    int64:n = 0i64;
+    int64:star = 0i64 - 1i64;     // behind the last `*`
+    int64:taken = 0i64;           // where the name went on after it
+    while ((n < name.len) || (i < p.len)) unbounded {
+        bool:ok = false;
+        if (i < p.len) {
+            uint8:c = p.ptr[i];
+            if (c == 42u8) { i = i + 1i64; star = i; taken = n; continue; }
+            if (n < name.len) {
+                if (c == 63u8) { ok = true; i = i + 1i64; }
+                else {
+                    Set:s = Set{ next: 0i64, hit: false };
+                    if (c == 91u8) { s = raw set_at(p, i, name.ptr[n]); }
+                    if (s.next > 0i64) { ok = s.hit; if (ok) { i = s.next; } }
+                    else {
+                        int64:w = 1i64;
+                        if ((c == 92u8) && ((i + 1i64) < p.len)) { c = p.ptr[i + 1i64]; w = 2i64; }
+                        ok = (c == name.ptr[n]);
+                        if (ok) { i = i + w; }
+                    }
+                }
+            }
+        }
+        if (ok) { n = n + 1i64; continue; }
+        if ((star < 0i64) || (taken >= name.len)) { pass false; }
+        taken = taken + 1i64;
+        n = taken;
+        i = star;
+    }
+    pass true;
+};
+
+func:is_dir = bool(string:path) never fails {
+    Stat:s = raw sx_stat(path);
+    if (s.found != Found.Yes) { pass false; }
+    pass (raw is_directory(s.stamp));
+};
+
+// The files that `pattern` names. One without magic names itself, if it's
+// there. A link that leads nowhere is there.
+pub func:glob = List<string>(string:given) never fails {
+    string:pattern = raw t_copy(given);
+    if (pattern.len > 0i64) {
+        if (pattern.ptr[0i64] == 126u8) {
+            bool:mine = (pattern.len == 1i64);
+            if (!mine) { mine = (pattern.ptr[1i64] == 47u8); }
+            EnvVar:home = raw sx_env("HOME");
+            if (mine && home.set) {
+                pattern = string_concat(string_from_bytes(home.value.ptr, home.value.len), raw t_slice(given, 1i64, given.len));
+            }
+        }
+    }
+    List<string>:found = raw list_init::<string>(4i64);
+    if (!(raw has_magic(pattern))) {
+        string:plain = raw unquote(pattern);
+        if ((raw sx_lstat(plain)).found == Found.Yes) { drop l_push(@found, plain); }
+        pass found;
+    }
+    drop l_push(@found, "");
+    int64:from = 0i64;
+    while ((from < pattern.len) && (found.count > 0i64)) decreases pattern.len - from {
+        int64:to = from;
+        while (to < pattern.len) decreases pattern.len - to { if (pattern.ptr[to] == 47u8) { break; } to = to + 1i64; }
+        string:part = raw t_slice(pattern, from, to);
+        int64:next = to;
+        while (next < pattern.len) decreases pattern.len - next { if (pattern.ptr[next] != 47u8) { break; } next = next + 1i64; }
+        string:slashes = raw t_slice(pattern, to, next);
+        List<string>:now = raw list_init::<string>(found.count + 1i64);
+        for (int64:i in 0i64...found.count) {
+            string:base = raw t_copy(raw l_view(found, i));
+            if (!(raw has_magic(part))) {
+                string:one = string_concat(base, raw unquote(part));
+                if (slashes.len > 0i64) { one = string_concat(one, slashes); }
+                if ((raw sx_lstat(one)).found == Found.Yes) { drop l_push(@now, one); }
+                continue;
+            }
+            string:dir = raw t_copy(base);
+            if (dir.len == 0i64) { dir = "."; }
+            Listing:l = raw sx_list(dir);
+            if (!l.ok) { continue; }
+            for (int64:k in 0i64...l.names.count) {
+                if (!(raw glob_fits(part, raw l_view(l.names, k)))) { continue; }
+                string:one = string_concat(base, raw l_view(l.names, k));
+                if (slashes.len > 0i64) {
+                    if (!(raw is_dir(one))) { continue; }
+                    one = string_concat(one, slashes);
+                }
+                drop l_push(@now, one);
+            }
+        }
+        found = move(now);
+        from = next;
+    }
+    drop l_sort(@found);
+    pass found;
+};

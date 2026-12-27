@@ -1,0 +1,287 @@
+// The table of variables (doc 01 section 2.1): which value a name has, who set
+// it, and who may set it again. Expansion is in expand.npk, and the lines that
+// set variables are read in assign.npk.
+mod:vars;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/handles.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./strpool.npk".*;
+
+#[derive(Copy)]
+pub enum:Pass = { Unsaid; Exported; Kept; };     // what `export` and `unexport` said
+
+pub struct:Var = {
+    StrId:name;
+    string:value;
+    Flavor:flavor;
+    Origin:origin;
+    bool:defined;
+    bool:from_env;       // the environment had it when we started
+    Pass:pass_on;
+    int64:line;          // where it was set, for messages; 0 for one that no file set
+    int64:busy;          // how many expansions of it are open
+    bool:callable;       // opened by `call`, which may open it again
+    int64:hides;         // the entry with this name that this one stands before, or 0
+};
+
+pub struct:Vars = {
+    Pool:names;
+    List<int64>:front;       // for each name its innermost entry, or 0
+    List<Var>:all;           // slot 0 is no variable
+    List<int64>:locals;      // entries that `foreach`, `let` and `call` put in front, outermost first
+    List<int64>:spare;       // entries that nobody uses
+    // where we are
+    string:file;
+    int64:line;
+    int64:depth;             // open expansions and functions
+    int64:var_line;          // where the variable was set that's being expanded, or 0
+    int64:args;              // how many arguments the innermost `call` has, with its `$(0)`
+    // the first fault ends everything: `msg` is what GNU Make prints after `***`
+    bool:failed;
+    string:msg;
+    int64:bad_line;
+    // options
+    bool:env_wins;           // -e
+    bool:pass_all;           // `export` by itself, or .EXPORT_ALL_VARIABLES
+    bool:warn_undefined;
+    bool:shell_there;        // the environment has a SHELL
+    List<string>:env;        // the environment we were started with, `NAME=value`
+    int64:level;             // MAKELEVEL
+};
+
+pub func:DEPTH_LIMIT = int64() never fails { pass 256i64; };
+
+// The line that's told is the one that's being read.
+pub func:v_fail_here = NIL(Vars->:v, string:msg) never fails {
+    if (v.failed) { pass NIL; }
+    v.failed = true;
+    v.msg = raw t_copy(msg);
+    v.bad_line = v.line;
+    pass NIL;
+};
+
+// The same, but inside a variable's value it's the line that set the variable:
+// that's where the fault is.
+pub func:v_fail = NIL(Vars->:v, string:msg) never fails {
+    if (v.failed) { pass NIL; }
+    drop v_fail_here(v, msg);
+    if (v.var_line > 0i64) { v.bad_line = v.var_line; }
+    pass NIL;
+};
+
+pub func:v_name = string(Vars->:v, int64:i) never fails { pass (raw pool_text(@v.names, v.all[i].name)); };
+pub func:v_value = string(Vars->:v, int64:i) never fails {
+    pass string_from_bytes(v.all[i].value.ptr, v.all[i].value.len);
+};
+
+// The entry that a name means here, or 0.
+pub func:v_find = int64(Vars->:v, string:name) never fails {
+    StrId:s = raw pool_find(@v.names, name);
+    if (s.i == 0i64) { pass 0i64; }
+    int64:at = v.front[s.i];
+    if (at == 0i64) { pass 0i64; }
+    if (!v.all[at].defined) { pass 0i64; }
+    pass at;
+};
+
+func:id_of = StrId(Vars->:v, string:name) never fails {
+    StrId:s = raw pool_add(@v.names, name);
+    while (v.front.count <= s.i) decreases s.i - v.front.count { drop list_push(@v.front, 0i64); }
+    pass s;
+};
+
+func:blank_var = Var(StrId:name) never fails {
+    pass Var{ name: name, value: "", flavor: Flavor.Recursive, origin: Origin.File, defined: false, from_env: false,
+              pass_on: Pass.Unsaid, line: 0i64, busy: 0i64, callable: false, hides: 0i64 };
+};
+
+func:new_entry = int64(Vars->:v, StrId:name) never fails {
+    if (v.spare.count > 0i64) {
+        int64:i = raw list_pop(@v.spare);
+        v.all[i] = raw blank_var(name);
+        pass i;
+    }
+    drop list_push(@v.all, raw blank_var(name));
+    pass (v.all.count - 1i64);
+};
+
+// The entry behind all local ones: the file's own variable, defined or not.
+pub func:v_global = int64(Vars->:v, string:name) never fails {
+    StrId:s = raw id_of(v, name);
+    int64:at = v.front[s.i];
+    int64:above = 0i64;
+    // each turn goes one entry further back, and there are finitely many
+    while (at != 0i64) unbounded {
+        if (v.all[at].origin != Origin.Automatic) { pass at; }
+        if (v.all[at].hides == 0i64) { above = at; break; }
+        at = v.all[at].hides;
+    }
+    int64:made = raw new_entry(v, s);
+    if (above == 0i64) { v.front[s.i] = made; } else { v.all[above].hides = made; }
+    pass made;
+};
+
+// Puts a variable in front of what the name meant, until `v_pop` takes it away.
+pub func:v_push = int64(Vars->:v, string:name, string:value) never fails {
+    StrId:s = raw id_of(v, name);
+    int64:i = raw new_entry(v, s);
+    v.all[i].value = raw t_copy(value);
+    v.all[i].flavor = Flavor.Simple;
+    v.all[i].origin = Origin.Automatic;
+    v.all[i].defined = true;
+    v.all[i].hides = v.front[s.i];
+    v.front[s.i] = i;
+    drop list_push(@v.locals, i);
+    pass i;
+};
+
+// Takes away the innermost ones until `keep` are left.
+pub func:v_pop = NIL(Vars->:v, int64:keep) never fails {
+    while (v.locals.count > keep) decreases v.locals.count - keep {
+        int64:i = raw list_pop(@v.locals);
+        int64:name = v.all[i].name.i;
+        v.front[name] = v.all[i].hides;
+        v.all[i].value = "";
+        v.all[i].defined = false;
+        drop list_push(@v.spare, i);
+    }
+    pass NIL;
+};
+
+func:rank = int64(Origin:o) never fails {
+    pick (o) {
+        (Origin.Default)             { pass 0i64; },
+        (Origin.Environment)         { pass 1i64; },
+        (Origin.File)                { pass 2i64; },
+        (Origin.EnvironmentOverride) { pass 3i64; },
+        (Origin.CommandLine)         { pass 4i64; },
+        (Origin.Override)            { pass 5i64; },
+        (Origin.Automatic)           { pass 6i64; }
+    }
+    pass 0i64;
+};
+
+pub func:origin_name = string(Origin:o) never fails {
+    pick (o) {
+        (Origin.Default)             { pass "default"; },
+        (Origin.Environment)         { pass "environment"; },
+        (Origin.File)                { pass "file"; },
+        (Origin.EnvironmentOverride) { pass "environment override"; },
+        (Origin.CommandLine)         { pass "command line"; },
+        (Origin.Override)            { pass "override"; },
+        (Origin.Automatic)           { pass "automatic"; }
+    }
+    pass "";
+};
+
+// May somebody of this origin change the entry? One that isn't defined is free
+// for all.
+pub func:v_may_set = bool(Vars->:v, int64:i, Origin:o) never fails {
+    if (!v.all[i].defined) { pass true; }
+    // with `-e` the environment's value gets its strength when somebody tries
+    if (v.env_wins && (v.all[i].origin == Origin.Environment)) { v.all[i].origin = Origin.EnvironmentOverride; }
+    pass ((raw rank(o)) >= (raw rank(v.all[i].origin)));
+};
+
+pub func:v_set = NIL(Vars->:v, string:name, string:value, Flavor:f, Origin:o) never fails {
+    int64:i = raw v_global(v, name);
+    if (!(raw v_may_set(v, i, o))) { pass NIL; }
+    v.all[i].value = raw t_copy(value);
+    v.all[i].flavor = f;
+    v.all[i].origin = o;
+    v.all[i].defined = true;
+    v.all[i].line = v.line;
+    pass NIL;
+};
+
+pub func:v_undefine = NIL(Vars->:v, string:name, Origin:o) never fails {
+    int64:i = raw v_global(v, name);
+    if (!(raw v_may_set(v, i, o))) { pass NIL; }
+    v.all[i].defined = false;
+    v.all[i].value = "";
+    pass NIL;
+};
+
+pub func:v_pass_on = NIL(Vars->:v, string:name, Pass:p) never fails {
+    int64:i = raw v_global(v, name);
+    // a name that nobody gave a value has an empty one from here on
+    if (!v.all[i].defined) { drop v_set(v, name, "", Flavor.Simple, Origin.File); }
+    v.all[i].pass_on = p;
+    pass NIL;
+};
+
+// A name that a shell can have as a variable.
+func:shell_name = bool(string:s) never fails {
+    if (s.len == 0i64) { pass false; }
+    for (int64:i in 0i64...s.len) {
+        uint8:c = s.ptr[i];
+        bool:letter = (((c >= 97u8) && (c <= 122u8)) || ((c >= 65u8) && (c <= 90u8)) || (c == 95u8));
+        if (!letter) {
+            if (i == 0i64) { pass false; }
+            if (!((c >= 48u8) && (c <= 57u8))) { pass false; }
+        }
+    }
+    pass true;
+};
+
+// Does a recipe get this variable?
+pub func:v_goes_out = bool(Vars->:v, int64:i) never fails {
+    if (!v.all[i].defined) { pass false; }
+    if (v.all[i].origin == Origin.Automatic) { pass false; }
+    if (v.all[i].pass_on == Pass.Exported) { pass true; }
+    if (v.all[i].pass_on == Pass.Kept) { pass false; }
+    if (v.all[i].from_env) { pass true; }
+    if (v.all[i].origin == Origin.CommandLine) { pass (raw shell_name(raw v_name(v, i))); }
+    if (v.all[i].origin == Origin.Default) { pass false; }
+    if (!v.pass_all) { pass false; }
+    pass (raw shell_name(raw v_name(v, i)));
+};
+
+// All names that have a value now, in the order in which they came up.
+pub func:v_names = string(Vars->:v) never fails {
+    Buf:b = raw buf_init();
+    for (int64:s in 1i64...v.front.count) {
+        int64:i = v.front[s];
+        if (i == 0i64) { continue; }
+        if (!v.all[i].defined) { continue; }
+        if (b.len > 0i64) { drop buf_byte(@b, 32u8); }
+        drop buf_str(@b, raw v_name(v, i));
+    }
+    pass (raw buf_take(@b));
+};
+
+// The environment's variables, each with its first value, as they stand in it.
+// `SHELL` isn't taken: a Makefile's shell doesn't depend on who runs it.
+pub func:v_init = Vars(List<string>:env, bool:env_wins) never fails {
+    Vars:v = Vars{ names: raw pool_init(), front: raw list_init::<int64>(64i64), all: raw list_init::<Var>(64i64),
+                   locals: raw list_init::<int64>(16i64), spare: raw list_init::<int64>(16i64), file: "", line: 0i64,
+                   depth: 0i64, var_line: 0i64, args: 0i64, failed: false, msg: "", bad_line: 0i64, env_wins: env_wins, pass_all: false,
+                   warn_undefined: false, shell_there: false, env: raw l_copy(env), level: 0i64 };
+    drop list_push(@v.front, 0i64);
+    drop list_push(@v.all, raw blank_var(StrId{ i: 0i64 }));
+    for (int64:k in 0i64...env.count) {
+        string:e = raw l_view(env, k);
+        int64:eq = 0i64;
+        while (eq < e.len) decreases e.len - eq { if (e.ptr[eq] == 61u8) { break; } eq = eq + 1i64; }
+        if ((eq == 0i64) || (eq == e.len)) { continue; }
+        string:name = raw t_slice(e, 0i64, eq);
+        string:value = raw t_slice(e, eq + 1i64, e.len);
+        if (raw t_eq(name, "SHELL")) { v.shell_there = true; continue; }
+        if (raw t_eq(name, "MAKELEVEL")) {
+            int64:n = 0i64;
+            for (int64:d in 0i64...value.len) {
+                uint8:c = value.ptr[d];
+                if ((c < 48u8) || (c > 57u8) || (n > 1000000i64)) { break; }
+                n = (n * 10i64) + ((c => int64) - 48i64);
+            }
+            v.level = n;
+        }
+        int64:i = raw v_global(@v, name);
+        if (v.all[i].from_env) { continue; }
+        drop v_set(@v, name, value, Flavor.Recursive, Origin.Environment);
+        v.all[i].from_env = true;
+    }
+    pass v;
+};

@@ -1,0 +1,214 @@
+// What the functions share: the words of a text, patterns with `%`, and the
+// comparison of numbers as GNU Make 4.4 has them, without a limit.
+mod:words;
+
+use "../base/text.npk".*;
+
+pub func:is_space = bool(uint8:c) never fails { pass ((c == 32u8) || ((c >= 9u8) && (c <= 13u8))); };
+pub func:is_blank = bool(uint8:c) never fails { pass ((c == 32u8) || (c == 9u8)); };
+
+// The next word at or after `at`. `lo == hi` when there's none.
+#[derive(Copy)]
+pub struct:Span = { int64:lo; int64:hi; };
+
+pub func:next_word = Span(string:s, int64:at) never fails {
+    int64:lo = at;
+    while (lo < s.len) decreases s.len - lo { if (!(raw is_space(s.ptr[lo]))) { break; } lo = lo + 1i64; }
+    int64:hi = lo;
+    while (hi < s.len) decreases s.len - hi { if (raw is_space(s.ptr[hi])) { break; } hi = hi + 1i64; }
+    pass Span{ lo: lo, hi: hi };
+};
+
+pub func:words_of = List<string>(string:s) never fails {
+    List<string>:l = raw list_init::<string>(8i64);
+    Span:w = raw next_word(s, 0i64);
+    while (w.lo < w.hi) decreases s.len - w.lo {
+        drop l_push(@l, raw t_slice(s, w.lo, w.hi));
+        w = raw next_word(s, w.hi);
+    }
+    pass l;
+};
+
+pub func:join_words = string(List<string>:l) never fails {
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...l.count) {
+        if (i > 0i64) { drop buf_byte(@b, 32u8); }
+        drop buf_str(@b, string_from_bytes(l[i].ptr, l[i].len));
+    }
+    pass (raw buf_take(@b));
+};
+
+pub func:trim = string(string:s) never fails {
+    int64:lo = 0i64;
+    int64:hi = s.len;
+    while (lo < hi) decreases hi - lo { if (!(raw is_space(s.ptr[lo]))) { break; } lo = lo + 1i64; }
+    while (hi > lo) decreases hi - lo { if (!(raw is_space(s.ptr[hi - 1i64]))) { break; } hi = hi - 1i64; }
+    pass (raw t_slice(s, lo, hi));
+};
+
+// --- patterns ------------------------------------------------------------------
+
+// A text with one `%`, or none. Backslashes before the first `%` count in
+// pairs: an odd one makes it a plain `%`, and the search goes on.
+pub struct:Pattern = { bool:open; string:before; string:after; };   // !open: `before` is the whole
+
+pub func:pattern_of = Pattern(string:s) never fails {
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        if (s.ptr[i] == 37u8) {
+            pass Pattern{ open: true, before: raw buf_take(@b), after: raw t_slice(s, i + 1i64, s.len) };
+        }
+        if (s.ptr[i] != 92u8) { drop buf_byte(@b, s.ptr[i]); i = i + 1i64; continue; }
+        int64:n = 0i64;
+        while ((i + n) < s.len) decreases s.len - (i + n) { if (s.ptr[i + n] != 92u8) { break; } n = n + 1i64; }
+        bool:ahead = false;
+        if ((i + n) < s.len) { ahead = (s.ptr[i + n] == 37u8); }
+        if (!ahead) {
+            for (int64:k in 0i64...n) { drop buf_byte(@b, 92u8); }
+            i = i + n;
+            continue;
+        }
+        for (int64:k in 0i64...(n / 2i64)) { drop buf_byte(@b, 92u8); }
+        i = i + n;
+        if ((n % 2i64) == 1i64) { drop buf_byte(@b, 37u8); i = i + 1i64; }
+    }
+    pass Pattern{ open: false, before: raw buf_take(@b), after: "" };
+};
+
+func:t_ends = bool(string:s, string:e) never fails {
+    if (e.len > s.len) { pass false; }
+    for (int64:i in 0i64...e.len) { if (s.ptr[(s.len - e.len) + i] != e.ptr[i]) { pass false; } }
+    pass true;
+};
+
+pub func:pattern_fits = bool(Pattern->:p, string:w) never fails {
+    string:before = string_from_bytes(p.before.ptr, p.before.len);
+    if (!p.open) { pass (raw t_eq(before, w)); }
+    string:after = string_from_bytes(p.after.ptr, p.after.len);
+    if ((before.len + after.len) > w.len) { pass false; }
+    if (!(raw t_starts(w, before))) { pass false; }
+    pass (raw t_ends(w, after));
+};
+
+// Without a `%` the text is searched for `from` between white space, and what
+// isn't found stays as it is, white space and all. So `from` may be two words.
+func:whole_words = string(string:from, string:to, string:text) never fails {
+    if (from.len == 0i64) {
+        // nothing is found at the end, unless a word stands there
+        bool:free = (text.len == 0i64);
+        if (!free) { free = raw is_space(text.ptr[text.len - 1i64]); }
+        if (free) { pass string_concat(text, to); }
+        pass (raw t_copy(text));
+    }
+    Buf:b = raw buf_init();
+    int64:at = 0i64;
+    int64:hit = raw t_search(text, from, 0i64);
+    while (hit >= 0i64) decreases text.len - hit {
+        int64:e = hit + from.len;
+        bool:alone = true;
+        if (hit > 0i64) { alone = raw is_space(text.ptr[hit - 1i64]); }
+        if (alone && (e < text.len)) { alone = raw is_space(text.ptr[e]); }
+        if (alone) {
+            drop buf_str(@b, raw t_slice(text, at, hit));
+            drop buf_str(@b, to);
+            at = e;
+            hit = raw t_search(text, from, e);
+        } else { hit = raw t_search(text, from, hit + 1i64); }
+    }
+    drop buf_str(@b, raw t_slice(text, at, text.len));
+    pass (raw buf_take(@b));
+};
+
+// Each word that fits `from` becomes `to`, with the part that `%` stood for in
+// place of the first `%` of `to`. Words come out with one space between.
+pub func:pattern_words = string(string:from, string:to, string:text) never fails {
+    Pattern:p = raw pattern_of(from);
+    Pattern:q = raw pattern_of(to);
+    if (!p.open) {
+        string:plain = raw t_copy(string_from_bytes(q.before.ptr, q.before.len));
+        if (q.open) { plain = string_concat(string_concat(plain, "%"), string_from_bytes(q.after.ptr, q.after.len)); }
+        pass (raw whole_words(string_from_bytes(p.before.ptr, p.before.len), plain, text));
+    }
+    Buf:b = raw buf_init();
+    bool:first = true;
+    Span:w = raw next_word(text, 0i64);
+    while (w.lo < w.hi) decreases text.len - w.lo {
+        string:word = raw t_slice(text, w.lo, w.hi);
+        bool:fits = raw pattern_fits(@p, word);
+        // a word that becomes nothing at all leaves no space either
+        if (fits && (to.len == 0i64)) { w = raw next_word(text, w.hi); continue; }
+        if (!first) { drop buf_byte(@b, 32u8); }
+        first = false;
+        if (fits) {
+            drop buf_str(@b, string_from_bytes(q.before.ptr, q.before.len));
+            if (q.open) {
+                drop buf_str(@b, raw t_slice(word, p.before.len, word.len - p.after.len));
+                drop buf_str(@b, string_from_bytes(q.after.ptr, q.after.len));
+            }
+        } else { drop buf_str(@b, word); }
+        w = raw next_word(text, w.hi);
+    }
+    pass (raw buf_take(@b));
+};
+
+// --- plain search ---------------------------------------------------------------
+
+// Where `what` begins in `s` at or after `at`, or -1.
+pub func:t_search = int64(string:s, string:what, int64:at) never fails {
+    int64:i = at;
+    while ((i + what.len) <= s.len) decreases s.len - i {
+        bool:hit = true;
+        for (int64:k in 0i64...what.len) { if (s.ptr[i + k] != what.ptr[k]) { hit = false; break; } }
+        if (hit) { pass i; }
+        i = i + 1i64;
+    }
+    pass (0i64 - 1i64);
+};
+
+// --- numbers ---------------------------------------------------------------------
+
+// A whole number of any length: its sign and its digits without leading zeros.
+pub struct:Number = { bool:ok; bool:minus; string:digits; };
+
+pub func:number_of = Number(string:text) never fails {
+    string:s = raw trim(text);
+    int64:i = 0i64;
+    bool:minus = false;
+    if (s.len > 0i64) {
+        if ((s.ptr[0i64] == 45u8) || (s.ptr[0i64] == 43u8)) { minus = (s.ptr[0i64] == 45u8); i = 1i64; }
+    }
+    if (i >= s.len) { pass Number{ ok: false, minus: false, digits: "" }; }
+    for (int64:k in i...s.len) {
+        if ((s.ptr[k] < 48u8) || (s.ptr[k] > 57u8)) { pass Number{ ok: false, minus: false, digits: "" }; }
+    }
+    while (i < s.len) decreases s.len - i { if (s.ptr[i] != 48u8) { break; } i = i + 1i64; }
+    string:d = raw t_slice(s, i, s.len);
+    if (d.len == 0i64) { minus = false; }
+    pass Number{ ok: true, minus: minus, digits: move(d) };
+};
+
+// -1, 0 or 1. Of two numbers below zero GNU Make 4.4.1 calls the one further
+// from zero the greater, so -2 comes after -1 (tried). It's the reference, so
+// that's what's done here too.
+pub func:number_cmp = int64(Number->:a, Number->:b) never fails {
+    if (a.minus != b.minus) { if (a.minus) { pass (0i64 - 1i64); } pass 1i64; }
+    string:x = string_from_bytes(a.digits.ptr, a.digits.len);
+    string:y = string_from_bytes(b.digits.ptr, b.digits.len);
+    int64:c = 0i64;
+    if (x.len != y.len) { c = 1i64; if (x.len < y.len) { c = 0i64 - 1i64; } }
+    else {
+        if (raw t_less(x, y)) { c = 0i64 - 1i64; }
+        if (raw t_less(y, x)) { c = 1i64; }
+    }
+    pass c;
+};
+
+// As an `int64`, or -1 when it's larger. `digits` has nothing but digits.
+pub func:small_number = int64(Number->:n) never fails {
+    if (n.digits.len > 18i64) { pass (0i64 - 1i64); }
+    int64:v = 0i64;
+    for (int64:i in 0i64...n.digits.len) { v = (v * 10i64) + ((n.digits.ptr[i] => int64) - 48i64); }
+    if (n.minus) { v = 0i64 - v; }
+    pass v;
+};

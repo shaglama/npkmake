@@ -1,0 +1,66 @@
+# The projects whose Makefiles npkmake has to run (doc 04 section 5, rung 3).
+# They aren't copied into this repository: each has its own license, and
+# tests/corpus/fetch.sh gets them at these commits into tests/corpus/cache/.
+# After that nothing here needs a network.
+#
+# `files` are the Makefiles that the build and the tests read; count.py counts
+# these. `build` and `test` are what stage 5 will run, with GNU Make and with
+# npkmake. Nothing in this directory runs them yet.
+
+[lua]
+repo = "https://github.com/lua/lua"
+commit = "febad3d2559631411aaa9916597617ed5a76a185"
+license = "MIT"
+files = ["makefile", "testes/libs/makefile"]
+build = ["make"]
+test = ["make -C testes/libs", "cd testes && ../lua -W all.lua"]
+
+[lz4]
+repo = "https://github.com/lz4/lz4"
+commit = "8eeb0d22974f55d588401a9ebacde1aa50d2143c"
+license = "BSD-2-Clause for the library, GPL-2.0-or-later for the rest"
+files = ["Makefile", "lib/Makefile", "programs/Makefile", "tests/Makefile", "examples/Makefile", "build/make/lz4defs.make", "build/make/multiconf.make"]
+build = ["make"]
+test = ["make check"]
+
+[xxhash]
+repo = "https://github.com/Cyan4973/xxHash"
+commit = "2ec67caeb18ec15ae60c0853174331089acddfc0"
+license = "BSD-2-Clause for the library, GPL-2.0-or-later for xxhsum"
+files = ["Makefile", "tests/Makefile", "build/make/multiconf.make"]
+build = ["make"]
+test = ["make check"]
+
+[qoi]
+repo = "https://github.com/phoboslab/qoi"
+commit = "ffb2d2cb74a1de60819b21b939f7209aa53e91c1"
+license = "MIT"
+files = ["Makefile"]
+# It needs stb_image.h, stb_image_write.h and libpng, which stage 5 has to pin
+# too. The project has no tests of its own.
+build = ["make"]
+test = []
+
+[zlib]
+repo = "https://github.com/madler/zlib"
+commit = "3a4e51569cbdf19726935cd308e69d395d051935"
+license = "Zlib"
+files = ["Makefile", "Makefile.in"]      # configure makes the Makefile from Makefile.in
+build = ["./configure", "make"]
+test = ["make test"]
+
+[libtommath]
+repo = "https://github.com/libtom/libtommath"
+commit = "76f6321cda7a22f344aaa9d58977965f75f2de5f"
+license = "Unlicense"
+files = ["makefile", "makefile_include.mk"]
+build = ["make"]
+test = ["make test", "./test"]
+
+[chibicc]
+repo = "https://github.com/rui314/chibicc"
+commit = "90d1f7f199cc55b13c7fdb5839d1409806633fdb"
+license = "MIT"
+files = ["Makefile"]
+build = ["make"]
+test = ["make test-all"]

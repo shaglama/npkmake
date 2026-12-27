@@ -1,0 +1,179 @@
+// `MAKEFLAGS` in both directions: how options and variables reach a make that a
+// recipe starts, and how we take them from one that started us (doc 00 section
+// 2). npkmake's own options aren't in it: GNU Make would refuse them.
+mod:makeflags;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../eval/assign.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "./cli.npk".*;
+
+// The words of `MAKEFLAGS`, its `$` already expanded. White space ends a word
+// unless a backslash stands before it. A first word that's neither an option
+// nor a variable is joined letters, and gets the dash that it lacks.
+pub func:makeflags_words = List<string>(string:text) never fails {
+    List<string>:out = raw list_init::<string>(8i64);
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    int64:i = 0i64;
+    bool:open = false;
+    while (i <= text.len) decreases (text.len + 1i64) - i {
+        bool:cut = (i == text.len);
+        if (!cut) { cut = raw is_blank(text.ptr[i]); }
+        if (cut) {
+            if (open) { drop l_push(@out, raw buf_view(@b)); b.len = 0i64; open = false; }
+            i = i + 1i64;
+            continue;
+        }
+        if ((text.ptr[i] == 92u8) && ((i + 1i64) < text.len)) { i = i + 1i64; }
+        drop buf_byte(@b, text.ptr[i]);
+        open = true;
+        i = i + 1i64;
+    }
+    if (out.count > 0i64) {
+        string:first = raw t_copy(raw l_view(out, 0i64));
+        if ((first.ptr[0i64] != 45u8) && (!(raw t_has_byte(first, 61u8)))) { out[0i64] = string_concat("-", first); }
+    }
+    pass out;
+};
+
+// White space and backslashes get a backslash, and `$` is doubled.
+func:quoted = string(string:s) never fails {
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...s.len) {
+        uint8:c = s.ptr[i];
+        if ((raw is_space(c)) || (c == 92u8)) { drop buf_byte(@b, 92u8); }
+        if (c == 36u8) { drop buf_byte(@b, 36u8); }
+        drop buf_byte(@b, c);
+    }
+    pass (raw buf_take(@b));
+};
+
+// The command line's variables get their values, left to right. The names come
+// back, each once, the last to come up first.
+pub func:assigns_apply = List<string>(Vars->:v, List<string>:assigns) never fails {
+    List<string>:names = raw list_init::<string>(assigns.count + 1i64);
+    for (int64:i in 0i64...assigns.count) {
+        string:a = raw t_copy(raw l_view(assigns, i));
+        Assign:x = raw assign_at(a, 0i64);
+        string:name = raw trim(raw expand(v, raw t_slice(a, 0i64, x.name_end)));
+        drop assign(v, name, x.op, raw t_slice(a, x.value_at, a.len), Origin.CommandLine);
+        if (v.failed) { break; }
+        if ((raw l_find(names, name)) < 0i64) { drop list_insert(@names, 0i64, raw t_copy(name)); }
+    }
+    pass (raw l_copy(names));
+};
+
+// `MAKEOVERRIDES`: each as it stands now, so that reading it again gives it.
+pub func:overrides_text = string(Vars->:v, List<string>:names) never fails {
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...names.count) {
+        int64:at = raw v_global(v, raw l_view(names, i));
+        if (i > 0i64) { drop buf_byte(@b, 32u8); }
+        drop buf_str(@b, raw quoted(raw l_view(names, i)));
+        if (v.all[at].flavor == Flavor.Simple) { drop buf_byte(@b, 58u8); }
+        drop buf_byte(@b, 61u8);
+        drop buf_str(@b, raw quoted(raw v_value(v, at)));
+    }
+    pass (raw buf_take(@b));
+};
+
+func:letter = NIL(Buf->:b, bool:said, string:c) never fails { if (said) { drop buf_str(b, c); } pass NIL; };
+func:worded = NIL(Buf->:b, string:name, string:word) never fails {
+    drop buf_byte(b, 32u8);
+    drop buf_str(b, name);
+    drop buf_str(b, raw quoted(word));
+    pass NIL;
+};
+
+// The options: joined letters first, without a dash, and then the longer ones.
+// `evals`: with `--eval`, which `MFLAGS` leaves out.
+func:options_text = string(Options->:o, bool:evals) never fails {
+    Buf:b = raw buf_init();
+    drop letter(@b, o.always_make, "B");
+    drop letter(@b, o.env_wins, "e");
+    drop letter(@b, o.ignore_errors, "i");
+    drop letter(@b, (o.keep_going == 1i64), "k");
+    drop letter(@b, o.just_print, "n");
+    drop letter(@b, o.print_data, "p");
+    drop letter(@b, o.question, "q");
+    drop letter(@b, o.no_rules, "r");
+    drop letter(@b, o.no_vars, "R");
+    drop letter(@b, (o.silent == 1i64), "s");
+    drop letter(@b, (o.keep_going == 2i64), "S");
+    drop letter(@b, o.touch, "t");
+    drop letter(@b, (o.print_dir == 1i64), "w");
+    for (int64:i in 0i64...o.includes.count) { drop worded(@b, "-I", string_from_bytes(o.includes[i].ptr, o.includes[i].len)); }
+    if (o.jobs == 0i64) { drop worded(@b, "-j", ""); }
+    if (o.jobs > 0i64) { drop worded(@b, "-j", int_to_string(o.jobs)); }
+    if (o.load.len > 0i64) { drop worded(@b, "-l", string_from_bytes(o.load.ptr, o.load.len)); }
+    if (o.sync.len > 0i64) { drop worded(@b, "-O", string_from_bytes(o.sync.ptr, o.sync.len)); }
+    if (o.print_dir == 2i64) { drop worded(@b, "--no-print-directory", ""); }
+    if (o.silent == 2i64) { drop worded(@b, "--no-silent", ""); }
+    if (o.warn_undefined) { drop worded(@b, "--warn-undefined-variables", ""); }
+    if (evals) {
+        for (int64:k in 0i64...o.evals.count) { drop worded(@b, "--eval=", string_from_bytes(o.evals[k].ptr, o.evals[k].len)); }
+    }
+    pass (raw buf_take(@b));
+};
+
+pub func:makeflags_text = string(Options->:o, string:overrides) never fails {
+    string:s = raw options_text(o, true);
+    if (overrides.len > 0i64) { s = string_concat(string_concat(s, " -- "), overrides); }
+    pass s;
+};
+
+// `MFLAGS`, for old Makefiles: the options with their dash, and nothing else.
+pub func:mflags_text = string(Options->:o) never fails {
+    string:s = raw options_text(o, false);
+    if (s.len == 0i64) { pass s; }
+    if (s.ptr[0i64] == 32u8) { pass (raw t_slice(s, 1i64, s.len)); }
+    pass string_concat("-", s);
+};
+
+// --- the job server's name --------------------------------------------------------
+
+#[derive(Copy)]
+pub enum:ServerKind = { None; Fifo; Pipe; Closed; Unknown; };   // Closed: a make that said it isn't for us
+
+pub struct:Server = { ServerKind:kind; string:path; int64:rd; int64:wr; };
+
+func:small = int64(string:s) never fails {
+    if ((s.len == 0i64) || (s.len > 9i64)) { pass (0i64 - 1i64); }
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.len) {
+        if ((s.ptr[i] < 48u8) || (s.ptr[i] > 57u8)) { pass (0i64 - 1i64); }
+        n = (n * 10i64) + ((s.ptr[i] => int64) - 48i64);
+    }
+    pass n;
+};
+
+// `fifo:PATH`, or `R,W` with two descriptors. A negative one closes the server
+// to us.
+pub func:server_of = Server(string:auth) never fails {
+    Server:s = Server{ kind: ServerKind.None, path: "", rd: 0i64 - 1i64, wr: 0i64 - 1i64 };
+    if (auth.len == 0i64) { pass s; }
+    if (raw t_starts(auth, "fifo:")) {
+        s.path = raw t_slice(auth, 5i64, auth.len);
+        s.kind = ServerKind.Fifo;
+        if (s.path.len == 0i64) { s.kind = ServerKind.Unknown; }
+        pass s;
+    }
+    int64:comma = raw t_search(auth, ",", 0i64);
+    s.kind = ServerKind.Unknown;
+    if (comma < 0i64) { pass s; }
+    string:r = raw t_slice(auth, 0i64, comma);
+    string:w = raw t_slice(auth, comma + 1i64, auth.len);
+    bool:minus = ((raw t_starts(r, "-")) || (raw t_starts(w, "-")));
+    if (raw t_starts(r, "-")) { r = raw t_slice(auth, 1i64, comma); }
+    if (raw t_starts(w, "-")) { w = raw t_slice(auth, comma + 2i64, auth.len); }
+    s.rd = raw small(r);
+    s.wr = raw small(w);
+    if ((s.rd < 0i64) || (s.wr < 0i64)) { pass s; }
+    s.kind = ServerKind.Pipe;
+    if (minus) { s.kind = ServerKind.Closed; }
+    pass s;
+};

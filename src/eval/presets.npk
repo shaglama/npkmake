@@ -1,0 +1,116 @@
+// The variables that GNU Make 4.4.1 sets by itself, as `make -p` prints them, and
+// npkmake's own. `-R` leaves the first list out.
+mod:presets;
+
+use "../contracts/dag_spec.npk".*;
+use "../base/text.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./vars.npk".*;
+
+func:preset = NIL(Vars->:v, string:name, string:value) never fails {
+    drop v_set(v, name, value, Flavor.Recursive, Origin.Default);
+    pass NIL;
+};
+
+func:built_in = NIL(Vars->:v) never fails {
+    drop preset(v, ".LIBPATTERNS", "lib%.so lib%.a");
+    drop preset(v, "AR", "ar");
+    drop preset(v, "ARFLAGS", "-rv");
+    drop preset(v, "AS", "as");
+    drop preset(v, "CC", "cc");
+    drop preset(v, "CHECKOUT,v", "+$(if $(wildcard $@),,$(CO) $(COFLAGS) $< $@)");
+    drop preset(v, "CO", "co");
+    drop preset(v, "COFLAGS", "");
+    drop preset(v, "COMPILE.C", "$(COMPILE.cc)");
+    drop preset(v, "COMPILE.F", "$(FC) $(FFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.S", "$(CC) $(ASFLAGS) $(CPPFLAGS) $(TARGET_MACH) -c");
+    drop preset(v, "COMPILE.c", "$(CC) $(CFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.cc", "$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.cpp", "$(COMPILE.cc)");
+    drop preset(v, "COMPILE.def", "$(M2C) $(M2FLAGS) $(DEFFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "COMPILE.f", "$(FC) $(FFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.m", "$(OBJC) $(OBJCFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.mod", "$(M2C) $(M2FLAGS) $(MODFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "COMPILE.p", "$(PC) $(PFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.r", "$(FC) $(FFLAGS) $(RFLAGS) $(TARGET_ARCH) -c");
+    drop preset(v, "COMPILE.s", "$(AS) $(ASFLAGS) $(TARGET_MACH)");
+    drop preset(v, "CPP", "$(CC) -E");
+    drop preset(v, "CTANGLE", "ctangle");
+    drop preset(v, "CWEAVE", "cweave");
+    drop preset(v, "CXX", "g++");
+    drop preset(v, "F77", "$(FC)");
+    drop preset(v, "F77FLAGS", "$(FFLAGS)");
+    drop preset(v, "FC", "f77");
+    drop preset(v, "GET", "get");
+    drop preset(v, "GNUMAKEFLAGS", "");
+    drop preset(v, "LD", "ld");
+    drop preset(v, "LEX", "lex");
+    drop preset(v, "LEX.l", "$(LEX) $(LFLAGS) -t");
+    drop preset(v, "LEX.m", "$(LEX) $(LFLAGS) -t");
+    drop preset(v, "LINK.C", "$(LINK.cc)");
+    drop preset(v, "LINK.F", "$(FC) $(FFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.S", "$(CC) $(ASFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_MACH)");
+    drop preset(v, "LINK.c", "$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.cc", "$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.cpp", "$(LINK.cc)");
+    drop preset(v, "LINK.f", "$(FC) $(FFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.m", "$(OBJC) $(OBJCFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.o", "$(CC) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.p", "$(PC) $(PFLAGS) $(CPPFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.r", "$(FC) $(FFLAGS) $(RFLAGS) $(LDFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "LINK.s", "$(CC) $(ASFLAGS) $(LDFLAGS) $(TARGET_MACH)");
+    drop preset(v, "LINT", "lint");
+    drop preset(v, "LINT.c", "$(LINT) $(LINTFLAGS) $(CPPFLAGS) $(TARGET_ARCH)");
+    drop preset(v, "M2C", "m2c");
+    drop preset(v, "MAKEINFO", "makeinfo");
+    drop preset(v, "OBJC", "cc");
+    drop preset(v, "OUTPUT_OPTION", "-o $@");
+    drop preset(v, "PC", "pc");
+    drop preset(v, "PREPROCESS.F", "$(FC) $(FFLAGS) $(CPPFLAGS) $(TARGET_ARCH) -F");
+    drop preset(v, "PREPROCESS.S", "$(CPP) $(CPPFLAGS)");
+    drop preset(v, "PREPROCESS.r", "$(FC) $(FFLAGS) $(RFLAGS) $(TARGET_ARCH) -F");
+    drop preset(v, "RM", "rm -f");
+    drop preset(v, "TANGLE", "tangle");
+    drop preset(v, "TEX", "tex");
+    drop preset(v, "TEXI2DVI", "texi2dvi");
+    drop preset(v, "WEAVE", "weave");
+    drop preset(v, "YACC", "yacc");
+    drop preset(v, "YACC.m", "$(YACC) $(YFLAGS)");
+    drop preset(v, "YACC.y", "$(YACC) $(YFLAGS)");
+    pass NIL;
+};
+
+func:fixed_one = NIL(Vars->:v, string:name, string:value) never fails {
+    drop v_set(v, name, value, Flavor.Simple, Origin.Default);
+    pass NIL;
+};
+
+// `program` is how npkmake was called, and becomes `$(MAKE)`.
+pub func:v_presets = NIL(Vars->:v, string:program, bool:no_built_in) never fails {
+    if (no_built_in) { drop fixed_one(v, "SUFFIXES", ""); }
+    else {
+        drop built_in(v);
+        drop fixed_one(v, "SUFFIXES", ".out .a .ln .o .c .cc .C .cpp .p .f .F .m .r .y .l .ym .yl .s .S .mod .sym .def .h .info .dvi .tex .texinfo .texi .txinfo .w .ch .web .sh .elc .el");
+    }
+    drop fixed_one(v, "MAKE_COMMAND", program);
+    drop preset(v, "MAKE", "$(MAKE_COMMAND)");
+    drop fixed_one(v, "MAKE_VERSION", "4.4.1");
+    drop fixed_one(v, "MAKE_HOST", "x86_64-pc-linux-gnu");
+    // the environment's SHELL isn't used, and where there's one this counts as set by a file
+    drop fixed_one(v, "SHELL", "/bin/sh");
+    if (v.shell_there) { drop v_set(v, "SHELL", "/bin/sh", Flavor.Recursive, Origin.File); }
+    drop fixed_one(v, ".SHELLFLAGS", "-c");
+    drop fixed_one(v, ".RECIPEPREFIX", "");
+    drop fixed_one(v, ".INCLUDE_DIRS", "/usr/local/include /usr/include");
+    // Makefiles ask this list what they may use, so only what works is in it.
+    drop fixed_one(v, ".FEATURES", "undefine nocomment shell-export");
+    Result<string>:here = sys_dir();
+    if (!here.is_error) { drop v_set(v, "CURDIR", here.value, Flavor.Simple, Origin.File); }
+    // the level that we run at, whatever the file or the environment says of it
+    int64:i = raw v_global(v, "MAKELEVEL");
+    v.all[i].value = int_to_string(v.level);
+    v.all[i].flavor = Flavor.Simple;
+    v.all[i].origin = Origin.Environment;
+    v.all[i].defined = true;
+    pass NIL;
+};
