@@ -5,10 +5,12 @@
 
 --no-nikos leaves the analyzer out. The run then ends with exit code 2 and says
 that AT-02 is open, because a gate that didn't run hasn't passed.
-Only Python's own library is used.
+Only Python's own library is used. tests/corpus/fetch.sh gets the seven projects
+whose Makefiles are read; none of their commands is run.
 """
 import filecmp
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -20,7 +22,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
+import depfiles  # noqa: E402
+import makefiles  # noqa: E402
+import npkfiles  # noqa: E402
 import options  # noqa: E402
+import remake  # noqa: E402
 import system  # noqa: E402
 import thin_path  # noqa: E402
 import variables  # noqa: E402
@@ -119,7 +125,7 @@ def at_02(tmp, nikos):
 def gnu_make():
     """The pinned GNU Make, or an end with the reason. Another version gives other answers."""
     program = os.environ.get("GNU_MAKE")
-    need(program, "AT-03, AT-05, AT-06: set GNU_MAKE to GNU Make's program")
+    need(program, "AT-03, AT-05, AT-06, AT-08 to AT-10: set GNU_MAKE to GNU Make's program")
     due = "GNU Make " + tomllib.loads((ROOT / "tests/tools.toml").read_text())["gnu_make"]["version"]
     try:
         said = subprocess.run([program, "--version"], capture_output=True, text=True, env={}).stdout.split("\n")[0]
@@ -152,6 +158,35 @@ def stage_1(tmp, level, gnu):
     print(f"AT-27  passed at {level}: {jobs} cases of a job's start and end")
 
 
+def stage_2(tmp, level, gnu, npkmake):
+    drive = {}
+    for name in ("npkfile", "makefile", "depfile"):
+        drive[name] = tmp / f"{name}{level}"
+        build(level, f"tests/drive/{name}_.npk", drive[name])
+    n, bad, runs = npkfiles.run_all(drive["npkfile"], npkmake, tmp / f"npkfile{level}.d")
+    differences("AT-07", bad)
+    got = npkfiles.real(npkmake, ROOT, Path(os.environ["LLVM_BIN"]).resolve(), tmp / f"npkfile{level}.d")
+    need(got == (0, SEED_SAYS), f"AT-07: the seed that npk_binary built gave {got}")
+    print(f"AT-07  passed at {level}: {len(npkfiles.GOOD) + len(npkfiles.BAD)} Npkfiles in {n} forms, {runs} checks of builds, and the seed built by npk_binary")
+    n, bad = remake.run_all(drive["makefile"], gnu, tmp / f"remake{level}.d")
+    differences("AT-08", bad)
+    print(f"AT-08  passed at {level}: {n} Makefiles that rules make, and calls of $(file)")
+    n, bad = makefiles.run_all(drive["makefile"], gnu, tmp / f"makefile{level}.d", makefiles.CASES)
+    differences("AT-09", [(text, {k: a for k, (a, _) in d.items()}, {k: b for k, (_, b) in d.items()}) for text, d in bad])
+    own, bad = makefiles.own(drive["makefile"], tmp / f"own{level}.d")
+    differences("AT-08 and AT-09", bad)
+    real, bad = makefiles.real(drive["makefile"], gnu, tmp / f"real{level}.d", ROOT / "tests/corpus/cache")
+    differences("AT-09", [(text, {k: a for k, (a, _) in d.items()}, {k: b for k, (_, b) in d.items()}) for text, d in bad])
+    texts = list(makefiles.mixed(random.Random(21), 5000))
+    bad = makefiles.never_breaks(drive["makefile"], tmp / f"mixed{level}.d", texts)
+    differences("AT-09", bad)
+    print(f"AT-09  passed at {level}: {n} Makefiles read as GNU Make reads them, {own} more that are meant to differ, "
+          f"{real} readings of the seven projects' Makefiles, and {len(texts)} random ones that each ended well")
+    n, k, bad = depfiles.run_all(drive["depfile"], makefiles, (drive["makefile"], gnu), tmp / f"depfile{level}.d")
+    differences("AT-10", bad)
+    print(f"AT-10  passed at {level}: {n} depfiles for an Npkfile, and {k} in a Makefile")
+
+
 def main():
     args = sys.argv[1:]
     need(args in ([], ["--no-nikos"]), "usage: tests/run.py [--no-nikos]")
@@ -159,6 +194,7 @@ def main():
     need(args or nikos, "AT-02: set NIKOS_BIN to the directory with ikos and ikos-analyzer")
     need(os.environ.get("LLVM_BIN"), "set LLVM_BIN to the directory with llc, opt and ld.lld")
     gnu = gnu_make()
+    need((ROOT / "tests/corpus/cache/zlib/Makefile").exists(), "AT-09: run tests/corpus/fetch.sh first")
     with tempfile.TemporaryDirectory(prefix="npkmake-tests-") as t:
         tmp = Path(t)
         at_01(tmp)
@@ -170,10 +206,11 @@ def main():
             build(level, "src/npkmake.npk", program)
             n = thin_path.run_all(program, tmp / f"work{level}")
             print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
+            stage_2(tmp, level, gnu, program)
     if args:
         print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all gates up to stage 1 passed")
+    print("all gates up to stage 2 passed")
 
 
 if __name__ == "__main__":

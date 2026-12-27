@@ -2,7 +2,7 @@
 
 A build tool written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It rebuilds a target because its content, its command, its environment or its tools changed, and not because of a file's time. If a step gives the same bytes as before, what follows from it doesn't run.
 
-**Status: two stages of six.** What works today is an `Npkfile` with `run` rules, one job at a time, on Linux x86-64. For Makefiles the variables, the operators and 37 functions are written and answer as GNU Make 4.4.1 does, but the parser that would use them isn't, so **no Makefile can be run yet**. That, parallel jobs and the rest are planned. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
+**Status: three stages of six.** What works today is an `Npkfile`, one job at a time, on Linux x86-64. Makefiles are read as GNU Make 4.4.1 reads them, with their variables, functions, conditionals, includes and rules, but the part that decides which rule makes a target isn't written, so **no Makefile can be run yet**. That, parallel jobs and the rest are planned. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
 
 ## Build it and test it
 
@@ -15,10 +15,11 @@ export LLVM_BIN=/path/to/llvm-20.1.8/bin
 export NIKOS_BIN=/path/to/nikos-2.5.2/bin
 export GNU_MAKE=/path/to/make-4.4.1/bin/make
 
+tests/corpus/fetch.sh                             # gets the seven projects whose Makefiles the tests read
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
-scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 400 KB
-tests/run.py                                      # every check up to this stage, about a minute
-tests/planted.py                                  # plants 77 faults, and the tests must find each
+scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 500 KB
+tests/run.py                                      # every check up to this stage, a few minutes
+tests/planted.py                                  # plants 122 faults, and the tests must find each
 ```
 
 `tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
@@ -43,10 +44,32 @@ default ["${OUT}/upper.txt"]
 
 - `rule` names what's made, what it's made from, and the steps. `run` starts a program with exactly these arguments and no shell. Several outputs go in brackets.
 - `tools` names files and directories that the recipe reads and that aren't inputs. A directory there counts with everything below it, and as an input it counts by its list of names. The program that `run` starts is counted without being named.
+- `shell "..."` gives a text to `/bin/sh -e -c` instead. npkmake can't see what a shell starts, so it counts the shell and the first word, and `--explain` says `tools: partly known`.
+- `order_only = [...]` names what has to be there first and doesn't make the rule run, `env = ["CC"]` passes variables on, `cwd` is where the steps run, and `outside = true` allows an output outside the directory.
+- `@phony` behind the inputs marks a target that isn't a file, and `@precious` keeps what a failed recipe wrote.
+- A value is a string, a list, or `true` or `false`. `+` joins two strings or two lists, a list in a list gives its members to it, `glob("src/**/*.c")` finds files, and `env("HOME")` reads a variable.
 - `default` names the goals when the command line has none. Without it the first rule is the goal.
-- In a string, `\$` is a plain dollar sign.
-- A recipe gets `PATH`, `HOME`, `TMPDIR`, `LANG` and `LC_ALL`, and no other variable.
-- The rest of the planned grammar (`shell`, `glob`, `env`, `depfile`, `@phony`, `npk_binary` and more) is refused by name, so no file changes its meaning later.
+- In a string, `${NAME}` is the value of a `let`, and `\$` is a plain dollar sign.
+- A recipe gets `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` and what the rule's `env` names, and no other variable.
+- `depfile` is read and not used yet: a rule that has one is refused when it's needed.
+
+A Nitpick program is one block, which becomes three rules, for the compile, the object and the link:
+
+```hcl
+let LLVM := env("LLVM_BIN") + "/"
+
+npk_binary "build/hello" {
+    entry     = "src/hello.npk"
+    compiler  = ".nitpick/build/npkc"
+    optimizer = LLVM + "opt"
+    llc       = LLVM + "llc"
+    linker    = LLVM + "ld.lld"
+    opt       = "-O2"
+    tools     = [".nitpick/lib"]
+}
+```
+
+Its inputs are every `.npk` file below the entry's directory and below the directories in `tools`, because the compiler can't say yet which ones it read. The whole grammar is in [the plan](roadmap/plan/01-NPKFILE-MAKEFILE-FRONTEND-AND-VARIABLE-ENGINE-SPEC.md).
 
 ```
 npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]
@@ -95,10 +118,14 @@ What was built is recorded in `.npkmake/state`. The file is replaced in one step
 | `AT-04` | Each system call with a success and an error, NIST's vectors for SHA-256, a file over 4 GiB, a file that changes while it's read, and directories as tools. |
 | `AT-05` | Every operator with every flavor and origin, `export`, `define`, line numbers and errors, compared with GNU Make 4.4.1. |
 | `AT-06` | The 37 functions, each by itself and 3,000 random mixtures, compared with GNU Make 4.4.1, and `wildcard` on two file systems. The few cases where GNU Make itself crashes are counted and left out. |
+| `AT-07` | 106 `Npkfile`s: each form of the grammar with the rules that it means, also with other white space, and each error with its line. Rules that use all of it are built, and `npk_binary` builds the seed with the real compiler. |
+| `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
+| `AT-09` | 326 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
+| `AT-10` | Depfiles that GCC 13.3 and Clang 18.1.3 wrote for 30 odd names, read for an `Npkfile` and as a part of a Makefile, and 36 texts with their names or their errors. |
 | `AT-25` | The thin path's five runs. Around them: each reason to run, each message, the state file read by a second program written from the specification, damaged state files, 1,500 damaged `Npkfile`s, six builds at once, and a kill in the middle of a recipe. What ran is taken from the jobs' own record. |
 | `AT-27` | What a job finds when it starts: signals, group, descriptors, directory, environment; 16 jobs at once and the 17th; a job that leaves something in the background. |
 
-The seven projects whose Makefiles npkmake has to run one day are pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
+The seven projects whose Makefiles npkmake has to run one day are read with a shell that does nothing, so none of their commands runs. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
 
 Not done: no part is proved with a solver yet, nothing was run on another machine than Ubuntu 24.04, and nobody but its author has reviewed the code.
 

@@ -1,0 +1,64 @@
+// Drives src/parse for tests/makefiles.py: reads Makefiles and prints what they
+// hold in the shape of GNU Make's `-p`.
+//
+//   makefile [-q] [-I DIR] FILE... [-- NAME=VALUE...]
+//
+// -q prints nothing of what was read.
+mod:makefile_;
+
+use "../../src/base/text.npk".*;
+use "../../src/eval/vars.npk".*;
+use "../../src/parse/print.npk".*;
+use "../../src/parse/remake.npk".*;
+use "../../src/sys/launch.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:main = int32(cstring[]:argv) {
+    int32:launched = raw launch_if_asked(argv);
+    if (launched >= 0i32) { exit launched; }
+    Start:s = Start{ env: raw list_init::<string>(16i64), env_wins: false, program: "make", bare: true, files: raw list_init::<string>(4i64),
+                     dirs: raw list_init::<string>(4i64), assigns: raw list_init::<string>(4i64), quiet: false };
+    cstring[]:mine = environ();
+    for (int64:k in 0i64...mine.len) { drop l_push(@s.env, string_from_bytes(mine[k].ptr, mine[k].len)); }
+    bool:values = false;
+    bool:dir = false;
+    bool:show = true;
+    for (int64:i in 1i64...argv.len) {
+        string:a = string_from_bytes(argv[i].ptr, argv[i].len);
+        if (dir) { drop l_push(@s.dirs, a); dir = false; continue; }
+        if (raw t_eq(a, "-I")) { dir = true; continue; }
+        if (raw t_eq(a, "-q")) { show = false; continue; }
+        if (raw t_eq(a, "--")) { values = true; continue; }
+        if (values) { drop l_push(@s.assigns, a); } else { drop l_push(@s.files, a); }
+    }
+    Vars:v = raw v_init(raw l_copy(s.env), false);
+    bool:ok = raw read_build(@v, @s);
+    if (show) { drop print_read(@v); }
+    if (!ok) { exit 2i32; }
+    exit 0i32;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs) { exit 3i32; },
+        (nproc.EProcSpawn) { exit 3i32; },
+        (nproc.EProcDeadline) { exit 3i32; },
+        (nproc.EProcWait) { exit 3i32; },
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

@@ -1,12 +1,12 @@
-// The `Npkfile` (doc 01 section 1). This version reads `let`, `rule` with
-// `run` steps and `tools`, and `default`. The rest of the grammar is known by
-// name and refused with NPKMAKE-PARSE-002, so that no file means something
-// else later than it means now.
+// The `Npkfile` (doc 01 section 1): its text as tokens, its names with their
+// values, and its rules. `npk_binary` becomes three ordinary rules.
 mod:npkfile;
 
 use "../base/text.npk".*;
 use "../contracts/ast_rules.npk".*;
 use "../contracts/diag_catalog.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./npk_glob.npk".*;
 
 pub struct:Parsed = {
     bool:ok;
@@ -18,6 +18,13 @@ pub struct:Parsed = {
 
 #[derive(Copy)]
 enum:Tok = { End; Word; Str; Punct; Bad; };
+
+#[derive(Copy)]
+enum:Kind = { Text; Many; Flag; };
+
+// What a name or an expression stands for: a string, a list of them, or a
+// `true` or `false`.
+struct:Value = { Kind:kind; string:text; List<string>:many; bool:flag; };
 
 struct:Lexer = {
     string:src;
@@ -31,7 +38,7 @@ struct:Lexer = {
     int64:bad_line;
     string:msg;
     List<string>:names;
-    List<string>:values;
+    List<Value>:values;
 };
 
 func:give_up = NIL(Lexer->:x, Diag:d, int64:line, string:msg) never fails {
@@ -111,7 +118,11 @@ func:lex_string = NIL(Lexer->:x) never fails {
                 drop give_up(x, Diag.Name, x.line, string_concat("no value was given before this line to ", name));
                 pass NIL;
             }
-            drop buf_str(@b, raw l_view(x.values, v));
+            if (x.values[v].kind != Kind.Text) {
+                drop give_up(x, Diag.Syntax, x.line, string_concat(name, " isn't a string, and only a string goes into one"));
+                pass NIL;
+            }
+            drop buf_str(@b, string_from_bytes(x.values[v].text.ptr, x.values[v].text.len));
             x.at = to + 1i64;
             continue;
         }
@@ -180,44 +191,123 @@ func:want_mark = NIL(Lexer->:x, string:text, string:after) never fails {
     pass NIL;
 };
 
-func:not_yet = NIL(Lexer->:x, string:what) never fails {
-    drop give_up(x, Diag.NotYet, x.tok_line, string_concat(what, " isn't in this version of npkmake"));
-    pass NIL;
+func:here = string(Lexer->:x) never fails { pass (raw t_copy(string_from_bytes(x.text.ptr, x.text.len))); };
+
+func:text_value = Value(string:s) never fails { pass Value{ kind: Kind.Text, text: raw t_copy(s), many: raw list_init::<string>(1i64), flag: false }; };
+func:list_value = Value(move List<string>:l) never fails { pass Value{ kind: Kind.Many, text: "", many: move(l), flag: false }; };
+
+func:copy_value = Value(Value->:v) never fails {
+    List<string>:l = raw list_init::<string>(v.many.count + 1i64);
+    for (int64:i in 0i64...v.many.count) { drop l_push(@l, string_from_bytes(v.many[i].ptr, v.many[i].len)); }
+    pass Value{ kind: v.kind, text: raw t_copy(string_from_bytes(v.text.ptr, v.text.len)), many: move(l), flag: v.flag };
 };
 
-// A string, or a name that has one.
-func:term = string(Lexer->:x) never fails {
+// `(STRING)`, for `glob` and `env`.
+func:one_word = string(Lexer->:x, string:who) never fails {
+    drop advance(x);
+    drop want_mark(x, "(", string_concat("after ", who));
     if (x.failed) { pass ""; }
-    string:v = "";
-    if (x.kind == Tok.Str) { v = raw t_copy(string_from_bytes(x.text.ptr, x.text.len)); }
-    else {
-        if (x.kind != Tok.Word) {
-            drop give_up(x, Diag.Syntax, x.tok_line, "a string or a name is due");
-            pass "";
-        }
-        if (raw ahead(x, Tok.Word, "glob")) { drop not_yet(x, "glob"); pass ""; }
-        if (raw ahead(x, Tok.Word, "env"))  { drop not_yet(x, "env"); pass ""; }
-        int64:at = raw lookup(x, string_from_bytes(x.text.ptr, x.text.len));
-        if (at < 0i64) {
-            drop give_up(x, Diag.Name, x.tok_line,
-                         string_concat("no value was given before this line to ", string_from_bytes(x.text.ptr, x.text.len)));
-            pass "";
-        }
-        v = raw t_copy(raw l_view(x.values, at));
+    if (x.kind != Tok.Str) { drop give_up(x, Diag.Syntax, x.tok_line, string_concat(who, " takes one string")); pass ""; }
+    string:s = raw here(x);
+    int64:line = x.tok_line;
+    if (s.len == 0i64) { drop give_up(x, Diag.Syntax, line, string_concat(who, " takes a string that isn't empty")); pass ""; }
+    drop advance(x);
+    drop want_mark(x, ")", string_concat("after the string of ", who));
+    pass s;
+};
+
+func:term = Value(Lexer->:x) never fails {
+    if (x.failed) { pass (raw text_value("")); }
+    if (raw mark(x, "[")) { pass (raw list_value(raw str_list(x))); }
+    if (x.kind == Tok.Str) {
+        string:s = raw here(x);
+        drop advance(x);
+        pass (raw text_value(s));
+    }
+    if (x.kind != Tok.Word) {
+        drop give_up(x, Diag.Syntax, x.tok_line, "a string, a list or a name is due");
+        pass (raw text_value(""));
+    }
+    if (raw ahead(x, Tok.Word, "glob")) {
+        string:pattern = raw one_word(x, "glob");
+        if (x.failed) { pass (raw text_value("")); }
+        pass (raw list_value(raw npk_glob(pattern)));
+    }
+    if (raw ahead(x, Tok.Word, "env")) {
+        string:name = raw one_word(x, "env");
+        if (x.failed) { pass (raw text_value("")); }
+        EnvVar:e = raw sx_env(name);
+        if (!e.set) { pass (raw text_value("")); }
+        pass (raw text_value(string_from_bytes(e.value.ptr, e.value.len)));
+    }
+    bool:yes = raw ahead(x, Tok.Word, "true");
+    if (yes || (raw ahead(x, Tok.Word, "false"))) {
+        drop advance(x);
+        pass Value{ kind: Kind.Flag, text: "", many: raw list_init::<string>(1i64), flag: yes };
+    }
+    int64:at = raw lookup(x, raw here(x));
+    if (at < 0i64) {
+        drop give_up(x, Diag.Name, x.tok_line, string_concat("no value was given before this line to ", raw here(x)));
+        pass (raw text_value(""));
     }
     drop advance(x);
-    if (raw mark(x, "+")) { drop not_yet(x, "+"); pass ""; }
+    pass (raw copy_value(@x.values[at]));
+};
+
+// Terms with `+` between them: strings to a string, or lists to a list.
+func:expr = Value(Lexer->:x) never fails {
+    Value:v = raw term(x);
+    while ((!x.failed) && (raw mark(x, "+"))) decreases x.src.len - x.at {
+        int64:line = x.tok_line;
+        drop advance(x);
+        Value:w = raw term(x);
+        if (x.failed) { break; }
+        if ((v.kind != w.kind) || (v.kind == Kind.Flag)) { drop give_up(x, Diag.Syntax, line, "+ joins two strings or two lists"); break; }
+        if (v.kind == Kind.Text) {
+            v = raw text_value(string_concat(string_from_bytes(v.text.ptr, v.text.len), string_from_bytes(w.text.ptr, w.text.len)));
+            continue;
+        }
+        for (int64:i in 0i64...w.many.count) { drop l_push(@v.many, string_from_bytes(w.many[i].ptr, w.many[i].len)); }
+    }
     pass v;
 };
 
+func:text_of = string(Lexer->:x, string:what) never fails {
+    int64:line = x.tok_line;
+    Value:v = raw expr(x);
+    if (x.failed) { pass ""; }
+    if (v.kind != Kind.Text) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is a string")); pass ""; }
+    pass (raw t_copy(string_from_bytes(v.text.ptr, v.text.len)));
+};
+
+func:list_of = List<string>(Lexer->:x, string:what) never fails {
+    int64:line = x.tok_line;
+    Value:v = raw expr(x);
+    if ((!x.failed) && (v.kind != Kind.Many)) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is a list")); }
+    if (x.failed) { pass (raw list_init::<string>(1i64)); }
+    pass (raw l_copy(v.many));
+};
+
+func:flag_of = bool(Lexer->:x, string:what) never fails {
+    int64:line = x.tok_line;
+    Value:v = raw expr(x);
+    if (x.failed) { pass false; }
+    if (v.kind != Kind.Flag) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is true or false")); }
+    pass v.flag;
+};
+
+// A list in brackets. The members of a list in it take its place.
 func:str_list = List<string>(Lexer->:x) never fails {
     List<string>:l = raw list_init::<string>(4i64);
     drop want_mark(x, "[", "before a list");
     while (!x.failed) decreases x.src.len - x.at {
         if (raw mark(x, "]")) { break; }
-        string:s = raw term(x);
+        int64:line = x.tok_line;
+        Value:v = raw expr(x);
         if (x.failed) { break; }
-        drop l_push(@l, s);
+        if (v.kind == Kind.Flag) { drop give_up(x, Diag.Syntax, line, "a list holds strings"); break; }
+        if (v.kind == Kind.Text) { drop l_push(@l, string_from_bytes(v.text.ptr, v.text.len)); }
+        else { for (int64:i in 0i64...v.many.count) { drop l_push(@l, string_from_bytes(v.many[i].ptr, v.many[i].len)); } }
         if (raw mark(x, ",")) { drop advance(x); continue; }
         break;
     }
@@ -229,19 +319,22 @@ func:parse_let = NIL(Lexer->:x) never fails {
     drop advance(x);
     if (x.failed) { pass NIL; }
     if (x.kind != Tok.Word) { drop give_up(x, Diag.Syntax, x.tok_line, "let needs a name"); pass NIL; }
-    string:name = raw t_copy(string_from_bytes(x.text.ptr, x.text.len));
+    string:name = raw here(x);
     int64:line = x.tok_line;
+    if ((raw t_eq(name, "true")) || (raw t_eq(name, "false")) || (raw t_eq(name, "glob")) || (raw t_eq(name, "env"))) {
+        drop give_up(x, Diag.Name, line, string_concat(name, " means something already"));
+        pass NIL;
+    }
     if ((raw lookup(x, name)) >= 0i64) {
         drop give_up(x, Diag.Name, line, string_concat("a second value for ", name));
         pass NIL;
     }
     drop advance(x);
     drop want_mark(x, ":=", "after the name");
-    if (raw mark(x, "[")) { drop not_yet(x, "a list as the value of a name"); pass NIL; }
-    string:v = raw term(x);
+    Value:v = raw expr(x);
     if (x.failed) { pass NIL; }
     drop l_push(@x.names, name);
-    drop l_push(@x.values, v);
+    drop list_push(@x.values, move(v));
     pass NIL;
 };
 
@@ -251,66 +344,265 @@ func:clean_list = List<string>(List<string>:l) never fails {
     pass out;
 };
 
-func:parse_rule = Rule(Lexer->:x) never fails {
-    Rule:r = Rule{ outputs: raw list_init::<string>(1i64), inputs: raw list_init::<string>(4i64),
-                   tools: raw list_init::<string>(1i64), steps: raw list_init::<Step>(2i64), line: x.tok_line };
-    drop advance(x);
-    if (raw mark(x, "[")) { r.outputs = raw clean_list(raw str_list(x)); }
-    else {
-        string:one = raw term(x);
-        drop l_push(@r.outputs, raw p_clean(one));
+// `NAME =`, where a rule or a binary may say each name once.
+func:attribute = NIL(Lexer->:x, List<string>->:had, string:name, string:who) never fails {
+    if ((raw l_find_in(had, name)) >= 0i64) {
+        drop give_up(x, Diag.Syntax, x.tok_line, string_concat(string_concat(string_concat("a second ", name), " in one "), who));
+        pass NIL;
     }
+    drop l_push(had, name);
+    drop advance(x);
+    drop want_mark(x, "=", string_concat("after ", name));
+    pass NIL;
+};
+
+func:l_find_in = int64(List<string>->:l, string:s) never fails {
+    for (int64:i in 0i64...(<-l).count) { if (raw t_eq(string_from_bytes((<-l)[i].ptr, (<-l)[i].len), s)) { pass i; } }
+    pass (0i64 - 1i64);
+};
+
+func:parse_step = Step(Lexer->:x, bool:shell) never fails {
+    int64:line = x.tok_line;
+    drop advance(x);
+    Step:s = Step{ shell: shell, argv: raw list_init::<string>(4i64) };
+    if (shell) {
+        string:text = raw text_of(x, "what shell runs");
+        if ((!x.failed) && ((raw trim_len(text)) == 0i64)) { drop give_up(x, Diag.Syntax, line, "shell needs a command"); }
+        drop l_push(@s.argv, text);
+        pass s;
+    }
+    s.argv = raw list_of(x, "what run starts");
+    if (x.failed) { pass s; }
+    if (s.argv.count == 0i64) { drop give_up(x, Diag.Syntax, line, "run needs a program"); pass s; }
+    if (s.argv[0i64].len == 0i64) { drop give_up(x, Diag.Syntax, line, "run needs a program, and its name is empty"); }
+    pass s;
+};
+
+// How many bytes aren't white space.
+func:trim_len = int64(string:s) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.len) { if ((s.ptr[i] != 32u8) && (s.ptr[i] != 9u8) && (s.ptr[i] != 10u8)) { n = n + 1i64; } }
+    pass n;
+};
+
+func:good_names = NIL(Lexer->:x, List<string>->:l, int64:line, string:what) never fails {
+    for (int64:i in 0i64...(<-l).count) {
+        if ((<-l)[i].len == 0i64) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is empty")); pass NIL; }
+    }
+    pass NIL;
+};
+
+func:check_rule = NIL(Lexer->:x, Rule->:r) never fails {
+    if (r.outputs.count == 0i64) { drop give_up(x, Diag.Syntax, r.line, "a rule needs something to make"); }
+    if ((r.steps.count == 0i64) && (!r.phony)) { drop give_up(x, Diag.Syntax, r.line, "a rule needs a step"); }
+    for (int64:i in 0i64...r.outputs.count) {
+        string:o = raw t_copy(string_from_bytes(r.outputs[i].ptr, r.outputs[i].len));
+        if (o.len == 0i64) { drop give_up(x, Diag.Syntax, r.line, "the name of an output is empty"); pass NIL; }
+        if ((!r.outside) && (raw p_leaves(o))) {
+            drop give_up(x, Diag.Syntax, r.line, string_concat("an output has to be below the Npkfile's directory: ", o));
+        }
+    }
+    drop good_names(x, @r.inputs, r.line, "the name of an input");
+    drop good_names(x, @r.after, r.line, "a name in order_only");
+    drop good_names(x, @r.tools, r.line, "the name of a tool");
+    drop good_names(x, @r.env, r.line, "a name in env");
+    for (int64:i in 0i64...r.env.count) {
+        if (raw t_has_byte(raw l_view(r.env, i), 61u8)) { drop give_up(x, Diag.Syntax, r.line, "env takes names of variables, without a value"); }
+    }
+    pass NIL;
+};
+
+func:parse_rule = Rule(Lexer->:x) never fails {
+    Rule:r = raw rule_empty(x.tok_line);
+    drop advance(x);
+    int64:line = x.tok_line;
+    Value:o = raw expr(x);
+    if (o.kind == Kind.Flag) { drop give_up(x, Diag.Syntax, line, "what a rule makes is a string or a list"); }
+    if (o.kind == Kind.Text) { drop l_push(@o.many, string_from_bytes(o.text.ptr, o.text.len)); }
+    r.outputs = raw clean_list(o.many);
     drop want_mark(x, ":", "after what the rule makes");
-    r.inputs = raw clean_list(raw str_list(x));
-    if (raw mark(x, "@")) { drop not_yet(x, "a rule marked with @"); }
+    r.inputs = raw clean_list(raw list_of(x, "what a rule needs"));
+    while (raw mark(x, "@")) decreases x.src.len - x.at {
+        drop advance(x);
+        bool:p = raw ahead(x, Tok.Word, "phony");
+        bool:q = raw ahead(x, Tok.Word, "precious");
+        if (!(p || q)) { drop give_up(x, Diag.Syntax, x.tok_line, "a rule is marked with @phony or @precious"); break; }
+        if ((p && r.phony) || (q && r.precious)) { drop give_up(x, Diag.Syntax, x.tok_line, "a rule has the same mark twice"); break; }
+        if (p) { r.phony = true; } else { r.precious = true; }
+        drop advance(x);
+    }
     drop want_mark(x, "{", "before the rule's steps");
-    bool:had_tools = false;
+    List<string>:had = raw list_init::<string>(4i64);
     while (!x.failed) decreases x.src.len - x.at {
         if (raw mark(x, "}")) { break; }
         if (x.kind != Tok.Word) { drop give_up(x, Diag.Syntax, x.tok_line, "a step, an attribute or } is due"); break; }
-        if (raw ahead(x, Tok.Word, "run")) {
-            int64:line = x.tok_line;
-            drop advance(x);
-            List<string>:argv = raw str_list(x);
-            if ((!x.failed) && (argv.count == 0i64)) { drop give_up(x, Diag.Syntax, line, "run needs a program"); }
-            if (!x.failed) {
-                if (argv[0i64].len == 0i64) { drop give_up(x, Diag.Syntax, line, "run needs a program, and its name is empty"); }
-            }
-            drop list_push(@r.steps, Step{ argv: move(argv) });
-            continue;
+        string:w = raw here(x);
+        if (raw t_eq(w, "run"))   { drop list_push(@r.steps, raw parse_step(x, false)); continue; }
+        if (raw t_eq(w, "shell")) { drop list_push(@r.steps, raw parse_step(x, true)); continue; }
+        if ((raw l_find(raw words6("tools", "env", "depfile", "order_only", "cwd", "outside"), w)) < 0i64) {
+            drop give_up(x, Diag.Syntax, x.tok_line, string_concat("a rule has no attribute ", w));
+            break;
         }
-        if (raw ahead(x, Tok.Word, "tools")) {
-            if (had_tools) { drop give_up(x, Diag.Syntax, x.tok_line, "a second tools in one rule"); break; }
-            had_tools = true;
-            drop advance(x);
-            drop want_mark(x, "=", "after tools");
-            r.tools = raw clean_list(raw str_list(x));
-            continue;
-        }
-        if (raw ahead(x, Tok.Word, "shell"))      { drop not_yet(x, "shell"); break; }
-        if (raw ahead(x, Tok.Word, "env"))        { drop not_yet(x, "env"); break; }
-        if (raw ahead(x, Tok.Word, "depfile"))    { drop not_yet(x, "depfile"); break; }
-        if (raw ahead(x, Tok.Word, "order_only")) { drop not_yet(x, "order_only"); break; }
-        if (raw ahead(x, Tok.Word, "cwd"))        { drop not_yet(x, "cwd"); break; }
-        if (raw ahead(x, Tok.Word, "outside"))    { drop not_yet(x, "outside"); break; }
-        drop give_up(x, Diag.Syntax, x.tok_line,
-                     string_concat("a rule has no attribute ", string_from_bytes(x.text.ptr, x.text.len)));
+        drop attribute(x, @had, w, "rule");
+        if (raw t_eq(w, "tools"))      { r.tools = raw clean_list(raw list_of(x, w)); }
+        if (raw t_eq(w, "env"))        { r.env = raw list_of(x, w); }
+        if (raw t_eq(w, "order_only")) { r.after = raw clean_list(raw list_of(x, w)); }
+        if (raw t_eq(w, "outside"))    { r.outside = raw flag_of(x, w); }
+        if (raw t_eq(w, "depfile"))    { r.depfile = raw p_clean(raw some_text(x, w)); }
+        if (raw t_eq(w, "cwd"))        { r.cwd = raw p_clean(raw some_text(x, w)); }
     }
     drop want_mark(x, "}", "after the rule's steps");
-    if (!x.failed) {
-        if (r.outputs.count == 0i64) { drop give_up(x, Diag.Syntax, r.line, "a rule needs something to make"); }
-        if (r.steps.count == 0i64)   { drop give_up(x, Diag.Syntax, r.line, "a rule needs a step"); }
-        for (int64:i in 0i64...r.outputs.count) {
-            if (raw p_leaves(raw l_view(r.outputs, i))) {
-                drop give_up(x, Diag.Syntax, r.line,
-                    string_concat("an output has to be below the Npkfile's directory: ", raw l_view(r.outputs, i)));
+    if (!x.failed) { drop check_rule(x, @r); }
+    pass r;
+};
+
+func:some_text = string(Lexer->:x, string:what) never fails {
+    int64:line = x.tok_line;
+    string:s = raw text_of(x, what);
+    if ((!x.failed) && (s.len == 0i64)) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is empty")); }
+    pass s;
+};
+
+func:words6 = List<string>(string:a, string:b, string:c, string:d, string:e, string:f) never fails {
+    List<string>:l = raw list_init::<string>(6i64);
+    drop l_push(@l, a); drop l_push(@l, b); drop l_push(@l, c);
+    drop l_push(@l, d); drop l_push(@l, e); drop l_push(@l, f);
+    pass l;
+};
+
+// --- npk_binary -------------------------------------------------------------------
+
+struct:Binary = {
+    string:entry; string:compiler; string:optimizer; string:llc; string:linker; string:runtime; string:opt;
+    List<string>:tools;
+};
+
+// Every `*.npk` file below a directory. The compiler can't tell which it read,
+// so all of them count.
+func:sources_below = NIL(List<string>->:out, string:dir) never fails {
+    string:p = "**/*.npk";
+    if (dir.len > 0i64) { p = string_concat(string_concat(dir, "/"), p); }
+    List<string>:l = raw npk_glob(p);
+    for (int64:i in 0i64...l.count) { if ((raw l_find_in(out, raw l_view(l, i))) < 0i64) { drop l_push(out, raw l_view(l, i)); } }
+    pass NIL;
+};
+
+// `run [...]` from words with a line's end between them.
+func:run_of = Step(string:words) never fails {
+    Step:s = Step{ shell: false, argv: raw list_init::<string>(8i64) };
+    int64:from = 0i64;
+    for (int64:i in 0i64..words.len) {
+        bool:cut = (i == words.len);
+        if (!cut) { cut = (words.ptr[i] == 10u8); }
+        if (cut) { drop l_push(@s.argv, raw t_slice(words, from, i)); from = i + 1i64; }
+    }
+    pass s;
+};
+
+func:lines3 = string(string:a, string:b, string:c) never fails {
+    pass string_concat(string_concat(string_concat(a, "\n"), string_concat(b, "\n")), c);
+};
+
+// The compile, the object and the link, as the build reference of the pinned
+// compiler has them. The link stands first: it's what the name means.
+func:binary_rules = NIL(BuildFile->:f, string:name, Binary->:b, int64:line) never fails {
+    string:entry = raw t_copy(string_from_bytes(b.entry.ptr, b.entry.len));
+    string:runtime = raw t_copy(string_from_bytes(b.runtime.ptr, b.runtime.len));
+    string:ll = string_concat(name, ".ll");
+    string:better = string_concat(name, ".opt.ll");
+    string:o = string_concat(name, ".o");
+    bool:fast = raw t_eq(string_from_bytes(b.opt.ptr, b.opt.len), "-O2");
+
+    Rule:link = raw rule_empty(line);
+    drop l_push(@link.outputs, name);
+    drop l_push(@link.inputs, o);
+    drop l_push(@link.inputs, runtime);
+    drop list_push(@link.steps, raw run_of(string_concat(raw lines3(string_from_bytes(b.linker.ptr, b.linker.len), "-static", "-o"),
+                                                         string_concat("\n", raw lines3(name, o, runtime)))));
+
+    Rule:object = raw rule_empty(line);
+    drop l_push(@object.outputs, o);
+    drop l_push(@object.inputs, ll);
+    string:from = raw t_copy(ll);
+    if (fast) {
+        drop l_push(@object.outputs, better);
+        drop list_push(@object.steps, raw run_of(string_concat(raw lines3(string_from_bytes(b.optimizer.ptr, b.optimizer.len), "-O2", "-S"),
+                                                               string_concat("\n", raw lines3(ll, "-o", better)))));
+        from = raw t_copy(better);
+    }
+    drop list_push(@object.steps, raw run_of(string_concat(
+        string_concat(raw lines3(string_from_bytes(b.llc.ptr, b.llc.len), string_from_bytes(b.opt.ptr, b.opt.len), "-filetype=obj"),
+                      "\n-relocation-model=static\n"), raw lines3(from, "-o", o))));
+
+    Rule:compile = raw rule_empty(line);
+    drop l_push(@compile.outputs, ll);
+    drop l_push(@compile.inputs, entry);
+    drop sources_below(@compile.inputs, raw p_dir(entry));
+    for (int64:i in 0i64...b.tools.count) {
+        string:t = string_from_bytes(b.tools[i].ptr, b.tools[i].len);
+        if (raw is_directory((raw sx_stat(t)).stamp)) { drop sources_below(@compile.inputs, t); }
+        drop l_push(@compile.tools, t);
+    }
+    drop list_push(@compile.steps, raw run_of(string_concat(raw lines3(string_from_bytes(b.compiler.ptr, b.compiler.len), entry, "-o"),
+                                                            string_concat("\n", ll))));
+    drop list_push(@f.rules, move(link));
+    drop list_push(@f.rules, move(object));
+    drop list_push(@f.rules, move(compile));
+    pass NIL;
+};
+
+func:parse_binary = NIL(Lexer->:x, BuildFile->:f) never fails {
+    int64:line = x.tok_line;
+    drop advance(x);
+    string:name = raw p_clean(raw some_text(x, "the name of the binary"));
+    if ((!x.failed) && (raw p_leaves(name))) {
+        drop give_up(x, Diag.Syntax, line, string_concat("an output has to be below the Npkfile's directory: ", name));
+    }
+    drop want_mark(x, "{", "before the binary's attributes");
+    Binary:b = Binary{ entry: "", compiler: "npkc", optimizer: "opt", llc: "llc", linker: "ld.lld", runtime: "", opt: "-O0",
+                       tools: raw list_init::<string>(1i64) };
+    List<string>:had = raw list_init::<string>(4i64);
+    while (!x.failed) decreases x.src.len - x.at {
+        if (raw mark(x, "}")) { break; }
+        if (x.kind != Tok.Word) { drop give_up(x, Diag.Syntax, x.tok_line, "an attribute or } is due"); break; }
+        string:w = raw here(x);
+        bool:known = ((raw l_find(raw words6("entry", "compiler", "optimizer", "llc", "linker", "runtime"), w)) >= 0i64);
+        if (!known) { known = ((raw l_find(raw words6("opt", "tools", "elide", "", "", ""), w)) >= 0i64); }
+        if (!known) { drop give_up(x, Diag.Syntax, x.tok_line, string_concat("npk_binary has no attribute ", w)); break; }
+        int64:at = x.tok_line;
+        drop attribute(x, @had, w, "npk_binary");
+        if (raw t_eq(w, "tools")) { b.tools = raw clean_list(raw list_of(x, w)); continue; }
+        if (raw t_eq(w, "elide")) {
+            if (raw flag_of(x, w)) {
+                drop give_up(x, Diag.NotYet, at, "elide = true needs a manifest of proofs, and Nitpick can't write one for a program outside its own tree yet");
             }
+            continue;
         }
-        for (int64:i in 0i64...r.inputs.count) {
-            if (r.inputs[i].len == 0i64) { drop give_up(x, Diag.Syntax, r.line, "the name of an input is empty"); }
+        string:v = raw some_text(x, w);
+        if (raw t_eq(w, "entry"))     { b.entry = raw p_clean(v); }
+        if (raw t_eq(w, "compiler"))  { b.compiler = raw t_copy(v); }
+        if (raw t_eq(w, "optimizer")) { b.optimizer = raw t_copy(v); }
+        if (raw t_eq(w, "llc"))       { b.llc = raw t_copy(v); }
+        if (raw t_eq(w, "linker"))    { b.linker = raw t_copy(v); }
+        if (raw t_eq(w, "runtime"))   { b.runtime = raw p_clean(v); }
+        if (raw t_eq(w, "opt")) {
+            if ((!x.failed) && (!((raw t_eq(v, "-O0")) || (raw t_eq(v, "-O2"))))) { drop give_up(x, Diag.Syntax, at, "opt is \"-O0\" or \"-O2\""); }
+            b.opt = raw t_copy(v);
         }
     }
-    pass r;
+    drop want_mark(x, "}", "after the binary's attributes");
+    if (x.failed) { pass NIL; }
+    if (b.entry.len == 0i64) { drop give_up(x, Diag.Syntax, line, "npk_binary needs an entry"); pass NIL; }
+    if (b.runtime.len == 0i64) {
+        // it lies beside the compiler
+        if (!(raw t_has_byte(string_from_bytes(b.compiler.ptr, b.compiler.len), 47u8))) {
+            drop give_up(x, Diag.Syntax, line, "npk_binary needs a runtime, or a compiler with its directory");
+            pass NIL;
+        }
+        b.runtime = raw p_clean(string_concat(raw p_dir(string_from_bytes(b.compiler.ptr, b.compiler.len)), "/npkrt.o"));
+    }
+    drop binary_rules(f, name, @b, line);
+    pass NIL;
 };
 
 // Two rules that name one output, or one rule that names it twice.
@@ -337,7 +629,7 @@ func:check_outputs = NIL(Lexer->:x, BuildFile->:f) never fails {
 pub func:npkfile_parse = Parsed(string:text) never fails {
     Lexer:x = Lexer{ src: raw t_copy(text), at: 0i64, line: 1i64, kind: Tok.End, text: "", tok_line: 1i64,
                      failed: false, diag: Diag.Syntax, bad_line: 0i64, msg: "",
-                     names: raw list_init::<string>(8i64), values: raw list_init::<string>(8i64) };
+                     names: raw list_init::<string>(8i64), values: raw list_init::<Value>(8i64) };
     BuildFile:f = BuildFile{ rules: raw list_init::<Rule>(8i64), goals: raw list_init::<string>(2i64) };
     bool:had_default = false;
     drop advance(@x);
@@ -353,11 +645,11 @@ pub func:npkfile_parse = Parsed(string:text) never fails {
             if (had_default) { drop give_up(@x, Diag.Syntax, x.tok_line, "a second default"); break; }
             had_default = true;
             drop advance(@x);
-            f.goals = raw clean_list(raw str_list(@x));
+            f.goals = raw clean_list(raw list_of(@x, "default"));
             continue;
         }
-        if (raw ahead(@x, Tok.Word, "npk_binary")) { drop not_yet(@x, "npk_binary"); break; }
-        drop give_up(@x, Diag.Syntax, x.tok_line, "let, rule or default is due");
+        if (raw ahead(@x, Tok.Word, "npk_binary")) { drop parse_binary(@x, @f); continue; }
+        drop give_up(@x, Diag.Syntax, x.tok_line, "let, rule, npk_binary or default is due");
     }
     if (!x.failed) { drop check_outputs(@x, @f); }
     pass Parsed{ ok: !x.failed, diag: x.diag, line: x.bad_line, msg: raw t_copy(string_from_bytes(x.msg.ptr, x.msg.len)), file: move(f) };

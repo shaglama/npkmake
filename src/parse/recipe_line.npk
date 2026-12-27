@@ -1,0 +1,77 @@
+// What a line of a recipe is (doc 01 section 2.4): it starts with a TAB or with
+// what `.RECIPEPREFIX` says, and stands behind a rule.
+mod:recipe_line;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+
+// The mark that a recipe's lines start with here and now.
+pub func:recipe_prefix = uint8(Vars->:v) never fails {
+    int64:i = raw v_find(v, ".RECIPEPREFIX");
+    if (i == 0i64) { pass 9u8; }
+    string:s = raw v_value(v, i);
+    if (s.len == 0i64) { pass 9u8; }
+    pass s.ptr[0i64];
+};
+
+pub func:recipe_begin = MkRecipe(Vars->:v, int64:line) never fails {
+    pass MkRecipe{ lines: raw chain_none(), line: line, file: v.file_no, prefix: raw recipe_prefix(v) };
+};
+
+// Adds one line. `text` is what stands behind the mark, with joined lines as
+// the file has them: the shell gets the backslash and the newline.
+pub func:recipe_add = NIL(Vars->:v, MkRecipe->:r, string:text, int64:line) never fails {
+    drop list_push(@v.mk.lines, RecipeLine{ text: raw m_str(@v.mk, text), line: line, next: 0i64 });
+    int64:i = v.mk.lines.count - 1i64;
+    if (r.lines.first == 0i64) { r.lines.first = i; } else { v.mk.lines[r.lines.last].next = i; }
+    r.lines.last = i;
+    pass NIL;
+};
+
+// What a line of a recipe says of itself, before the command.
+#[derive(Copy)]
+pub struct:Marks = { bool:quiet; bool:keep_on; bool:always; int64:at; };     // `@`, `-`, `+`, and where the command begins
+
+pub func:marks_of = Marks(string:s) never fails {
+    Marks:m = Marks{ quiet: false, keep_on: false, always: false, at: 0i64 };
+    for (int64:i in 0i64...s.len) {
+        uint8:c = s.ptr[i];
+        if (c == 64u8) { m.quiet = true; continue; }
+        if (c == 45u8) { m.keep_on = true; continue; }
+        if (c == 43u8) { m.always = true; continue; }
+        if (raw is_blank(c)) { continue; }
+        m.at = i;
+        pass m;
+    }
+    m.at = s.len;
+    pass m;
+};
+
+// The text as the shell gets it: behind a joined newline the recipe's mark goes.
+pub func:shell_text = string(string:s, uint8:prefix) never fails {
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        drop buf_byte(@b, s.ptr[i]);
+        i = i + 1i64;
+        if ((s.ptr[i - 1i64] == 10u8) && (i < s.len)) { if (s.ptr[i] == prefix) { i = i + 1i64; } }
+    }
+    pass (raw buf_take(@b));
+};
+
+// Why a line that isn't a recipe's makes no sense, in GNU Make's words.
+pub func:no_separator = string(string:line, uint8:prefix) never fails {
+    bool:eight = (line.len >= 8i64);
+    if (eight) { for (int64:i in 0i64...8i64) { if (line.ptr[i] != 32u8) { eight = false; } } }
+    if (eight && (prefix == 9u8)) { pass "missing separator (did you mean TAB instead of 8 spaces?)"; }
+    if ((raw t_starts(line, "ifeq")) || (raw t_starts(line, "ifneq"))) {
+        Span:w = raw next_word(line, 0i64);
+        if ((!(raw t_eq(raw t_slice(line, 0i64, w.hi), "ifeq"))) && (!(raw t_eq(raw t_slice(line, 0i64, w.hi), "ifneq")))) {
+            pass "missing separator (ifeq/ifneq must be followed by whitespace)";
+        }
+    }
+    pass "missing separator";
+};

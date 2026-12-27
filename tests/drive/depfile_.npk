@@ -1,0 +1,50 @@
+// Reads a depfile, and prints the names in it with a NUL behind each, for
+// tests/depfiles.py.
+//
+//   depfile_ FILE OUTPUT...
+mod:depfile_;
+
+use "../../src/base/text.npk".*;
+use "../../src/parse/depfile.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len < 2i64) { exit 2i32; }
+    List<string>:ours = raw list_init::<string>(2i64);
+    for (int64:i in 2i64...argv.len) { drop l_push(@ours, string_from_bytes(argv[i].ptr, argv[i].len)); }
+    Depfile:d = raw depfile_read(string_from_bytes(argv[1i64].ptr, argv[1i64].len), @ours);
+    if (!d.ok) {
+        string:m = string_concat(int_to_string(d.line), " ");
+        drop say(string_concat(m, string_from_bytes(d.msg.ptr, d.msg.len)));
+        exit 1i32;
+    }
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...d.needs.count) {
+        drop buf_str(@b, string_from_bytes(d.needs[i].ptr, d.needs[i].len));
+        drop buf_byte(@b, 0u8);
+    }
+    drop say(raw buf_take(@b));
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

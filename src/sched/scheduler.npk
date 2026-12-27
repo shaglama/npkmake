@@ -28,8 +28,9 @@ pub func:report = NIL(Diag:d, string:msg) never fails {
 
 // --- what a recipe gets -------------------------------------------------------
 
-// Sorted by name. A variable that isn't set stays out.
-func:recipe_env = List<string>() never fails {
+// Sorted by name. A variable that isn't set stays out. `more` are the names of
+// the rule's `env`.
+func:recipe_env = List<string>(List<string>->:more) never fails {
     List<string>:out = raw list_init::<string>(5i64);
     List<string>:names = raw list_init::<string>(5i64);
     drop l_push(@names, "HOME");
@@ -37,6 +38,11 @@ func:recipe_env = List<string>() never fails {
     drop l_push(@names, "LC_ALL");
     drop l_push(@names, "PATH");
     drop l_push(@names, "TMPDIR");
+    for (int64:i in 0i64...(<-more).count) {
+        string:n = string_from_bytes((<-more)[i].ptr, (<-more)[i].len);
+        if ((raw l_find(names, n)) < 0i64) { drop l_push(@names, n); }
+    }
+    drop l_sort(@names);
     for (int64:i in 0i64...names.count) {
         EnvVar:v = raw sx_env(raw l_view(names, i));
         if (v.set) {
@@ -47,7 +53,11 @@ func:recipe_env = List<string>() never fails {
     pass out;
 };
 
-func:program_of = string(string:word) never fails {
+// The file that a step starts, from here; `dir` is where it runs.
+func:program_of = string(string:word, string:dir) never fails {
+    if ((dir.len > 0i64) && (raw t_has_byte(word, 47u8)) && (!(raw t_starts(word, "/")))) {
+        pass (raw find_program(string_concat(string_concat(dir, "/"), word), ""));
+    }
     EnvVar:p = raw sx_env("PATH");
     if (!p.set) { p.value = ""; }
     if (!p.set && !(raw t_has_byte(word, 47u8))) { pass ""; }
@@ -77,8 +87,8 @@ struct:JobEnd = { bool:started; bool:good; string:how; };
 
 // The job stays in our process group: a Ctrl-C reaches it as it reaches us.
 // Its own group comes with the signals that WP-27 handles.
-func:run_step = JobEnd(string:program, List<string>:argv, List<string>:env) never fails {
-    JobSpec:spec = JobSpec{ program: raw t_copy(program), argv: raw l_copy(argv), env: raw l_copy(env), dir: "",
+func:run_step = JobEnd(string:program, List<string>:argv, List<string>:env, string:dir) never fails {
+    JobSpec:spec = JobSpec{ program: raw t_copy(program), argv: raw l_copy(argv), env: raw l_copy(env), dir: raw t_copy(dir),
                             group: false, one_pipe: false, own_errors: false };
     Started:st = raw job_start(@spec);
     if (st.fault != StartFault.None) { pass JobEnd{ started: false, good: false, how: "" }; }
@@ -148,10 +158,38 @@ func:remove_changed = NIL(Files->:was) never fails {
     pass NIL;
 };
 
+// The first word of a shell's text, or "" when the shell would change it.
+func:plain_word = string(string:text) never fails {
+    int64:from = 0i64;
+    while (from < text.len) decreases text.len - from {
+        if ((text.ptr[from] != 32u8) && (text.ptr[from] != 9u8) && (text.ptr[from] != 10u8)) { break; }
+        from = from + 1i64;
+    }
+    int64:to = from;
+    while (to < text.len) decreases text.len - to {
+        uint8:c = text.ptr[to];
+        if ((c == 32u8) || (c == 9u8) || (c == 10u8) || (c == 59u8)) { break; }
+        if (raw t_has_byte("$`\"'\\|&<>()*?[]#~={}!", c)) { pass ""; }
+        to = to + 1i64;
+    }
+    pass (raw t_slice(text, from, to));
+};
+
 func:programs_of = Files(Rule->:r) never fails {
     List<string>:found = raw list_init::<string>(r.steps.count + 1i64);
+    string:dir = string_from_bytes(r.cwd.ptr, r.cwd.len);
     for (int64:i in 0i64...r.steps.count) {
-        string:p = raw program_of(raw l_view(r.steps[i].argv, 0i64));
+        if (r.steps[i].shell) {
+            drop l_push(@found, SHELL);
+            // the first word, if it's a plain one that `PATH` leads to; the rest isn't known
+            string:first = raw plain_word(raw l_view(r.steps[i].argv, 0i64));
+            if (first.len > 0i64) {
+                string:q = raw program_of(first, dir);
+                if (q.len > 0i64) { drop l_push(@found, q); }
+            }
+            continue;
+        }
+        string:p = raw program_of(raw l_view(r.steps[i].argv, 0i64), dir);
         if (p.len == 0i64) {
             pass Files{ ok: false, all_there: false, list: raw list_init::<PathDigest>(1i64),
                         stamps: raw list_init::<StatStamp>(1i64),
@@ -163,10 +201,12 @@ func:programs_of = Files(Rule->:r) never fails {
 };
 
 // -1: the target failed. 0: nothing to do. 1: its recipe ran.
-func:build_one = int64(Rule->:r, Store->:store, List<string>:env, bool:always, bool:explain, bool:prereq_ran) never fails {
+func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always, bool:explain, bool:prereq_ran, bool:phony_prereq) never fails {
+    List<string>:env = raw recipe_env(@r.env);
+    string:dir = raw t_copy(string_from_bytes(r.cwd.ptr, r.cwd.len));
     string:target = raw t_copy(raw l_view(r.outputs, 0i64));
 
-    Files:inputs = raw digest_all(r.inputs, Dirs.ByNames);
+    Files:inputs = raw digest_all(needs, Dirs.ByNames);
     if (!inputs.all_there) {
         if (inputs.why == HashState.Missing) {
             string:m = string_concat("no rule makes ", string_from_bytes(inputs.bad.ptr, inputs.bad.len));
@@ -197,17 +237,19 @@ func:build_one = int64(Rule->:r, Store->:store, List<string>:env, bool:always, b
             path: raw t_copy(string_from_bytes(named.list[i].path.ptr, named.list[i].path.len)),
             digest: raw t_copy(string_from_bytes(named.list[i].digest.ptr, named.list[i].digest.len)) });
     }
-    Files:was = raw digest_all(r.outputs, Dirs.Refused);
+    List<string>:outputs = raw list_init::<string>(1i64);
+    if (!r.phony) { outputs = raw l_copy(r.outputs); }
+    Files:was = raw digest_all(outputs, Dirs.Refused);
     if (!was.ok) {
         drop cant_read(string_from_bytes(was.bad.ptr, was.bad.len), was.why);
         pass (0i64 - 1i64);
     }
 
-    string:d_recipe = raw recipe_digest(r.steps);
+    string:d_recipe = raw recipe_digest(@r.steps, dir);
     string:d_env = raw environment_digest(env);
     string:d_tools = raw tools_digest(tools.list);
     int64:at = raw store_find(store, target);
-    Facts:f = Facts{ always_make: always, phony: false, phony_prereq: false, has_record: (at >= 0i64),
+    Facts:f = Facts{ always_make: always, phony: r.phony, phony_prereq: phony_prereq, has_record: (at >= 0i64),
                      outputs_exist: was.all_there, outputs_same: false, recipe_same: false, env_same: false,
                      tools_same: false, inputs_same: false, discovered_same: true, prereq_ran: prereq_ran };
     if (at >= 0i64) {
@@ -220,14 +262,15 @@ func:build_one = int64(Rule->:r, Store->:store, List<string>:env, bool:always, b
     RebuildReason:why = raw decide(f);
     if (explain) {
         string:x = string_concat(string_concat("npkmake: explain: ", target), ": ");
-        drop say(string_concat(string_concat(x, raw reason_name(why)), "\n"));
+        x = string_concat(x, raw reason_name(why));
+        for (int64:i in 0i64...r.steps.count) { if (r.steps[i].shell) { x = string_concat(x, " (tools: partly known)"); break; } }
+        drop say(string_concat(x, "\n"));
     }
     if (!(raw must_run(why))) { pass 0i64; }
 
-    for (int64:o in 0i64...r.outputs.count) {
-        string:dir = raw p_dir(raw l_view(r.outputs, o));
-        if (!(raw sx_mkdirs(dir))) {
-            drop report(Diag.CannotRun, string_concat("no directory can be made for ", raw l_view(r.outputs, o)));
+    for (int64:o in 0i64...outputs.count) {
+        if (!(raw sx_mkdirs(raw p_dir(raw l_view(outputs, o))))) {
+            drop report(Diag.CannotRun, string_concat("no directory can be made for ", raw l_view(outputs, o)));
             pass (0i64 - 1i64);
         }
     }
@@ -238,12 +281,20 @@ func:build_one = int64(Rule->:r, Store->:store, List<string>:env, bool:always, b
             if (w > 0i64) { line = string_concat(line, " "); }
             line = string_concat(line, raw shown(raw l_view(r.steps[s].argv, w)));
         }
+        List<string>:argv = raw list_init::<string>(r.steps[s].argv.count + 3i64);
+        if (r.steps[s].shell) {
+            line = raw t_copy(raw l_view(r.steps[s].argv, 0i64));
+            drop l_push(@argv, SHELL);
+            drop l_push(@argv, "-e");
+            drop l_push(@argv, "-c");
+        }
         drop say(string_concat(line, "\n"));
-        List<string>:argv = raw list_init::<string>(r.steps[s].argv.count + 1i64);
         for (int64:w2 in 0i64...r.steps[s].argv.count) { drop l_push(@argv, raw l_view(r.steps[s].argv, w2)); }
         // looked up again: an earlier step may have made it
-        string:prog = raw program_of(raw l_view(argv, 0i64));
-        JobEnd:je = raw run_step(prog, argv, env);
+        string:prog = raw program_of(raw l_view(argv, 0i64), dir);
+        // from `dir` its own name leads to it
+        if ((prog.len > 0i64) && (dir.len > 0i64) && (raw t_has_byte(raw l_view(argv, 0i64), 47u8))) { prog = raw t_copy(raw l_view(argv, 0i64)); }
+        JobEnd:je = raw run_step(prog, argv, env, dir);
         bool:good = je.good;
         if (!je.started) {
             drop report(Diag.CannotRun, string_concat("a job couldn't be started, for ", target));
@@ -254,19 +305,20 @@ func:build_one = int64(Rule->:r, Store->:store, List<string>:env, bool:always, b
                 drop report(Diag.RecipeFailed, string_concat(m3, string_from_bytes(je.how.ptr, je.how.len)));
             }
         }
-        if (!good) { drop remove_changed(@was); pass (0i64 - 1i64); }
+        if (!good) { if (!r.precious) { drop remove_changed(@was); } pass (0i64 - 1i64); }
     }
     int64:ms = ((mono_now()) - t0) / 1000000i64;
 
-    Files:made = raw digest_all(r.outputs, Dirs.Refused);
+    Files:made = raw digest_all(outputs, Dirs.Refused);
     if (!made.all_there) {
         if (made.why == HashState.Missing) {
             string:m4 = string_concat("the recipe ended well and didn't make ", string_from_bytes(made.bad.ptr, made.bad.len));
             drop report(Diag.OutputNotMade, m4);
         } else { drop cant_read(string_from_bytes(made.bad.ptr, made.bad.len), made.why); }
-        drop remove_changed(@was);
+        if (!r.precious) { drop remove_changed(@was); }
         pass (0i64 - 1i64);
     }
+    if (r.phony) { pass 1i64; }      // nothing of it stays, so nothing is remembered
     drop store_put(store, TraceRecord{ target: move(target), recipe: move(d_recipe), environment: move(d_env),
                                        tools: move(d_tools), inputs: move(inputs.list), outputs: move(made.list), millis: ms });
     pass 1i64;
@@ -274,18 +326,34 @@ func:build_one = int64(Rule->:r, Store->:store, List<string>:env, bool:always, b
 
 // All of the plan, up to the first target that fails.
 pub func:run_plan = Outcome(BuildFile->:f, List<int64>:order, Store->:store, bool:always, bool:explain) never fails {
-    List<string>:env = raw recipe_env();
     List<bool>:ran = raw list_init::<bool>(f.rules.count + 1i64);
     for (int64:i in 0i64...f.rules.count) { drop list_push(@ran, false); }
     Outcome:o = Outcome{ code: EXIT_OK, ran: 0i64 };
     for (int64:k in 0i64...order.count) {
         int64:r = order[k];
         bool:before = false;
+        bool:phony = false;
+        List<string>:needs = raw list_init::<string>(f.rules[r].inputs.count + 1i64);
         for (int64:n in 0i64...f.rules[r].inputs.count) {
             int64:m = raw maker_of(f, raw l_view(f.rules[r].inputs, n));
-            if (m >= 0i64) { if (ran[m]) { before = true; } }
+            if (m >= 0i64) {
+                if (ran[m]) { before = true; }
+                if (f.rules[m].phony) { phony = true; continue; }     // there's no file of that name
+            }
+            drop l_push(@needs, raw l_view(f.rules[r].inputs, n));
         }
-        int64:got = raw build_one(@f.rules[r], store, env, always, explain, before);
+        bool:gone = false;
+        for (int64:n in 0i64...f.rules[r].after.count) {
+            string:a = raw l_view(f.rules[r].after, n);
+            if ((raw maker_of(f, a)) >= 0i64) { continue; }
+            if ((raw sx_stat(a)).found == Found.Yes) { continue; }
+            string:m = string_concat(string_concat("no rule makes ", a), ", and it isn't there; needed by ");
+            drop report(Diag.NoRule, string_concat(m, raw l_view(f.rules[r].outputs, 0i64)));
+            gone = true;
+            break;
+        }
+        if (gone) { o.code = EXIT_BUILD; break; }
+        int64:got = raw build_one(@f.rules[r], needs, store, always, explain, before, phony);
         if (got < 0i64) { o.code = EXIT_BUILD; break; }
         if (got > 0i64) { ran[r] = true; o.ran = o.ran + 1i64; }
     }

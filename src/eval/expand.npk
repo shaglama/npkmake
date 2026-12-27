@@ -35,11 +35,14 @@ pub func:expand_entry = string(Vars->:v, int64:i) never fails {
     if (!(raw v_enter(v))) { pass ""; }
     v.all[i].busy = v.all[i].busy + 1i64;
     int64:outer = v.var_line;
+    int64:outer_file = v.var_file;
     v.var_line = v.all[i].line;
+    v.var_file = v.all[i].file;
     string:text = raw t_copy(raw v_value(v, i));
     string:out = raw expand(v, text);
     v.all[i].busy = v.all[i].busy - 1i64;
     v.var_line = outer;
+    v.var_file = outer_file;
     drop v_leave(v);
     pass out;
 };
@@ -150,7 +153,14 @@ pub func:expand = string(Vars->:v, string:text) never fails {
             if (text.ptr[k] == close_) { end_ = k; break; }
         }
         if (nested) { end_ = raw closing(text, from, c); }
-        if (end_ < 0i64) { drop v_fail(v, "unterminated variable reference"); pass ""; }
+        if (end_ < 0i64) {
+            for (int64:k in from...text.len) { if (text.ptr[k] == close_) { end_ = k; break; } }
+            if (end_ < 0i64) { drop v_fail(v, "unterminated variable reference"); pass ""; }
+            // too few closing brackets: GNU Make takes the name up to the first
+            // one as it stands, and drops the rest of the text
+            drop buf_str(@b, raw reference(v, raw t_slice(text, from, end_)));
+            break;
+        }
         string:inner = raw t_slice(text, from, end_);
         if (nested) {
             if (!(raw v_enter(v))) { pass ""; }

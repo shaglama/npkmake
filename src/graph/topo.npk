@@ -67,7 +67,8 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
             int64:top = path.count - 1i64;
             int64:r = path[top];
             int64:at = next[top];
-            if (at >= f.rules[r].inputs.count) {
+            int64:plain = f.rules[r].inputs.count;
+            if (at >= (plain + f.rules[r].after.count)) {
                 colour[r] = 2i64;
                 drop list_push(@p.order, r);
                 discard(raw list_pop(@path));
@@ -75,11 +76,13 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
                 continue;
             }
             next[top] = at + 1i64;
-            int64:m = raw maker_of(f, raw l_view(f.rules[r].inputs, at));
+            // the `order_only` ones come behind the others
+            string:need = "";
+            if (at < plain) { need = raw t_copy(raw l_view(f.rules[r].inputs, at)); }
+            else { need = raw t_copy(raw l_view(f.rules[r].after, at - plain)); }
+            int64:m = raw maker_of(f, need);
             if (m < 0i64) {
-                if ((raw l_find(leaves, raw l_view(f.rules[r].inputs, at))) < 0i64) {
-                    drop l_push(@leaves, raw l_view(f.rules[r].inputs, at));
-                }
+                if ((raw l_find(leaves, need)) < 0i64) { drop l_push(@leaves, need); }
                 continue;
             }
             if (colour[m] == 1i64) {

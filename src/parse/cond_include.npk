@@ -1,0 +1,241 @@
+// Conditionals and `include` (doc 01 section 2.4).
+mod:cond_include;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../eval/assign.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/functions.npk".*;
+use "../eval/glob.npk".*;
+use "../eval/strpool.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./makefile.npk".*;
+
+// --- conditionals --------------------------------------------------------------------
+
+#[derive(Copy)]
+pub enum:CondState = { Taken; Waiting; Over; };     // this branch is read; a later one may be; none any more
+
+#[derive(Copy)]
+pub struct:Cond = { CondState:state; bool:else_seen; };
+
+pub func:COND_LIMIT = int64() never fails { pass 10000i64; };
+
+// Is a line read here? It is when every conditional around it says so.
+pub func:cond_reads = bool(List<Cond>->:c) never fails {
+    if ((<-c).count == 0i64) { pass true; }
+    pass ((<-c)[(<-c).count - 1i64].state == CondState.Taken);
+};
+
+func:extra = NIL(Vars->:v, string:text, string:word) never fails {
+    if ((raw trim(text)).len > 0i64) { drop v_say(v, 2i64, string_concat(string_concat("extraneous text after '", word), "' directive")); }
+    pass NIL;
+};
+
+func:bad_syntax = bool(Vars->:v) never fails { drop v_fail_here(v, "invalid syntax in conditional"); pass false; };
+
+// `ifeq (a,b)`, `ifeq 'a' "b"`: are the two the same?
+func:same_two = bool(Vars->:v, string:text, string:word) never fails {
+    string:s = raw trim(text);
+    if (s.len == 0i64) { pass (raw bad_syntax(v)); }
+    uint8:open = s.ptr[0i64];
+    string:a = "";
+    string:b = "";
+    int64:next = 0i64;
+    if (open == 40u8) {
+        // up to the comma that no parenthesis holds
+        int64:deep = 0i64;
+        int64:i = 1i64;
+        while (i < s.len) decreases s.len - i {
+            if (s.ptr[i] == 40u8) { deep = deep + 1i64; }
+            if (s.ptr[i] == 41u8) { deep = deep - 1i64; }
+            if ((s.ptr[i] == 44u8) && (deep <= 0i64)) { break; }
+            i = i + 1i64;
+        }
+        if (i >= s.len) { pass (raw bad_syntax(v)); }
+        a = raw t_slice(s, 1i64, i);
+        int64:e = a.len;
+        while (e > 0i64) decreases e { if (!(raw is_blank(a.ptr[e - 1i64]))) { break; } e = e - 1i64; }
+        a = raw t_slice(a, 0i64, e);
+        i = i + 1i64;
+        while (i < s.len) decreases s.len - i { if (!(raw is_space(s.ptr[i]))) { break; } i = i + 1i64; }
+        int64:from = i;
+        deep = 0i64;
+        while (i < s.len) decreases s.len - i {
+            if (s.ptr[i] == 40u8) { deep = deep + 1i64; }
+            if (s.ptr[i] == 41u8) { deep = deep - 1i64; if (deep < 0i64) { break; } }
+            i = i + 1i64;
+        }
+        if (i >= s.len) { pass (raw bad_syntax(v)); }
+        b = raw t_slice(s, from, i);
+        next = i + 1i64;
+    } else {
+        if ((open != 34u8) && (open != 39u8)) { pass (raw bad_syntax(v)); }
+        int64:i = 1i64;
+        while (i < s.len) decreases s.len - i { if (s.ptr[i] == open) { break; } i = i + 1i64; }
+        if (i >= s.len) { pass (raw bad_syntax(v)); }
+        a = raw t_slice(s, 1i64, i);
+        i = i + 1i64;
+        while (i < s.len) decreases s.len - i { if (!(raw is_blank(s.ptr[i]))) { break; } i = i + 1i64; }
+        if (i >= s.len) { pass (raw bad_syntax(v)); }
+        uint8:q = s.ptr[i];
+        if ((q != 34u8) && (q != 39u8)) { pass (raw bad_syntax(v)); }
+        int64:from = i + 1i64;
+        i = from;
+        while (i < s.len) decreases s.len - i { if (s.ptr[i] == q) { break; } i = i + 1i64; }
+        if (i >= s.len) { pass (raw bad_syntax(v)); }
+        b = raw t_slice(s, from, i);
+        next = i + 1i64;
+    }
+    drop extra(v, raw t_slice(s, next, s.len), word);
+    string:x = raw expand(v, a);
+    if (v.failed) { pass false; }
+    string:y = raw expand(v, b);
+    pass (raw t_eq(x, y));
+};
+
+func:is_defined = bool(Vars->:v, string:text) never fails {
+    string:name = raw expand(v, raw trim(text));
+    if (v.failed) { pass false; }
+    int64:e = 0i64;
+    while (e < name.len) decreases name.len - e { if (raw is_space(name.ptr[e])) { break; } e = e + 1i64; }
+    if ((raw trim(raw t_slice(name, e, name.len))).len > 0i64) { pass (raw bad_syntax(v)); }
+    int64:i = raw v_find(v, raw t_slice(name, 0i64, e));
+    if (i == 0i64) { pass false; }
+    pass ((raw v_value(v, i)).len > 0i64);
+};
+
+func:is_cond = bool(string:w) never fails {
+    pass ((raw t_eq(w, "ifdef")) || (raw t_eq(w, "ifndef")) || (raw t_eq(w, "ifeq")) || (raw t_eq(w, "ifneq")));
+};
+
+// What `ifdef` and its kind say of the text behind them.
+func:holds = bool(Vars->:v, string:word, string:text) never fails {
+    if (raw t_eq(word, "ifdef"))  { pass (raw is_defined(v, text)); }
+    if (raw t_eq(word, "ifndef")) { pass (!(raw is_defined(v, text))); }
+    if (raw t_eq(word, "ifeq"))   { pass (raw same_two(v, text, word)); }
+    pass (!(raw same_two(v, text, word)));
+};
+
+// Takes a line that belongs to a conditional. False: it's another line.
+pub func:cond_line = bool(Vars->:v, List<Cond>->:c, string:s) never fails {
+    Span:w = raw next_word(s, 0i64);
+    string:word = raw t_slice(s, w.lo, w.hi);
+    string:rest = raw t_slice(s, w.hi, s.len);
+    if (!((raw is_cond(word)) || (raw t_eq(word, "endif")) || (raw t_eq(word, "else")))) { pass false; }
+    // `endif = 1` gives a variable of that name a value
+    Assign:a = raw assign_at(s, w.lo);
+    if ((a.op != Op.None) && (a.name_end == w.hi)) { pass false; }
+    if (raw is_cond(word)) {
+        if ((<-c).count >= (raw COND_LIMIT())) { drop v_fail_here(v, "conditionals stand in each other more than 10000 deep"); pass true; }
+        Cond:n = Cond{ state: CondState.Over, else_seen: false };
+        // inside a branch that isn't read it's only counted
+        if (raw cond_reads(c)) {
+            n.state = CondState.Waiting;
+            if (raw holds(v, word, rest)) { n.state = CondState.Taken; }
+        }
+        drop list_push(c, n);
+        pass true;
+    }
+    int64:top = (<-c).count - 1i64;
+    if (raw t_eq(word, "endif")) {
+        drop extra(v, rest, "endif");
+        if (top < 0i64) { drop v_fail_here(v, "extraneous 'endif'"); pass true; }
+        discard(raw list_pop(c));
+        pass true;
+    }
+    if (top < 0i64) { drop v_fail_here(v, "extraneous 'else'"); pass true; }
+    if ((<-c)[top].else_seen) { drop v_fail_here(v, "only one 'else' per conditional"); pass true; }
+    CondState:was = (<-c)[top].state;
+    if (was == CondState.Taken) { (<-c)[top].state = CondState.Over; }
+    Span:w2 = raw next_word(rest, 0i64);
+    string:word2 = raw t_slice(rest, w2.lo, w2.hi);
+    if (word2.len == 0i64) {
+        (<-c)[top].else_seen = true;
+        if (was == CondState.Waiting) { (<-c)[top].state = CondState.Taken; }
+        pass true;
+    }
+    if (!(raw is_cond(word2))) {
+        drop extra(v, rest, "else");
+        if (was == CondState.Waiting) { (<-c)[top].state = CondState.Taken; }
+        pass true;
+    }
+    if (was == CondState.Waiting) {
+        if (raw holds(v, word2, raw t_slice(rest, w2.hi, rest.len))) { (<-c)[top].state = CondState.Taken; }
+    }
+    pass true;
+};
+
+// --- include ---------------------------------------------------------------------------
+
+pub func:INCLUDE_LIMIT = int64() never fails { pass 100i64; };
+
+// The file that a name in an `include` means: from here, then in the directories
+// of `-I` and in the system's. "" when there's none.
+func:look_up = string(Vars->:v, string:name) never fails {
+    Stat:s = raw sx_stat(name);
+    if (s.found == Found.Yes) { if (!(raw is_directory(s.stamp))) { pass (raw t_copy(name)); } }
+    if (raw t_starts(name, "/")) { pass ""; }
+    List<string>:dirs = raw l_copy(v.mk.include_dirs);
+    int64:i = raw v_find(v, ".INCLUDE_DIRS");
+    if (i != 0i64) {
+        List<string>:more = raw words_of(raw v_value(v, i));
+        for (int64:k in 0i64...more.count) { drop l_push(@dirs, raw l_view(more, k)); }
+    }
+    for (int64:k in 0i64...dirs.count) {
+        string:full = string_concat(string_concat(raw l_view(dirs, k), "/"), name);
+        Stat:t = raw sx_stat(full);
+        if (t.found == Found.Yes) { if (!(raw is_directory(t.stamp))) { pass full; } }
+    }
+    pass "";
+};
+
+// Reads one Makefile, and puts the place back where it was. False: it isn't there.
+pub func:read_makefile = bool(Vars->:v, string:name) never fails {
+    if (v.mk.depth >= (raw INCLUDE_LIMIT())) { drop v_fail_here(v, "files are included in each other more than 100 deep"); pass true; }
+    Result<cstring>:cp = to_cstring(name);
+    if (cp.is_error) { pass false; }
+    Result<string>:text = read_file(cp.value);
+    if (text.is_error) { pass false; }
+    // the list has a space before each name but the first
+    int64:i = raw v_global(v, "MAKEFILE_LIST");
+    string:list = "";
+    if (v.all[i].defined) { list = raw t_copy(raw v_value(v, i)); }
+    if (list.len > 0i64) { list = string_concat(list, " "); }
+    drop v_set(v, "MAKEFILE_LIST", string_concat(list, name), Flavor.Simple, Origin.File);
+    string:file = string_concat(string_from_bytes(v.file.ptr, v.file.len), "");
+    int64:no = v.file_no;
+    int64:line = v.line;
+    v.file = raw t_copy(name);
+    drop l_push(@v.files, name);
+    v.file_no = v.files.count - 1i64;
+    v.mk.depth = v.mk.depth + 1i64;
+    Lines:l = raw lines_of(text.value, false);
+    drop read_text(v, @l);
+    v.mk.depth = v.mk.depth - 1i64;
+    v.file = raw t_copy(file);
+    v.file_no = no;
+    v.line = line;
+    pass true;
+};
+
+// `include NAMES`, and `-include` with `may_miss`.
+pub func:include_line = NIL(Vars->:v, string:text, bool:may_miss) never fails {
+    List<Name>:names = raw names_in(raw expand(v, text), false);
+    if (v.failed) { pass NIL; }
+    for (int64:i in 0i64...names.count) {
+        string:name = string_from_bytes(names[i].text.ptr, names[i].text.len);
+        Included:one = Included{ name: raw m_str(@v.mk, name), file: v.file_no, line: v.line, may_miss: may_miss, found: false };
+        string:path = raw look_up(v, name);
+        if (path.len > 0i64) {
+            one.name = raw m_str(@v.mk, path);
+            one.found = raw read_makefile(v, path);
+        }
+        drop list_push(@v.mk.included, one);
+        if (v.failed) { pass NIL; }
+    }
+    pass NIL;
+};

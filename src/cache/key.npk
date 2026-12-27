@@ -20,18 +20,26 @@ func:put_num = NIL(Buf->:b, int64:n) never fails {
     pass NIL;
 };
 
-pub func:recipe_digest = string(List<Step>:steps) never fails {
+// What runs a `shell` step. `-e` ends it at the first command that fails.
+pub fixed string:SHELL = "/bin/sh";
+
+// `dir` is where the recipe runs, from the build file's directory.
+pub func:recipe_digest = string(List<Step>->:steps, string:dir) never fails {
     Buf:b = raw buf_init();
     drop put(@b, "recipe");
     drop put_num(@b, 1i64);          // the format's version
     drop put(@b, "hash");
-    drop put(@b, "");                // the directory, from the build file's
-    drop put_num(@b, steps.count);
-    for (int64:i in 0i64...steps.count) {
-        drop put(@b, "run");
-        drop put_num(@b, steps[i].argv.count);
-        for (int64:k in 0i64...steps[i].argv.count) {
-            drop put(@b, string_from_bytes(steps[i].argv[k].ptr, steps[i].argv[k].len));
+    drop put(@b, dir);
+    drop put_num(@b, (<-steps).count);
+    for (int64:i in 0i64...(<-steps).count) {
+        if ((<-steps)[i].shell) {
+            drop put(@b, "shell");
+            drop put(@b, SHELL);
+            drop put(@b, "-e -c");
+        } else { drop put(@b, "run"); }
+        drop put_num(@b, (<-steps)[i].argv.count);
+        for (int64:k in 0i64...(<-steps)[i].argv.count) {
+            drop put(@b, string_from_bytes((<-steps)[i].argv[k].ptr, (<-steps)[i].argv[k].len));
         }
     }
     string:d = raw digest_of(raw buf_view(@b));

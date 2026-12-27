@@ -1,0 +1,186 @@
+// Variables that belong to a target or a pattern (doc 01 section 2.1).
+mod:target_vars;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/assign.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/functions.npk".*;
+use "../eval/strpool.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "./makefile.npk".*;
+
+struct:Given = { bool:set; string:name; Op:op; string:value; Origin:origin; bool:own_only; bool:exported; };
+
+// Is what stands behind the colon an assignment?
+func:given_in = Given(Vars->:v, string:s, bool:for_some) never fails {
+    Given:g = Given{ set: false, name: "", op: Op.None, value: "", origin: Origin.File, own_only: false, exported: false };
+    int64:at = 0i64;
+    int64:semi = raw find_mark(s, 0i64, ";");
+    // each turn takes one word off
+    while (at < s.len) decreases s.len - at {
+        while (at < s.len) decreases s.len - at { if (!(raw is_space(s.ptr[at]))) { break; } at = at + 1i64; }
+        Assign:a = raw assign_at(s, at);
+        if ((a.op != Op.None) && (semi >= 0i64) && (semi < a.name_end)) { pass g; }      // that's in a recipe
+        if (a.op != Op.None) {
+            g.name = raw trim(raw expand(v, raw t_slice(s, at, a.name_end)));
+            g.op = a.op;
+            g.value = raw t_slice(s, a.value_at, s.len);
+            g.set = true;
+            if ((!v.failed) && for_some && (g.name.len == 0i64)) { drop v_fail_here(v, "empty variable name"); }
+            pass g;
+        }
+        Span:w = raw next_word(s, at);
+        string:word = raw t_slice(s, w.lo, w.hi);
+        at = w.hi;
+        if (raw t_eq(word, "export"))   { g.exported = true; continue; }
+        if (raw t_eq(word, "unexport")) { g.exported = false; continue; }
+        if (raw t_eq(word, "override")) { g.origin = Origin.Override; continue; }
+        if (raw t_eq(word, "private"))  { g.own_only = true; continue; }
+        pass g;
+    }
+    pass g;
+};
+
+func:text_of = string(Vars->:v, StrId:s) never fails { pass (raw t_copy(raw m_text(@v.mk, s))); };
+
+// Puts the variables of a target in front of the others, until `v_pop`. One that
+// was only added to gets what the name means outside before it.
+pub func:scope_open = int64(Vars->:v, int64:t) never fails {
+    int64:keep = v.locals.count;
+    int64:i = v.mk.targets[t].vars.first;
+    while (i != 0i64) unbounded {     // to the end of the chain
+        TargetVar:x = v.mk.vars[i];
+        string:name = raw text_of(v, x.name);
+        string:value = raw text_of(v, x.value);
+        Flavor:f = x.flavor;
+        if (x.adds) {
+            int64:g = raw v_find(v, name);
+            if (g != 0i64) {
+                string:before = raw t_copy(raw v_value(v, g));
+                if (v.all[g].flavor == Flavor.Simple) { before = raw replace_all_dollars(before); }
+                if (before.len > 0i64) { value = string_concat(string_concat(before, " "), value); }
+            }
+        }
+        int64:outer = raw v_find(v, name);
+        int64:e = raw v_push_as(v, name, value, f, x.origin);
+        if (outer != 0i64) { v.all[e].pass_on = v.all[outer].pass_on; v.all[e].from_env = v.all[outer].from_env; }
+        if (x.exported) { v.all[e].pass_on = Pass.Exported; }
+        v.all[e].line = x.line;
+        v.all[e].file = x.file;
+        i = x.next;
+    }
+    pass keep;
+};
+
+func:rank_of = int64(Origin:o) never fails { if (o == Origin.Override) { pass 5i64; } pass 2i64; };
+
+// Gives one target its variable.
+func:give_one = NIL(Vars->:v, int64:t, Given->:g) never fails {
+    int64:at = v.mk.targets[t].vars.first;
+    string:name = string_from_bytes(g.name.ptr, g.name.len);
+    while (at != 0i64) unbounded {     // to the one with this name, or the end of the chain
+        if (raw t_eq(raw m_text(@v.mk, v.mk.vars[at].name), name)) { break; }
+        at = v.mk.vars[at].next;
+    }
+    string:text = string_from_bytes(g.value.ptr, g.value.len);
+    TargetVar:x = TargetVar{ name: raw m_str(@v.mk, name), value: raw str_none(), flavor: Flavor.Recursive, origin: g.origin, adds: false,
+                             own_only: g.own_only, exported: g.exported, line: v.line, file: v.file_no, next: 0i64 };
+    if (at != 0i64) {
+        TargetVar:was = v.mk.vars[at];
+        x.next = was.next;
+        if ((raw rank_of(g.origin)) < (raw rank_of(was.origin))) {
+            if (g.op != Op.Append) { v.mk.vars[at].adds = false; }      // GNU Make goes that far before it sees that it may not
+            pass NIL;
+        }
+    }
+    string:value = "";
+    int64:keep = raw scope_open(v, t);
+    if ((g.op == Op.Conditional) && ((raw v_find(v, name)) != 0i64)) { drop v_pop(v, keep); pass NIL; }
+    pick (g.op) {
+        (Op.Simple)    { value = raw expand(v, text); x.flavor = Flavor.Simple; },
+        (Op.Immediate) { value = raw replace_all_dollars(raw expand(v, text)); },
+        (Op.Shell)     { value = raw run_shell(v, raw expand(v, text), 1i64); },
+        (Op.Append)    {
+            value = raw t_copy(text);
+            if (at == 0i64) { x.adds = true; }
+            else {
+                TargetVar:was = v.mk.vars[at];
+                x.adds = was.adds;
+                x.flavor = was.flavor;
+                if (was.flavor == Flavor.Simple) { value = raw expand(v, text); }
+                string:before = raw text_of(v, was.value);
+                if ((before.len > 0i64) && (value.len > 0i64)) { before = string_concat(before, " "); }
+                value = string_concat(before, value);
+            }
+        },
+        (*)            { value = raw t_copy(text); }
+    }
+    drop v_pop(v, keep);
+    if (v.failed) { pass NIL; }
+    x.value = raw m_str(@v.mk, value);
+    if (at != 0i64) { v.mk.vars[at] = x; pass NIL; }
+    drop list_push(@v.mk.vars, x);
+    int64:made = v.mk.vars.count - 1i64;
+    if (v.mk.targets[t].vars.first == 0i64) { v.mk.targets[t].vars.first = made; }
+    else { v.mk.vars[v.mk.targets[t].vars.last].next = made; }
+    v.mk.targets[t].vars.last = made;
+    pass NIL;
+};
+
+// `TARGETS: NAME = VALUE`. False: it's a rule.
+pub func:target_var = bool(Vars->:v, List<Name>->:targets, string:text) never fails {
+    Given:g = raw given_in(v, text, (<-targets).count > 0i64);
+    if (v.failed) { pass true; }
+    if (!g.set) { pass false; }
+    // the white space before the value isn't part of it
+    int64:from = 0i64;
+    while (from < g.value.len) decreases g.value.len - from { if (!(raw is_space(g.value.ptr[from]))) { break; } from = from + 1i64; }
+    g.value = raw t_slice(string_from_bytes(g.value.ptr, g.value.len), from, g.value.len);
+    for (int64:i in 0i64...(<-targets).count) {
+        string:name = string_from_bytes((<-targets)[i].text.ptr, (<-targets)[i].text.len);
+        if (v.failed) { pass true; }
+        if ((<-targets)[i].open) { drop give_pattern(v, name, @g); continue; }
+        int64:t = raw m_target(@v.mk, name);
+        drop give_one(v, t, @g);
+    }
+    pass true;
+};
+
+// A pattern keeps each assignment by itself: they're done one after the other
+// for a target that the pattern fits.
+func:give_pattern = NIL(Vars->:v, string:pattern, Given->:g) never fails {
+    string:value = string_from_bytes(g.value.ptr, g.value.len);
+    string:kept = raw t_copy(value);
+    if (g.op == Op.Simple) { kept = raw expand(v, value); }
+    if (v.failed) { pass NIL; }
+    Flavor:f = Flavor.Recursive;
+    if (g.op == Op.Simple) { f = Flavor.Simple; }
+    drop list_push(@v.mk.vars, TargetVar{ name: raw m_str(@v.mk, string_from_bytes(g.name.ptr, g.name.len)), value: raw m_str(@v.mk, kept), flavor: f,
+                                          origin: g.origin, adds: (g.op == Op.Append), own_only: g.own_only, exported: g.exported, line: v.line,
+                                          file: v.file_no, next: 0i64 });
+    // the shorter pattern comes first, so that the longer one has the last word
+    int64:at = v.mk.pattern_vars.count;
+    while (at > 0i64) decreases at {
+        if ((raw m_text(@v.mk, v.mk.pattern_vars[at - 1i64].pattern)).len <= pattern.len) { break; }
+        at = at - 1i64;
+    }
+    drop list_insert(@v.mk.pattern_vars, at, PatternVar{ pattern: raw m_str(@v.mk, pattern), value: raw m_str(@v.mk, kept), op: raw op_number(g.op), tvar: v.mk.vars.count - 1i64 });
+    pass NIL;
+};
+
+func:op_number = int64(Op:o) never fails {
+    pick (o) {
+        (Op.None)        { pass 0i64; },
+        (Op.Recursive)   { pass 1i64; },
+        (Op.Simple)      { pass 2i64; },
+        (Op.Immediate)   { pass 3i64; },
+        (Op.Conditional) { pass 4i64; },
+        (Op.Append)      { pass 5i64; },
+        (Op.Shell)       { pass 6i64; }
+    }
+    pass 0i64;
+};

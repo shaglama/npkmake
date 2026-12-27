@@ -1,0 +1,100 @@
+// `glob("...")` of an `Npkfile`: `*`, `?` and `[...]` within one part of a
+// path, and `**` for any number of parts, none included. The names come sorted
+// as bytes, each once. `**` doesn't go into directories whose names begin with
+// `.`, nor through links, so it always ends.
+mod:npk_glob;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../eval/glob.npk".*;
+use "../sys/sys_ext.npk".*;
+
+func:under = string(string:dir, string:name) never fails {
+    if (dir.len == 0i64) { pass (raw t_copy(name)); }
+    if (dir.ptr[dir.len - 1i64] == 47u8) { pass string_concat(dir, name); }
+    pass string_concat(string_concat(dir, "/"), name);
+};
+
+func:own_dir = bool(string:path) never fails {
+    Stat:s = raw sx_lstat(path);
+    if (s.found != Found.Yes) { pass false; }
+    pass (raw is_directory(s.stamp));
+};
+
+// The directories below one, itself first; those of `.` names stay out.
+func:all_below = List<string>(string:top) never fails {
+    List<string>:out = raw list_init::<string>(8i64);
+    drop l_push(@out, top);
+    int64:i = 0i64;
+    // links aren't followed, so the tree ends
+    while (i < out.count) unbounded {
+        string:dir = raw t_copy(raw l_view(out, i));
+        i = i + 1i64;
+        string:at = raw t_copy(dir);
+        if (at.len == 0i64) { at = "."; }
+        Listing:l = raw sx_list(at);
+        for (int64:k in 0i64...l.names.count) {
+            string:n = raw l_view(l.names, k);
+            if (n.ptr[0i64] == 46u8) { continue; }
+            string:p = raw under(dir, n);
+            if (raw own_dir(p)) { drop l_push(@out, p); }
+        }
+    }
+    pass out;
+};
+
+pub func:npk_glob = List<string>(string:pattern) never fails {
+    List<string>:now = raw list_init::<string>(8i64);
+    int64:at = 0i64;
+    if (raw t_starts(pattern, "/")) { drop l_push(@now, "/"); at = 1i64; } else { drop l_push(@now, ""); }
+    while (at <= pattern.len) decreases (pattern.len - at) + 1i64 {
+        int64:e = at;
+        while (e < pattern.len) decreases pattern.len - e { if (pattern.ptr[e] == 47u8) { break; } e = e + 1i64; }
+        string:part = raw t_slice(pattern, at, e);
+        at = e + 1i64;
+        bool:last = (e >= pattern.len);
+        if (part.len == 0i64) { continue; }
+        List<string>:next = raw list_init::<string>(8i64);
+        for (int64:i in 0i64...now.count) {
+            string:dir = raw t_copy(raw l_view(now, i));
+            if (raw t_eq(part, "**")) {
+                List<string>:all = raw all_below(dir);
+                for (int64:k in 0i64...all.count) {
+                    if (!last) { drop l_push(@next, raw l_view(all, k)); continue; }
+                    // at the end it stands for the files
+                    string:in_ = raw t_copy(raw l_view(all, k));
+                    if (in_.len == 0i64) { in_ = "."; }
+                    Listing:l = raw sx_list(in_);
+                    for (int64:m in 0i64...l.names.count) {
+                        string:n = raw l_view(l.names, m);
+                        string:p = raw under(raw t_copy(raw l_view(all, k)), n);
+                        if ((n.ptr[0i64] != 46u8) && (!(raw own_dir(p)))) { drop l_push(@next, p); }
+                    }
+                }
+                continue;
+            }
+            if (!(raw has_magic(part))) {
+                string:p = raw under(dir, raw unquote(part));
+                if ((raw sx_lstat(p)).found == Found.Yes) { drop l_push(@next, p); }
+                continue;
+            }
+            string:here = raw t_copy(dir);
+            if (here.len == 0i64) { here = "."; }
+            Listing:l = raw sx_list(here);
+            for (int64:k in 0i64...l.names.count) {
+                if (raw glob_fits(part, raw l_view(l.names, k))) { drop l_push(@next, raw under(dir, raw l_view(l.names, k))); }
+            }
+        }
+        // two roads through `**` may lead to one name
+        drop l_sort(@next);
+        List<string>:once = raw list_init::<string>(next.count + 1i64);
+        for (int64:i in 0i64...next.count) {
+            bool:again = false;
+            if (i > 0i64) { again = raw t_eq(raw l_view(next, i), raw l_view(next, i - 1i64)); }
+            if (!again) { drop l_push(@once, raw l_view(next, i)); }
+        }
+        now = move(once);
+    }
+    if (pattern.len == 0i64) { pass (raw list_init::<string>(1i64)); }
+    pass now;
+};

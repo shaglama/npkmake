@@ -70,7 +70,7 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
     if (o.help)    { drop say(raw usage()); exit EXIT_OK; }
-    if (o.version) { drop say("npkmake 0.0.2, the second stage\n"); exit EXIT_OK; }
+    if (o.version) { drop say("npkmake 0.0.3, the third stage\n"); exit EXIT_OK; }
     string:idle = raw without_effect(@o);
     if (idle.len > 0i64) {
         drop report(Diag.Option, string_concat(idle, " has no effect in this version yet"));
@@ -132,6 +132,15 @@ func:main = int32(cstring[]:argv) {
     if (!plan.ok) {
         drop report(plan.diag, string_from_bytes(plan.msg.ptr, plan.msg.len));
         if (plan.diag == Diag.NoRule) { exit EXIT_BUILD; }
+        exit EXIT_USAGE;
+    }
+
+    // Its reader is there, and what it names is remembered with WP-21.
+    for (int64:i in 0i64...plan.order.count) {
+        int64:r = plan.order[i];
+        if (p.file.rules[r].depfile.len == 0i64) { continue; }
+        string:m = string_concat(string_concat(file, ":"), int_to_string(p.file.rules[r].line));
+        drop report(Diag.NotYet, string_concat(m, ": a rule's depfile isn't used in this version of npkmake"));
         exit EXIT_USAGE;
     }
 

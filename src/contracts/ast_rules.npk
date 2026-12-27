@@ -1,17 +1,196 @@
 // A build file as its parser leaves it: names resolved, strings expanded.
 mod:ast_rules;
 
-pub struct:Step = { List<string>:argv; };   // `run [...]`: a program and its arguments, no shell
+use "../eval/strpool.npk".*;
+use "./dag_spec.npk".*;
+use "./handles.npk".*;
+
+// `run [...]`: a program and its arguments, no shell. `shell "..."`: a text for
+// `/bin/sh -e -c`, which is then the only word.
+pub struct:Step = { bool:shell; List<string>:argv; };
 
 pub struct:Rule = {
     List<string>:outputs;
     List<string>:inputs;
+    List<string>:after;      // `order_only`
     List<string>:tools;
+    List<string>:env;        // names of variables that the recipe gets too
     List<Step>:steps;
-    int64:line;           // where the rule stands, for messages
+    string:depfile;          // "" for none
+    string:cwd;              // "" for the Npkfile's directory
+    bool:phony;
+    bool:precious;
+    bool:outside;            // an output may lie outside the Npkfile's directory
+    int64:line;              // where the rule stands, for messages
+};
+
+pub func:rule_empty = Rule(int64:line) never fails {
+    pass Rule{ outputs: raw list_init::<string>(1i64), inputs: raw list_init::<string>(4i64), after: raw list_init::<string>(1i64),
+               tools: raw list_init::<string>(1i64), env: raw list_init::<string>(1i64), steps: raw list_init::<Step>(2i64),
+               depfile: "", cwd: "", phony: false, precious: false, outside: false, line: line };
 };
 
 pub struct:BuildFile = {
     List<Rule>:rules;
     List<string>:goals;   // from `default`; empty when there's none
+};
+
+// --- what a Makefile holds (doc 01 section 2.3) ------------------------------------
+//
+// Each kind of thing lies in one list, and what belongs to a target or a rule
+// is a chain of numbers in it. Slot 0 of each list is none. Texts and names are
+// numbers in one pool.
+
+#[derive(Copy)]
+pub struct:Dep = {
+    StrId:name;
+    bool:after;       // behind the `|`: it's made first, and its time doesn't count
+    bool:second;      // a text that's expanded once more when the target is due
+    int64:next;
+};
+
+#[derive(Copy)]
+pub struct:Chain = { int64:first; int64:last; };
+
+#[derive(Copy)]
+pub struct:RecipeLine = { StrId:text; int64:line; int64:next; };     // as it stands in the file, without its first TAB
+
+#[derive(Copy)]
+pub struct:MkRecipe = { Chain:lines; int64:line; int64:file; uint8:prefix; };
+
+#[derive(Copy)]
+pub struct:TargetVar = {
+    StrId:name;
+    StrId:value;
+    Flavor:flavor;
+    Origin:origin;
+    bool:adds;        // `+=` on a value that somebody else gives
+    bool:own_only;      // `private`
+    bool:exported;
+    int64:line;
+    int64:file;
+    int64:next;
+};
+
+#[derive(Copy)]
+pub struct:MkTarget = {
+    StrId:name;
+    bool:is_target;   // named left of a colon, and not only given variables
+    bool:twice;       // of a `::` rule
+    bool:phony;
+    Chain:deps;
+    int64:recipe;
+    StrId:stem;       // of a static pattern rule
+    bool:has_stem;
+    int64:group;      // the targets that one run of the recipe makes, or 0
+    Chain:vars;
+    int64:next_twice; // the next `::` rule with this name
+};
+
+#[derive(Copy)]
+pub struct:PatternRule = {
+    Chain:targets;    // patterns, as Deps
+    Chain:deps;
+    int64:recipe;
+    bool:terminal;    // `::`
+    bool:gone;        // another one took its place
+    bool:of_suffix;
+};
+
+#[derive(Copy)]
+pub struct:PatternVar = { StrId:pattern; StrId:value; int64:op; int64:tvar; };
+
+#[derive(Copy)]
+pub struct:SearchPath = { StrId:pattern; StrId:dirs; };
+
+#[derive(Copy)]
+pub struct:Included = {
+    StrId:name;
+    int64:file;       // where it's asked for
+    int64:line;
+    bool:may_miss;    // `-include`
+    bool:found;
+};
+
+pub struct:Makes = {
+    Pool:pool;
+    List<int64>:by_name;          // for each pool number its target, or 0
+    List<MkTarget>:targets;
+    List<Dep>:deps;
+    List<MkRecipe>:recipes;
+    List<RecipeLine>:lines;
+    List<TargetVar>:vars;
+    List<Chain>:groups;           // names, as Deps
+    List<PatternRule>:patterns;
+    List<PatternVar>:pattern_vars;
+    List<SearchPath>:paths;       // `vpath`
+    List<Included>:included;
+    List<string>:include_dirs;    // of `-I`
+    bool:second_expansion;
+    int64:depth;                  // files that are being read inside each other
+};
+
+pub func:chain_none = Chain() never fails { pass Chain{ first: 0i64, last: 0i64 }; };
+pub func:str_none = StrId() never fails { pass StrId{ i: 0i64 }; };
+
+pub func:makes_init = Makes() never fails {
+    Makes:m = Makes{ pool: raw pool_init(), by_name: raw list_init::<int64>(64i64), targets: raw list_init::<MkTarget>(64i64),
+                     deps: raw list_init::<Dep>(64i64), recipes: raw list_init::<MkRecipe>(16i64), lines: raw list_init::<RecipeLine>(64i64),
+                     vars: raw list_init::<TargetVar>(8i64), groups: raw list_init::<Chain>(4i64), patterns: raw list_init::<PatternRule>(8i64),
+                     pattern_vars: raw list_init::<PatternVar>(4i64), paths: raw list_init::<SearchPath>(4i64),
+                     included: raw list_init::<Included>(4i64), include_dirs: raw list_init::<string>(4i64), second_expansion: false, depth: 0i64 };
+    drop list_push(@m.targets, raw target_none(raw str_none()));
+    drop list_push(@m.deps, Dep{ name: raw str_none(), after: false, second: false, next: 0i64 });
+    drop list_push(@m.recipes, MkRecipe{ lines: raw chain_none(), line: 0i64, file: 0i64, prefix: 9u8 });
+    drop list_push(@m.lines, RecipeLine{ text: raw str_none(), line: 0i64, next: 0i64 });
+    drop list_push(@m.vars, TargetVar{ name: raw str_none(), value: raw str_none(), flavor: Flavor.Recursive, origin: Origin.File, adds: false,
+                                       own_only: false, exported: false, line: 0i64, file: 0i64, next: 0i64 });
+    drop list_push(@m.groups, raw chain_none());
+    pass m;
+};
+
+pub func:target_none = MkTarget(StrId:name) never fails {
+    pass MkTarget{ name: name, is_target: false, twice: false, phony: false, deps: raw chain_none(), recipe: 0i64, stem: raw str_none(),
+                   has_stem: false, group: 0i64, vars: raw chain_none(), next_twice: 0i64 };
+};
+
+pub func:m_str = StrId(Makes->:m, string:s) never fails { pass (raw pool_add(@m.pool, s)); };
+pub func:m_text = string(Makes->:m, StrId:s) never fails { pass (raw pool_text(@m.pool, s)); };
+
+// The target of this name: its first entry, if it's of `::` rules.
+pub func:m_find = int64(Makes->:m, string:name) never fails {
+    StrId:s = raw pool_find(@m.pool, name);
+    if ((s.i == 0i64) || (s.i >= m.by_name.count)) { pass 0i64; }
+    pass m.by_name[s.i];
+};
+
+pub func:m_target = int64(Makes->:m, string:name) never fails {
+    StrId:s = raw m_str(m, name);
+    while (m.by_name.count <= s.i) decreases s.i - m.by_name.count { drop list_push(@m.by_name, 0i64); }
+    if (m.by_name[s.i] != 0i64) { pass m.by_name[s.i]; }
+    drop list_push(@m.targets, raw target_none(s));
+    m.by_name[s.i] = m.targets.count - 1i64;
+    pass (m.targets.count - 1i64);
+};
+
+pub func:m_dep = Chain(Makes->:m, Chain:c, StrId:name, bool:after, bool:second) never fails {
+    drop list_push(@m.deps, Dep{ name: name, after: after, second: second, next: 0i64 });
+    int64:i = m.deps.count - 1i64;
+    if (c.first == 0i64) { pass Chain{ first: i, last: i }; }
+    m.deps[c.last].next = i;
+    pass Chain{ first: c.first, last: i };
+};
+
+// A copy of the chain `b` behind `a`.
+pub func:m_join = Chain(Makes->:m, Chain:a, Chain:b) never fails {
+    Chain:c = a;
+    int64:i = b.first;
+    int64:end_ = b.last;
+    while (i != 0i64) unbounded {     // a chain has an end, and what's added stands behind it
+        Dep:d = m.deps[i];
+        c = raw m_dep(m, c, d.name, d.after, d.second);
+        if (i == end_) { break; }
+        i = d.next;
+    }
+    pass c;
 };

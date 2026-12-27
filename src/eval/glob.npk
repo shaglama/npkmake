@@ -148,20 +148,21 @@ func:is_dir = bool(string:path) never fails {
     pass (raw is_directory(s.stamp));
 };
 
+// `~` and `~/x` with the home directory in its place.
+pub func:home_of = string(string:s) never fails {
+    if (s.len == 0i64) { pass ""; }
+    if (s.ptr[0i64] != 126u8) { pass (raw t_copy(s)); }
+    bool:mine = (s.len == 1i64);
+    if (!mine) { mine = (s.ptr[1i64] == 47u8); }
+    EnvVar:home = raw sx_env("HOME");
+    if (!(mine && home.set)) { pass (raw t_copy(s)); }
+    pass string_concat(string_from_bytes(home.value.ptr, home.value.len), raw t_slice(s, 1i64, s.len));
+};
+
 // The files that `pattern` names. One without magic names itself, if it's
 // there. A link that leads nowhere is there.
 pub func:glob = List<string>(string:given) never fails {
-    string:pattern = raw t_copy(given);
-    if (pattern.len > 0i64) {
-        if (pattern.ptr[0i64] == 126u8) {
-            bool:mine = (pattern.len == 1i64);
-            if (!mine) { mine = (pattern.ptr[1i64] == 47u8); }
-            EnvVar:home = raw sx_env("HOME");
-            if (mine && home.set) {
-                pattern = string_concat(string_from_bytes(home.value.ptr, home.value.len), raw t_slice(given, 1i64, given.len));
-            }
-        }
-    }
+    string:pattern = raw home_of(given);
     List<string>:found = raw list_init::<string>(4i64);
     if (!(raw has_magic(pattern))) {
         string:plain = raw unquote(pattern);

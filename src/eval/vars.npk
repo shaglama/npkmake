@@ -7,6 +7,7 @@ use "../base/text.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../contracts/handles.npk".*;
 use "../sys/sys_ext.npk".*;
+use "../contracts/ast_rules.npk".*;
 use "./strpool.npk".*;
 
 #[derive(Copy)]
@@ -21,6 +22,9 @@ pub struct:Var = {
     bool:from_env;       // the environment had it when we started
     Pass:pass_on;
     int64:line;          // where it was set, for messages; 0 for one that no file set
+    int64:file;          // the number of that file in `files`
+    bool:own_only;         // `private`: the recipes don't get it
+    bool:local_;         // stands in front of the name until `v_pop`
     int64:busy;          // how many expansions of it are open
     bool:callable;       // opened by `call`, which may open it again
     int64:hides;         // the entry with this name that this one stands before, or 0
@@ -34,14 +38,18 @@ pub struct:Vars = {
     List<int64>:spare;       // entries that nobody uses
     // where we are
     string:file;
+    int64:file_no;           // its number in `files`
+    List<string>:files;      // every file that was read; slot 0 is none
     int64:line;
     int64:depth;             // open expansions and functions
+    int64:var_file;          // see `var_line`
     int64:var_line;          // where the variable was set that's being expanded, or 0
     int64:args;              // how many arguments the innermost `call` has, with its `$(0)`
     // the first fault ends everything: `msg` is what GNU Make prints after `***`
     bool:failed;
     string:msg;
     int64:bad_line;
+    int64:bad_file;
     // options
     bool:env_wins;           // -e
     bool:pass_all;           // `export` by itself, or .EXPORT_ALL_VARIABLES
@@ -49,6 +57,7 @@ pub struct:Vars = {
     bool:shell_there;        // the environment has a SHELL
     List<string>:env;        // the environment we were started with, `NAME=value`
     int64:level;             // MAKELEVEL
+    Makes:mk;                // the rules, which `$(eval)` can add to
 };
 
 pub func:DEPTH_LIMIT = int64() never fails { pass 256i64; };
@@ -59,6 +68,7 @@ pub func:v_fail_here = NIL(Vars->:v, string:msg) never fails {
     v.failed = true;
     v.msg = raw t_copy(msg);
     v.bad_line = v.line;
+    v.bad_file = v.file_no;
     pass NIL;
 };
 
@@ -67,7 +77,7 @@ pub func:v_fail_here = NIL(Vars->:v, string:msg) never fails {
 pub func:v_fail = NIL(Vars->:v, string:msg) never fails {
     if (v.failed) { pass NIL; }
     drop v_fail_here(v, msg);
-    if (v.var_line > 0i64) { v.bad_line = v.var_line; }
+    if (v.var_line > 0i64) { v.bad_line = v.var_line; v.bad_file = v.var_file; }
     pass NIL;
 };
 
@@ -94,7 +104,8 @@ func:id_of = StrId(Vars->:v, string:name) never fails {
 
 func:blank_var = Var(StrId:name) never fails {
     pass Var{ name: name, value: "", flavor: Flavor.Recursive, origin: Origin.File, defined: false, from_env: false,
-              pass_on: Pass.Unsaid, line: 0i64, busy: 0i64, callable: false, hides: 0i64 };
+              pass_on: Pass.Unsaid, line: 0i64, busy: 0i64, callable: false, hides: 0i64,
+              file: 0i64, own_only: false, local_: false };
 };
 
 func:new_entry = int64(Vars->:v, StrId:name) never fails {
@@ -114,7 +125,7 @@ pub func:v_global = int64(Vars->:v, string:name) never fails {
     int64:above = 0i64;
     // each turn goes one entry further back, and there are finitely many
     while (at != 0i64) unbounded {
-        if (v.all[at].origin != Origin.Automatic) { pass at; }
+        if (!v.all[at].local_) { pass at; }
         if (v.all[at].hides == 0i64) { above = at; break; }
         at = v.all[at].hides;
     }
@@ -125,11 +136,16 @@ pub func:v_global = int64(Vars->:v, string:name) never fails {
 
 // Puts a variable in front of what the name meant, until `v_pop` takes it away.
 pub func:v_push = int64(Vars->:v, string:name, string:value) never fails {
+    pass (raw v_push_as(v, name, value, Flavor.Simple, Origin.Automatic));
+};
+
+pub func:v_push_as = int64(Vars->:v, string:name, string:value, Flavor:f, Origin:o) never fails {
     StrId:s = raw id_of(v, name);
     int64:i = raw new_entry(v, s);
     v.all[i].value = raw t_copy(value);
-    v.all[i].flavor = Flavor.Simple;
-    v.all[i].origin = Origin.Automatic;
+    v.all[i].flavor = f;
+    v.all[i].origin = o;
+    v.all[i].local_ = true;
     v.all[i].defined = true;
     v.all[i].hides = v.front[s.i];
     v.front[s.i] = i;
@@ -193,6 +209,8 @@ pub func:v_set = NIL(Vars->:v, string:name, string:value, Flavor:f, Origin:o) ne
     v.all[i].origin = o;
     v.all[i].defined = true;
     v.all[i].line = v.line;
+    v.all[i].file = v.file_no;
+    v.all[i].own_only = false;
     pass NIL;
 };
 
@@ -256,9 +274,11 @@ pub func:v_names = string(Vars->:v) never fails {
 // `SHELL` isn't taken: a Makefile's shell doesn't depend on who runs it.
 pub func:v_init = Vars(List<string>:env, bool:env_wins) never fails {
     Vars:v = Vars{ names: raw pool_init(), front: raw list_init::<int64>(64i64), all: raw list_init::<Var>(64i64),
-                   locals: raw list_init::<int64>(16i64), spare: raw list_init::<int64>(16i64), file: "", line: 0i64,
+                   locals: raw list_init::<int64>(16i64), spare: raw list_init::<int64>(16i64), file: "", file_no: 0i64,
+                   files: raw list_init::<string>(8i64), line: 0i64, var_file: 0i64, bad_file: 0i64, mk: raw makes_init(),
                    depth: 0i64, var_line: 0i64, args: 0i64, failed: false, msg: "", bad_line: 0i64, env_wins: env_wins, pass_all: false,
                    warn_undefined: false, shell_there: false, env: raw l_copy(env), level: 0i64 };
+    drop l_push(@v.files, "");
     drop list_push(@v.front, 0i64);
     drop list_push(@v.all, raw blank_var(StrId{ i: 0i64 }));
     for (int64:k in 0i64...env.count) {

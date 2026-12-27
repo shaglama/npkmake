@@ -1,0 +1,114 @@
+// Reads an Npkfile and prints its rules as JSON, for tests/npkfiles.py.
+//
+//   npkfile FILE
+//
+// A name's bytes go out as they are, with `"`, `\` and control bytes escaped.
+mod:npkfile_;
+
+use "../../src/base/text.npk".*;
+use "../../src/contracts/ast_rules.npk".*;
+use "../../src/contracts/diag_catalog.npk".*;
+use "../../src/parse/npkfile.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:quoted = NIL(Buf->:b, string:s) never fails {
+    string:hex = "0123456789abcdef";
+    drop buf_byte(b, 34u8);
+    for (int64:i in 0i64...s.len) {
+        uint8:c = s.ptr[i];
+        if ((c == 34u8) || (c == 92u8)) { drop buf_byte(b, 92u8); }
+        if (c < 32u8) {
+            drop buf_str(b, "\\u00");
+            drop buf_byte(b, hex.ptr[(c / 16u8) => int64]);
+            drop buf_byte(b, hex.ptr[(c % 16u8) => int64]);
+            continue;
+        }
+        drop buf_byte(b, c);
+    }
+    drop buf_byte(b, 34u8);
+    pass NIL;
+};
+
+func:listed = NIL(Buf->:b, string:name, List<string>->:l) never fails {
+    if (name.len > 0i64) { drop quoted(b, name); drop buf_str(b, ": "); }
+    drop buf_byte(b, 91u8);
+    for (int64:i in 0i64...(<-l).count) {
+        if (i > 0i64) { drop buf_str(b, ", "); }
+        drop quoted(b, string_from_bytes((<-l)[i].ptr, (<-l)[i].len));
+    }
+    drop buf_byte(b, 93u8);
+    if (name.len > 0i64) { drop buf_str(b, ", "); }
+    pass NIL;
+};
+
+func:flag = NIL(Buf->:b, string:name, bool:v) never fails {
+    drop quoted(b, name);
+    if (v) { drop buf_str(b, ": true, "); } else { drop buf_str(b, ": false, "); }
+    pass NIL;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len != 2i64) { exit 2i32; }
+    Result<string>:text = read_file(argv[1i64]);
+    if (text.is_error) { exit 2i32; }
+    Parsed:p = raw npkfile_parse(text.value);
+    if (!p.ok) {
+        string:m = string_concat(string_concat(raw diag_code(p.diag), " "), int_to_string(p.line));
+        drop say(string_concat(string_concat(string_concat(m, " "), string_from_bytes(p.msg.ptr, p.msg.len)), "\n"));
+        exit 1i32;
+    }
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "{");
+    drop listed(@b, "default", @p.file.goals);
+    drop buf_str(@b, "\"rules\": [");
+    for (int64:i in 0i64...p.file.rules.count) {
+        if (i > 0i64) { drop buf_str(@b, ", "); }
+        drop buf_str(@b, "\n{");
+        drop listed(@b, "outputs", @p.file.rules[i].outputs);
+        drop listed(@b, "inputs", @p.file.rules[i].inputs);
+        drop listed(@b, "order_only", @p.file.rules[i].after);
+        drop listed(@b, "tools", @p.file.rules[i].tools);
+        drop listed(@b, "env", @p.file.rules[i].env);
+        drop flag(@b, "phony", p.file.rules[i].phony);
+        drop flag(@b, "precious", p.file.rules[i].precious);
+        drop flag(@b, "outside", p.file.rules[i].outside);
+        drop buf_str(@b, "\"depfile\": ");
+        drop quoted(@b, string_from_bytes(p.file.rules[i].depfile.ptr, p.file.rules[i].depfile.len));
+        drop buf_str(@b, ", \"cwd\": ");
+        drop quoted(@b, string_from_bytes(p.file.rules[i].cwd.ptr, p.file.rules[i].cwd.len));
+        drop buf_str(@b, ", \"line\": ");
+        drop buf_str(@b, int_to_string(p.file.rules[i].line));
+        drop buf_str(@b, ", \"steps\": [");
+        for (int64:k in 0i64...p.file.rules[i].steps.count) {
+            if (k > 0i64) { drop buf_str(@b, ", "); }
+            if (p.file.rules[i].steps[k].shell) { drop buf_str(@b, "[\"shell\", "); } else { drop buf_str(@b, "[\"run\", "); }
+            drop listed(@b, "", @p.file.rules[i].steps[k].argv);
+            drop buf_str(@b, "]");
+        }
+        drop buf_str(@b, "]}");
+    }
+    drop buf_str(@b, "]}\n");
+    drop say(raw buf_take(@b));
+    exit 0i32;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

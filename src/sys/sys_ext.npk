@@ -394,3 +394,50 @@ pub func:sx_wait = Ended(int64:who, bool:now) {
                 utime_us: (u[0i64] * 1000000i64) + u[1i64], stime_us: (u[2i64] * 1000000i64) + u[3i64],
                 maxrss_kb: u[4i64] };
 };
+
+// --- whole files, for `$(file)` --------------------------------------------------
+
+// Why a file couldn't be used, in the C library's words where we know. The
+// language names five of the kernel's answers, and gives no number for the
+// others, so a directory is found out by looking.
+func:reason = string(Error:e, string:path) never fails {
+    if (e == NotFound) { pass "No such file or directory"; }
+    if (raw is_directory((raw sx_stat(path)).stamp)) { pass "Is a directory"; }
+    pass "the system refused it";
+};
+
+// What went wrong with a file, and at which step; "" when nothing did.
+pub func:sx_put_file = string(string:path, string:text, bool:behind) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass "open: a name can't hold a NUL"; }
+    oflags:how = O_TRUNC;
+    if (behind) { how = O_APPEND; }
+    Result<fd>:f = open(cp.value, ((((O_WRONLY | O_CREAT) | how) | O_CLOEXEC) => int32) => int64, 438i64);
+    string:tail = string_concat(string_concat(": ", path), ": ");
+    if (f.is_error) { pass string_concat(string_concat("open", tail), raw reason(f.err, path)); }
+    string:bad = "";
+    if (text.len > 0i64) {
+        wild int8->:b = alloc(text.len);
+        discard(mcpy(b, text.ptr, text.len));
+        Result<NIL>:w = nio_write_all(f.value, b, text.len);
+        if (w.is_error) { bad = string_concat(string_concat("write", tail), raw reason(w.err, path)); }
+        dalloc(b);
+    }
+    Result<NIL>:c = close(f.value);
+    if (c.is_error) { if (bad.len == 0i64) { bad = string_concat(string_concat("close", tail), raw reason(c.err, path)); } }
+    pass bad;
+};
+
+pub struct:FileText = { string:text; string:bad; };
+
+// A file that isn't there has no text, and that's no fault.
+pub func:sx_get_file = FileText(string:path) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass FileText{ text: "", bad: "open: a name can't hold a NUL" }; }
+    Result<string>:t = read_file(cp.value);
+    if (!t.is_error) { pass FileText{ text: raw t_copy(t.value), bad: "" }; }
+    if (t.err == NotFound) { pass FileText{ text: "", bad: "" }; }
+    string:step = "open: ";
+    if (raw is_directory((raw sx_stat(path)).stamp)) { step = "read: "; }
+    pass FileText{ text: "", bad: string_concat(string_concat(step, path), string_concat(": ", raw reason(t.err, path))) };
+};

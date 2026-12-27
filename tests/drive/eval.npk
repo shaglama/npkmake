@@ -12,6 +12,7 @@ use "../../src/eval/assign.npk".*;
 use "../../src/eval/presets.npk".*;
 use "../../src/eval/functions.npk".*;
 use "../../src/eval/vars.npk".*;
+use "../../src/parse/cond_include.npk".*;
 use "../../src/sys/launch.npk".*;
 use "../../src/sys/sys_ext.npk".*;
 
@@ -41,18 +42,13 @@ func:main = int32(cstring[]:argv) {
         if (x.op == Op.None) { exit 9i32; }
         drop assign(@v, raw t_slice(a, 0i64, x.name_end), x.op, raw t_slice(a, x.value_at, a.len), Origin.CommandLine);
     }
-    Result<string>:text = read_file(argv[at]);
-    if (text.is_error) { exit 9i32; }
-    v.file = string_concat(string_from_bytes(argv[at].ptr, argv[at].len), "");
-    drop v_set(@v, "MAKEFILE_LIST", string_from_bytes(argv[at].ptr, argv[at].len), Flavor.Simple, Origin.File);
-    Lines:l = raw lines_of(text.value, false);
-    drop read_lines(@v, @l);
+    if (!(raw read_makefile(@v, string_from_bytes(argv[at].ptr, argv[at].len)))) { exit 9i32; }
     if ((!v.failed) && show_env) {
         List<string>:e = raw v_environment(@v);
         for (int64:i in 0i64...e.count) { if (!v.failed) { drop say(string_concat(raw l_view(e, i), "\n")); } }
     }
     if (v.failed) {
-        string:m = string_concat(string_concat(string_from_bytes(v.file.ptr, v.file.len), ":"), int_to_string(v.bad_line));
+        string:m = string_concat(string_concat(raw l_view(v.files, v.bad_file), ":"), int_to_string(v.bad_line));
         drop say_err(string_concat(string_concat(m, ": *** "), string_concat(string_from_bytes(v.msg.ptr, v.msg.len), ".  Stop.\n")));
         exit 2i32;
     }

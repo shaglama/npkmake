@@ -247,8 +247,7 @@ OURS = [
     ("$(info " + "$(strip " * 200 + "x" + ")" * 201 + "\n", 0, "x\n"), ("$(info " + "$(strip " * 300 + "x" + ")" * 301 + "\n", 2, "more than 256 deep"),
     ("$(info [" + "$(" * 200 + "x" + ")" * 200 + "])\n", 0, "[]\n"), ("$(info " + "$(" * 300 + "x" + ")" * 301 + "\n", 2, "more than 256 deep"),
     ("$(info " + "$(if x,$(foreach i,1,$(or $(call f,x)," * 100 + "x" + ")))" * 100 + ")\n", 2, "more than 256 deep"),
-    ("$(file >x,y)\n", 2, "doesn't have the function 'file'"), ("$(guile 1)\n", 2, "doesn't have the function 'guile'"),
-    ("include x\n", 2, "doesn't read 'include' yet"), ("ifdef A\nendif\n", 2, "doesn't read 'ifdef' yet"), ("a: b\n", 2, "doesn't read rules yet"),
+    ("$(guile 1)\n", 2, "doesn't have the function 'guile'"),
     # two names with one 64-bit hash are two names
     ("8yn0iYCKYHlIj4-BwPqk = 1\nGReLUrM4wMqfg9yzV3KQ = 2\n$(info $(8yn0iYCKYHlIj4-BwPqk)$(GReLUrM4wMqfg9yzV3KQ)$(origin gMPflVXtwGDXbIhP73TX))\n"
      "gMPflVXtwGDXbIhP73TX = 3\n$(info $(gMPflVXtwGDXbIhP73TX)[$(LtHf1prlU1bCeYZEdqWf)])\n", 0, "12undefined\n3[]\n"),

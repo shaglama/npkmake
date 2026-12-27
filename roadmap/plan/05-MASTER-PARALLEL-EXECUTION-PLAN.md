@@ -35,6 +35,18 @@
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 77.
 
+**Stage 2 as it was built.**
+
+- **More files than the table names.** `WP-11` also owns `src/parse/npk_glob.npk` (`glob` of an `Npkfile`), `WP-12` owns `remake.npk` (Makefiles that a rule makes), and `WP-13` owns `target_vars.npk` (variables of targets and patterns) and `print.npk` (what was read, in the shape of `make -p`, for the tests).
+- **What the program uses of it.** An `Npkfile` may use the whole grammar, and the serial scheduler runs all of it but `depfile`: a rule that names one is refused when a goal needs it. The reader of depfiles is there and tested by itself; what it finds is hashed and remembered with `WP-21`. Makefiles are read and not run, so the program still refuses them: which rule makes a target, and when it's due, is Stage 3.
+- **A Makefile that a rule makes** is made by a small serial run of explicit and static pattern rules in `remake.npk`. One that only a pattern rule could make is refused by name until `WP-16`. Then that run goes, and the scheduler does it.
+- **How `AT-09` compares.** Both programs read a file, and what they hold afterwards is compared: every variable with its place, every rule, recipe and search path, the output and each message with a line number. Beside the fixed files, `tests/makefiles.py PROGRAM GNU_MAKE SEED COUNT` mixes lines at random. In 56,000 such files about one in 200 differed. What was looked at were lines without a sense, such as `%.o a: b` followed by a wrong `ifeq`, where both refuse the file for another reason. The gate runs 5,000 of them and asks only that `npkmake` ends by itself.
+- **The seven projects' 18 Makefiles** are read the same as by GNU Make, each with four answers of a shell that does nothing. That found a buffer which `vpath %.S .` left behind.
+- **Meant to differ from GNU Make:** members of archives and `load` are refused by name; conditionals more than 10,000 deep and includes more than 100 deep are errors; a Makefile that changes each time it's made is given up after 100 readings, where GNU Make goes on for ever; an error in a recipe names the line that failed, also behind a line that goes on; a command always goes through the shell, so one that isn't there is the shell's message; `$(file)` says less of why a file can't be written, because the language names only five of the kernel's answers.
+- **`AT-10` is open in two parts.** `npkcee` can write a depfile and `npkasm` can't yet; none of their own files is among the fixtures, only texts in the form that `npkcee`'s source has. A header that's gone is tested when targets run: `WP-21` in an `Npkfile`, `WP-16` in a Makefile.
+- **NIKOS** still covers `src/contracts/dag_spec.npk` only.
+- **Planted faults:** 122.
+
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 
 | WP ID | Stage / Track | Tier | Owned Paths | Consumed -> Provided | Deliverables & Gate |

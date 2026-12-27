@@ -1,0 +1,175 @@
+// Depfiles, as compilers write them for a rule of an `Npkfile` (doc 01
+// section 3). In a Makefile a depfile is an included Makefile, and
+// cond_include.npk reads it as one.
+mod:depfile;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../sys/sys_ext.npk".*;
+
+pub func:DEPFILE_LIMIT = int64() never fails { pass 67108864i64; };
+
+pub struct:Depfile = {
+    bool:ok;
+    int64:line;             // when !ok
+    string:msg;
+    List<string>:needs;     // each once, sorted, with `./` and `//` taken out
+};
+
+struct:DepLexer = {
+    string:src;
+    int64:at;
+    int64:line;
+    string:word;
+    bool:ends;              // the word was the last before a colon
+};
+
+func:bad_depfile = Depfile(int64:line, string:msg) never fails {
+    pass Depfile{ ok: false, line: line, msg: raw t_copy(msg), needs: raw list_init::<string>(1i64) };
+};
+
+func:at_byte = uint8(DepLexer->:x, int64:i) never fails {
+    if (i >= x.src.len) { pass 10u8; }
+    pass x.src.ptr[i];
+};
+
+// The length of a line's end at `i`, or 0.
+func:line_end_at = int64(DepLexer->:x, int64:i) never fails {
+    if (i >= x.src.len) { pass 0i64; }
+    if (x.src.ptr[i] == 10u8) { pass 1i64; }
+    if ((x.src.ptr[i] == 13u8) && ((i + 1i64) < x.src.len)) { if (x.src.ptr[i + 1i64] == 10u8) { pass 2i64; } }
+    pass 0i64;
+};
+
+func:blank_at = bool(DepLexer->:x, int64:i) never fails {
+    if (i >= x.src.len) { pass true; }
+    uint8:c = x.src.ptr[i];
+    pass ((c == 32u8) || (c == 9u8) || ((raw line_end_at(x, i)) > 0i64));
+};
+
+// The next word of this line; "" at its end, and then the line's end is taken.
+func:next = bool(DepLexer->:x, bool:targets) never fails {
+    x.ends = false;
+    // white space, and a backslash that ends a line
+    while (x.at < x.src.len) decreases x.src.len - x.at {
+        uint8:c = x.src.ptr[x.at];
+        if ((c == 32u8) || (c == 9u8)) { x.at = x.at + 1i64; continue; }
+        if (c != 92u8) { break; }
+        int64:n = raw line_end_at(x, x.at + 1i64);
+        if (n == 0i64) { break; }
+        x.at = x.at + 1i64 + n;
+        x.line = x.line + 1i64;
+    }
+    if (x.at >= x.src.len) { pass false; }
+    int64:e = raw line_end_at(x, x.at);
+    if (e > 0i64) { x.at = x.at + e; x.line = x.line + 1i64; pass false; }
+
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    while (x.at < x.src.len) decreases x.src.len - x.at {
+        if (raw blank_at(x, x.at)) { break; }
+        uint8:c = x.src.ptr[x.at];
+        if (c == 36u8) {
+            // `$$` is a dollar sign, and one alone is itself
+            drop buf_byte(@b, 36u8);
+            x.at = x.at + 1i64;
+            if (x.at < x.src.len) { if (x.src.ptr[x.at] == 36u8) { x.at = x.at + 1i64; } }
+            continue;
+        }
+        if (targets && (c == 58u8)) {
+            // a colon ends the targets when white space follows; in `C:/x` it's a part of the name
+            bool:last = raw blank_at(x, x.at + 1i64);
+            if ((raw at_byte(x, x.at + 1i64)) == 92u8) { last = ((raw line_end_at(x, x.at + 2i64)) > 0i64); }
+            if (last) { x.at = x.at + 1i64; x.ends = true; break; }
+        }
+        if (c != 92u8) { drop buf_byte(@b, c); x.at = x.at + 1i64; continue; }
+        int64:n = 0i64;
+        while ((x.at + n) < x.src.len) decreases x.src.len - (x.at + n) { if (x.src.ptr[x.at + n] != 92u8) { break; } n = n + 1i64; }
+        int64:to = x.at + n;
+        uint8:after = raw at_byte(x, to);
+        if ((to < x.src.len) && ((after == 32u8) || (after == 9u8))) {
+            // before white space they count in pairs, and an odd one keeps it in the name
+            for (int64:i in 0i64...(n / 2i64)) { drop buf_byte(@b, 92u8); }
+            x.at = to;
+            if ((n % 2i64) == 0i64) { break; }
+            drop buf_byte(@b, after);
+            x.at = to + 1i64;
+            continue;
+        }
+        if (((raw line_end_at(x, to)) > 0i64)) {
+            // the last one ends the line
+            for (int64:i in 1i64...n) { drop buf_byte(@b, 92u8); }
+            x.at = to - 1i64;
+            break;
+        }
+        // before `#` one is the escape: the compilers don't double those in front of it
+        int64:keep = n;
+        if (after == 35u8) { keep = n - 1i64; }
+        for (int64:i in 0i64...keep) { drop buf_byte(@b, 92u8); }
+        x.at = to;
+        if ((after == 35u8) && (to < x.src.len)) { drop buf_byte(@b, 35u8); x.at = to + 1i64; }
+    }
+    x.word = raw buf_view(@b);
+    pass true;
+};
+
+// Reads the text. `ours` are the rule's outputs, and `own` is the depfile's
+// name, which some rules give as a target too.
+pub func:depfile_parse = Depfile(string:text, List<string>->:ours, string:own) never fails {
+    if (text.len > (raw DEPFILE_LIMIT())) { pass (raw bad_depfile(1i64, "a depfile of more than 64 MiB")); }
+    if (raw t_has_byte(text, 0u8)) { pass (raw bad_depfile(1i64, "a NUL byte in a depfile")); }
+    DepLexer:x = DepLexer{ src: raw t_copy(text), at: 0i64, line: 1i64, word: "", ends: false };
+    List<string>:all = raw list_init::<string>(16i64);
+    bool:met = false;
+    while (x.at < x.src.len) decreases x.src.len - x.at {
+        int64:line = x.line;
+        List<string>:targets = raw list_init::<string>(2i64);
+        bool:colon = false;
+        // the words before the colon
+        while (!colon) decreases x.src.len - x.at {
+            if (!(raw next(@x, true))) { break; }
+            colon = x.ends;
+            if (x.word.len > 0i64) { drop l_push(@targets, raw p_clean(string_from_bytes(x.word.ptr, x.word.len))); }
+        }
+        if (!colon) {
+            if (targets.count == 0i64) { continue; }      // an empty line
+            pass (raw bad_depfile(line, "a line of a depfile has no colon behind its targets"));
+        }
+        int64:before = all.count;
+        while (raw next(@x, false)) decreases x.src.len - x.at { drop l_push(@all, raw p_clean(string_from_bytes(x.word.ptr, x.word.len))); }
+        if (targets.count == 0i64) { pass (raw bad_depfile(line, "a line of a depfile has no target")); }
+        // `-MP` writes `header:` with nothing behind it, so that a header may go
+        if ((all.count == before) && met) { continue; }
+        for (int64:i in 0i64...targets.count) {
+            string:t = raw t_copy(raw l_view(targets, i));
+            bool:good = raw t_eq(t, own);
+            for (int64:k in 0i64...(<-ours).count) { if (raw t_eq(t, string_from_bytes((<-ours)[k].ptr, (<-ours)[k].len))) { good = true; } }
+            if (good) { continue; }
+            string:m = string_concat(string_concat("a depfile speaks of ", t), ", which its rule doesn't make");
+            if (targets.count > 1i64) { m = string_concat(m, "; if that's a part of a name with a space, -MQ writes it so that it can be read back, and -MT doesn't"); }
+            pass (raw bad_depfile(line, m));
+        }
+        met = true;
+    }
+    if (!met) { pass (raw bad_depfile(1i64, "a depfile without a rule")); }
+    drop l_sort(@all);
+    Depfile:d = Depfile{ ok: true, line: 0i64, msg: "", needs: raw list_init::<string>(all.count + 1i64) };
+    for (int64:i in 0i64...all.count) {
+        if (i > 0i64) { if (raw t_eq(raw l_view(all, i), raw l_view(all, i - 1i64))) { continue; } }
+        drop l_push(@d.needs, raw l_view(all, i));
+    }
+    pass d;
+};
+
+pub func:depfile_read = Depfile(string:path, List<string>->:ours) never fails {
+    Stat:s = raw sx_stat(path);
+    if (s.found == Found.No) { pass (raw bad_depfile(0i64, "the recipe didn't write its depfile")); }
+    // the size is looked at first, so that nothing huge is read
+    if (s.stamp.size > ((raw DEPFILE_LIMIT()) =>! uint64)) { pass (raw bad_depfile(1i64, "a depfile of more than 64 MiB")); }
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass (raw bad_depfile(0i64, "a depfile's name can't hold a NUL")); }
+    if ((s.found != Found.Yes) || (!(raw is_regular(s.stamp)))) { pass (raw bad_depfile(0i64, "a depfile that can't be read")); }
+    Result<string>:text = read_file(cp.value);
+    if (text.is_error) { pass (raw bad_depfile(0i64, "a depfile that can't be read")); }
+    pass (raw depfile_parse(text.value, ours, path));
+};

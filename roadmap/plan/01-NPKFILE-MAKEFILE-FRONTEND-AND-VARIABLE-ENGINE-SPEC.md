@@ -33,18 +33,19 @@ default ["build/hello"]
 ```
 file     = { let | rule | binary | default } ;
 let      = "let" NAME ":=" expr ;
-default  = "default" strlist ;
-rule     = "rule" outputs ":" strlist { "@phony" | "@precious" } "{" { attr | step } "}" ;
-outputs  = STRING | "[" STRING { "," STRING } "]" ;
+default  = "default" expr ;                 (* a list *)
+rule     = "rule" expr ":" expr { "@phony" | "@precious" } "{" { attr | step } "}" ;   (* a string or a list, then a list *)
 binary   = "npk_binary" STRING "{" { attr } "}" ;
 attr     = NAME "=" expr ;
-step     = "run" strlist | "shell" STRING ;
+step     = "run" expr | "shell" expr ;       (* a list; a string *)
 expr     = term { "+" term } ;           (* joins two strings, or two lists *)
 term     = STRING | NAME | strlist | "glob" "(" STRING ")" | "env" "(" STRING ")" | "true" | "false" ;
 strlist  = "[" [ expr { "," expr } [ "," ] ] "]" ;
 STRING   = '"' { char | '\"' | '\\' | '\n' | '\t' | '\$' | "${" NAME "}" } '"' ;
 ```
 
+- **A list in a list** gives its members to it: `run [CC, FLAGS, "-c", "a.c"]` with `let FLAGS := ["-O2", "-g"]` has five words. Where a list is due, any expression that gives one will do, so `rule "a" : glob("*.c")` needs no brackets.
+- `true`, `false`, `glob` and `env` can't be names of a `let`. Each attribute and each mark stands once in a rule.
 - White space and `#` comments may stand between any two tokens. A newline has no meaning.
 - In a string `${NAME}` is the value of a `let`. `\$` is a plain `$`, so `"echo \${HOME}"` hands `${HOME}` to the shell. A `$` that isn't before `{` is itself. A backslash before any other character is an error.
 - `default` names the goals when the command line names none, and may stand once. Without it the first `rule` or `npk_binary` in the file is the goal.
@@ -52,14 +53,16 @@ STRING   = '"' { char | '\"' | '\\' | '\n' | '\t' | '\$' | "${" NAME "}" } '"' ;
 - A name is given a value once, before it's used. There's no recursion, so nothing can loop.
 - `run` starts the program with exactly these arguments and no shell. A program's name with a `/` in it is a path from the rule's directory; one without is looked up in the `PATH` that the recipe gets. `shell` gives the text to `/bin/sh -e -c`. Steps of a rule run in order and stop at the first failure.
 - Attributes of a rule: `tools`, `env` (names passed on), `depfile`, `order_only`, `cwd`, `outside` (`true` or `false`). An unknown attribute is an error, and so is a value of the wrong kind.
-- `glob` takes `*`, `?` and `[...]` within one path part, and `**` for any number of them. Its result is sorted as bytes, and each name occurs once. Names that start with `.` need the pattern to say so.
-- `env("X")` reads a variable while the file is read and records it: the rules that use the value change with it.
+- `glob` takes `*`, `?` and `[...]` within one path part, and `**` for any number of them. Its result is sorted as bytes, and each name occurs once. Names that start with `.` need the pattern to say so. `**` doesn't go through links to directories, so it always ends, and as the last part it stands for files.
+- `env("X")` reads a variable while the file is read, and one that isn't set is an empty string. The value goes into the words of the rules that use it, so they change with it.
+- A rule without steps is allowed when it's `@phony`: it names other targets. A phony target has no file and no record, and whatever needs one runs each time (doc 02 §3). With `@precious` a recipe that fails leaves what it wrote.
+- With `cwd` the steps run there. Names of inputs, outputs, tools and the depfile still start from the `Npkfile`'s directory; the program of a `run` starts from `cwd`.
 - The directory that an output lies in is made before the recipe runs, as the example needs in a fresh clone.
 - A path is relative to the `Npkfile`'s directory. A path outside it is allowed as an input or a tool, and an error as an output unless the rule has `outside = true`.
 
 ### 1.3 `npk_binary`
 
-It becomes three ordinary nodes: `npkc entry -o X.ll`, `llc` to `X.o`, and the link with `npkrt.o`. Their command lines are those in Nitpick's build reference for the pinned release. **Which source files count** is a question the compiler must answer, because an `.npk` file names others. The pinned `npkc` can't write a depfile, and nothing here is built as if it could. So the inputs are every `*.npk` file below the entry's directory and below the directories in `tools`. That's more than needed and never too little; early cutoff keeps the cost to one compile.
+It becomes three ordinary nodes: `npkc entry -o X.ll`, `llc` to `X.o`, and the link with `npkrt.o`. Their command lines are those in Nitpick's build reference for the pinned release: with `opt = "-O2"` the second node runs LLVM's `opt` before `llc`, and with `"-O0"`, the default, only `llc`. `compiler`, `optimizer`, `llc` and `linker` name the programs, `npkc`, `opt`, `llc` and `ld.lld` if they're left out, and `runtime` names `npkrt.o`, which else lies beside the compiler. **Which source files count** is a question the compiler must answer, because an `.npk` file names others. The pinned `npkc` can't write a depfile, and nothing here is built as if it could. So the inputs are every `*.npk` file below the entry's directory and below the directories in `tools`. A program whose sources lie elsewhere too names those directories in `tools`. That's more than needed and never too little for them; early cutoff keeps the cost to one compile.
 
 With `elide = true` the nodes of doc 02 §5 stand before the first one. Until `npkg` can write a manifest for a program outside Nitpick's tree, `elide = true` is an error that says so.
 
@@ -98,7 +101,7 @@ The operators set both:
 
 ### 2.2 Functions
 
-37 are provided since Stage 1, and `file` comes with Stage 2:
+37 are provided since Stage 1, and `file` since Stage 2:
 
 `subst patsubst strip findstring filter filter-out sort word wordlist words firstword lastword` (12) · `dir notdir suffix basename addsuffix addprefix join wildcard realpath abspath` (10) · `if or and foreach call value eval origin flavor shell` (10) · `error warning info` (3) · `let intcmp` (2, new in 4.4) · `file` (`>`, `>>` and `<`; it acts when it's expanded, with `-n` too, as in GNU Make)
 
@@ -128,7 +131,7 @@ So a rule with a longer stem whose prerequisite exists wins over one with a shor
 ### 2.4 Text
 
 - Lines are joined at `\` and newline: outside recipes the two and the white space around become one space; inside a recipe they stay, and the shell sees them. `#` starts a comment outside recipes, and `\#` doesn't.
-- **A recipe line starts with a TAB**, or with the character in `.RECIPEPREFIX`. A line with spaces there is an error as in GNU Make (`missing separator`), and the message adds the line number, that it starts with spaces and that a TAB is due. Accepting spaces was in the reviewed plan; it would let a Makefile pass here that no other `make` can read, and what's a recipe and what isn't would be a guess. `Npkfile` is the way out of the TAB.
+- **A recipe line starts with a TAB**, or with the character in `.RECIPEPREFIX`. A line with spaces there is an error as in GNU Make (`missing separator`), with its line number, and with eight spaces the message asks for the TAB. Accepting spaces was in the reviewed plan; it would let a Makefile pass here that no other `make` can read, and what's a recipe and what isn't would be a guess. `Npkfile` is the way out of the TAB.
 - Conditionals `ifdef ifndef ifeq ifneq else endif` with `else ifeq` and so on, on a stack of at most 10,000. They're decided while reading, and lines in a branch that isn't taken aren't parsed beyond counting.
 - `include`, `-include`, `sinclude`: a file that's missing is remembered, all rules are read, and an attempt is made to build each included file. If one changed, the whole Makefile is read again from the start, with `MAKE_RESTARTS` counted. More than 100 restarts is an error of ours.
 
@@ -143,10 +146,11 @@ Two roads, with different rules.
 | Producer | What it writes |
 | :--- | :--- |
 | GCC and Clang, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | Tried with GCC 13.3 and Clang 18.1.3: a space as `\ `, `#` as `\#`, `$` as `$$`; several targets before the colon; long lines continued with `\` and a newline; with `-MP` one `name:` line for each header. The two gave the same bytes for the prerequisites. |
-| `npkcee`, `npkasm` | The same form. Each project's gate for it is the authority, and the fixtures are files that they wrote. |
+| `npkcee`, `npkasm` | The same form. Each project's gate for it is the authority, and the fixtures are files that they wrote. `npkcee` at `daef481` puts one backslash before a space and doesn't double those in front of it, so there a name with a backslash before a space can't be read back. |
 
-- `\` before any other character is that character itself, so a Windows path isn't changed. Backslashes before a space count in pairs, as GNU Make reads them.
+- `\` before any other character is that character itself, so a Windows path isn't changed. Backslashes before a space or a TAB count in pairs, as GNU Make reads them. Before `#` only the last one is the escape, since neither compiler doubles those in front of it; GNU Make reads such a name in another way.
 - `-MT` writes its text without escapes, so a name with a space there can't be read back. That's an error with the hint to use `-MQ`.
-- A target in the file that isn't the rule's output is an error: the file belongs to somebody else.
+- What the compilers' own files can't say: Clang writes every backslash in a name as a slash, and a TAB without an escape; GCC ends a name with a backslash as it is, and at a line's end that joins the next line.
+- A target in the file that isn't the rule's output, nor the depfile itself, is an error: the file belongs to somebody else. A later line with nothing behind its colon is `-MP`'s and is passed over.
 - Bytes from 0x80 on are passed through. A NUL, a colon that's missing and a file of over 64 MiB are errors.
 - A name is compared after `./` and `//` are taken out. `..` stays, since a symbolic link can make it mean something else.

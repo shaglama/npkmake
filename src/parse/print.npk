@@ -1,0 +1,179 @@
+// Prints what was read, in the shape of GNU Make's `-p`: the variables that
+// files set, the patterns, the targets and the search paths.
+mod:print;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/assign.npk".*;
+use "../eval/strpool.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "../sys/sys_ext.npk".*;
+
+func:text = string(Vars->:v, int64:s) never fails { pass (raw t_copy(raw m_text(@v.mk, StrId{ i: s }))); };
+
+func:chain = NIL(Vars->:v, Buf->:b, Chain:c, bool:after) never fails {
+    int64:i = c.first;
+    while (i != 0i64) unbounded {     // to the end of the chain
+        Dep:d = v.mk.deps[i];
+        if (d.after == after) {
+            drop buf_byte(b, 32u8);
+            drop buf_str(b, raw text(v, d.name.i));
+        }
+        if (i == c.last) { break; }
+        i = d.next;
+    }
+    pass NIL;
+};
+
+func:needs = NIL(Vars->:v, Buf->:b, Chain:c) never fails {
+    drop chain(v, b, c, false);
+    Buf:o = raw buf_init();
+    drop chain(v, @o, c, true);
+    if (o.len > 0i64) { drop buf_str(b, " |"); drop buf_str(b, raw buf_view(@o)); }
+    drop buf_free(@o);
+    drop buf_byte(b, 10u8);
+    pass NIL;
+};
+
+func:place = string(Vars->:v, int64:file, int64:line) never fails {
+    string:s = string_concat(string_concat("(from '", raw l_view(v.files, file)), "', line ");
+    pass string_concat(string_concat(s, int_to_string(line)), ")");
+};
+
+func:recipe = NIL(Vars->:v, Buf->:b, int64:i) never fails {
+    if (i == 0i64) { pass NIL; }
+    MkRecipe:r = v.mk.recipes[i];
+    drop buf_str(b, string_concat(string_concat("#  recipe to execute ", raw place(v, r.file, r.line)), ":\n"));
+    int64:l = r.lines.first;
+    while (l != 0i64) unbounded {     // to the end of the chain
+        string:s = raw text(v, v.mk.lines[l].text.i);
+        int64:at = 0i64;
+        // a newline that came out of a variable begins a command of its own
+        while (at <= s.len) decreases (s.len - at) + 1i64 {
+            int64:e = raw line_end(s, at);
+            if (at > 0i64) { drop buf_byte(b, 10u8); }
+            drop buf_byte(b, r.prefix);
+            drop buf_str(b, raw t_slice(s, at, e));
+            at = e + 1i64;
+        }
+        drop buf_byte(b, 10u8);
+        l = v.mk.lines[l].next;
+    }
+    pass NIL;
+};
+
+func:var_head = string(Vars->:v, TargetVar:x) never fails {
+    string:s = "# makefile";
+    if (x.origin == Origin.Override) { s = "# 'override' directive"; }
+    if (x.own_only) { s = string_concat(s, " private"); }
+    pass string_concat(string_concat(string_concat(s, " "), raw place(v, x.file, x.line)), "\n");
+};
+
+func:target = NIL(Vars->:v, Buf->:b, int64:t) never fails {
+    MkTarget:x = v.mk.targets[t];
+    if (!(x.is_target || x.phony || (x.vars.first != 0i64))) { pass NIL; }
+    string:name = raw text(v, x.name.i);
+    drop buf_byte(b, 10u8);
+    int64:i = x.vars.first;
+    while (i != 0i64) unbounded {     // to the end of the chain
+        TargetVar:y = v.mk.vars[i];
+        drop buf_str(b, raw var_head(v, y));
+        string:op = " = ";
+        if (y.flavor == Flavor.Simple) { op = " := "; }
+        if (y.adds) { op = " += "; }
+        drop buf_str(b, string_concat(string_concat(name, ": "), raw text(v, y.name.i)));
+        drop buf_str(b, string_concat(string_concat(op, raw text(v, y.value.i)), "\n"));
+        i = y.next;
+    }
+    if (!(x.is_target || x.phony)) { drop buf_str(b, "# Not a target:\n"); }
+    drop buf_str(b, name);
+    drop buf_byte(b, 58u8);
+    if (x.twice) { drop buf_byte(b, 58u8); }
+    drop needs(v, b, x.deps);
+    if (x.phony) { drop buf_str(b, "#  Phony target (prerequisite of .PHONY).\n"); }
+    if (x.has_stem) { drop buf_str(b, string_concat(string_concat("#  Implicit/static pattern stem: '", raw text(v, x.stem.i)), "'\n")); }
+    if (x.group != 0i64) {
+        drop buf_str(b, "#  Also makes:");
+        drop chain(v, b, v.mk.groups[x.group], false);
+        drop buf_byte(b, 10u8);
+    }
+    drop recipe(v, b, x.recipe);
+    pass NIL;
+};
+
+func:variable = NIL(Vars->:v, Buf->:b, int64:i) never fails {
+    if (!v.all[i].defined) { pass NIL; }
+    string:s = "";
+    pick (v.all[i].origin) {
+        (Origin.File)     { s = "\n# makefile"; },
+        (Origin.Override) { s = "\n# 'override' directive"; },
+        (*)               { pass NIL; }
+    }
+    if (v.all[i].own_only) { s = string_concat(s, " private"); }
+    if (v.all[i].line > 0i64) { s = string_concat(string_concat(s, " "), raw place(v, v.all[i].file, v.all[i].line)); }
+    string:value = raw t_copy(raw v_value(v, i));
+    string:name = raw t_copy(raw v_name(v, i));
+    if ((v.all[i].flavor == Flavor.Recursive) && (raw t_has_byte(value, 10u8))) {
+        drop buf_str(b, string_concat(string_concat(string_concat(s, "\ndefine "), name), "\n"));
+        drop buf_str(b, string_concat(value, "\nendef\n"));
+        pass NIL;
+    }
+    string:op = " = ";
+    if (v.all[i].flavor == Flavor.Simple) { op = " := "; }
+    drop buf_str(b, string_concat(string_concat(string_concat(s, "\n"), name), op));
+    // `$` is doubled in a simple value, so that the line could be read again
+    for (int64:k in 0i64...value.len) {
+        if ((value.ptr[k] == 36u8) && (v.all[i].flavor == Flavor.Simple)) { drop buf_byte(b, 36u8); }
+        drop buf_byte(b, value.ptr[k]);
+    }
+    drop buf_byte(b, 10u8);
+    pass NIL;
+};
+
+pub func:print_read = NIL(Vars->:v) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "# Variables\n");
+    for (int64:i in 1i64...v.all.count) { drop variable(v, @b, i); }
+    drop buf_str(@b, "\n# Pattern-specific Variable Values\n");
+    for (int64:i in 0i64...v.mk.pattern_vars.count) {
+        PatternVar:p = v.mk.pattern_vars[i];
+        TargetVar:x = v.mk.vars[p.tvar];
+        drop buf_str(@b, string_concat(string_concat("\n", raw text(v, p.pattern.i)), " :\n"));
+        drop buf_str(@b, raw var_head(v, x));
+        drop buf_str(@b, string_concat(string_concat(string_concat("# ", raw text(v, x.name.i)), " := "), string_concat(raw text(v, x.value.i), "\n")));
+    }
+    drop buf_str(@b, string_concat(string_concat("\n# ", int_to_string(v.mk.pattern_vars.count)), " pattern-specific variable values\n\n# Implicit Rules\n"));
+    for (int64:i in 0i64...v.mk.patterns.count) {
+        PatternRule:p = v.mk.patterns[i];
+        if (p.gone) { continue; }
+        drop buf_byte(@b, 10u8);
+        Buf:t = raw buf_init();
+        int64:n = p.targets.first;
+        while (n != 0i64) unbounded {     // to the end of the chain
+            Pattern:q = raw pattern_of(raw text(v, v.mk.deps[n].name.i));
+            drop buf_byte(@t, 32u8);
+            drop buf_str(@t, string_concat(string_concat(string_from_bytes(q.before.ptr, q.before.len), "%"), string_from_bytes(q.after.ptr, q.after.len)));
+            n = v.mk.deps[n].next;
+        }
+        string:names = raw buf_take(@t);
+        drop buf_str(@b, raw t_slice(names, 1i64, names.len));
+        drop buf_byte(@b, 58u8);
+        if (p.terminal) { drop buf_byte(@b, 58u8); }
+        drop needs(v, @b, p.deps);
+        drop recipe(v, @b, p.recipe);
+    }
+    drop buf_str(@b, "\n# Files\n");
+    for (int64:i in 1i64...v.mk.targets.count) { drop target(v, @b, i); }
+    drop buf_str(@b, "\n# files hash-table stats:\n# VPATH Search Paths\n\n");
+    for (int64:i in 0i64...v.mk.paths.count) {
+        SearchPath:p = v.mk.paths[i];
+        drop buf_str(@b, string_concat(string_concat("vpath ", raw text(v, p.pattern.i)), " "));
+        drop buf_str(@b, string_concat(raw text(v, p.dirs.i), "\n"));
+    }
+    drop say(raw buf_view(@b));
+    drop buf_free(@b);
+    pass NIL;
+};

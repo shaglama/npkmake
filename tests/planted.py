@@ -33,11 +33,11 @@ FAULTS = [
     ("cache/serialize", "(version != 1i64) || ", ""),
     ("cache/serialize", "if (r.at != fend) { r.ok = false; }", ""),
     ("graph/topo", "if (colour[m] == 1i64) {", "if (colour[m] == 3i64) {"),
-    ("graph/topo", "next[top] = at + 1i64;", "next[top] = f.rules[r].inputs.count;"),
-    ("parse/npkfile", "if (raw p_leaves(raw l_view(r.outputs, i))) {", "if (false) {"),
+    ("graph/topo", "next[top] = at + 1i64;", "next[top] = plain;"),
+    ("parse/npkfile", "if ((!r.outside) && (raw p_leaves(o))) {", "if (false) {"),
     ("parse/npkfile", "if (!x.failed) { drop check_outputs(@x, @f); }", ""),
     ("parse/npkfile", "if (e == 36u8)  { d = 36u8; }", ""),
-    ("sched/scheduler", "if (!good) { drop remove_changed(@was); pass (0i64 - 1i64); }", "if (!good) { pass (0i64 - 1i64); }"),
+    ("sched/scheduler", "if (!good) { if (!r.precious) { drop remove_changed(@was); } pass (0i64 - 1i64); }", "if (!good) { pass (0i64 - 1i64); }"),
     ("sched/scheduler", "bool:same = raw stamp_same(now.stamp, was.stamps[i]);", "bool:same = false;"),
     ("sched/scheduler", "if (!made.all_there) {", "if (!made.ok) {"),
     ("sched/scheduler", "f.outputs_same = raw same_files(store.recs[at].outputs, was.list);", "f.outputs_same = true;"),
@@ -68,7 +68,7 @@ FAULTS = [
     ("eval/vars", "if (v.all[i].pass_on == Pass.Kept) { pass false; }", ""),
     ("eval/vars", "if (v.all[i].from_env) { pass true; }", ""),
     ("eval/vars", 'if (raw t_eq(name, "SHELL")) { v.shell_there = true; continue; }', ""),
-    ("eval/vars", "if (v.var_line > 0i64) { v.bad_line = v.var_line; }", ""),
+    ("eval/vars", "if (v.var_line > 0i64) { v.bad_line = v.var_line; v.bad_file = v.var_file; }", ""),
     ("eval/expand", "if (v.depth >= (raw DEPTH_LIMIT())) {", "if (v.depth >= 1000000i64) {"),
     ("eval/expand", "if ((v.all[i].busy > 0i64) && (!v.all[i].callable)) {", "if (v.all[i].busy > 0i64) {"),
     ("eval/expand", "if (s.ptr[i] == open) { deep = deep + 1i64; }", ""),
@@ -94,6 +94,51 @@ FAULTS = [
     ("driver/cli", "if (raw t_eq(n, name)) { pass (raw long_row(key)); }", ""),
     ("npkmake", "if (idle.len > 0i64) {", "if (false) {"),
     ("npkmake", "if (dir.len > 0i64) {", "if (false) {"),
+    ("eval/functions", "if (n > 0i64) { if (t.text.ptr[n - 1i64] == 13u8) { n = n - 1i64; } }", ""),
+    ("eval/functions", "if (!ended) { text = string_concat(text, \"\\n\"); }", ""),
+    ("eval/expand", "drop buf_str(@b, raw reference(v, raw t_slice(text, from, end_)));\n            break;", "drop buf_str(@b, raw reference(v, raw t_slice(text, from, end_)));\n            i = end_ + 1i64; continue;"),
+    ("parse/cond_include", "if ((a.op != Op.None) && (a.name_end == w.hi)) { pass false; }", ""),
+    ("parse/cond_include", "if ((<-c).count >= (raw COND_LIMIT())) {", "if ((<-c).count > (raw COND_LIMIT())) {"),
+    ("parse/cond_include", "if (raw cond_reads(c)) {", "if (true) {"),
+    ("parse/cond_include", "if (was == CondState.Taken) { (<-c)[top].state = CondState.Over; }", ""),
+    ("parse/cond_include", "if (v.mk.depth >= (raw INCLUDE_LIMIT())) {", "if (v.mk.depth >= 90i64) {"),
+    ("parse/cond_include", "    v.line = line;\n    pass true;", "    pass true;"),
+    ("parse/makefile", "            v.mk.targets[v.mk.targets.count - 1i64].phony = v.mk.targets[last].phony;\n", ""),
+    ("parse/makefile", "if (strict != 0i64) { if (v.mk.targets[strict].is_target) { pass NIL; } }", ""),
+    ("parse/makefile", "if (raw t_has_byte(name, 37u8)) { pass NIL; }", ""),
+    ("parse/makefile", "    defer { drop buf_free(@b); }\n    for (int64:i in 1i64...w.count) {", "    for (int64:i in 1i64...w.count) {"),
+    ("parse/makefile", "if (e < 0i64) { pass (0i64 - 1i64); }     // it takes", "if (e < 0i64) { e = i + 1i64; }     // it takes"),
+    ("parse/target_vars", "if ((!v.failed) && for_some && (g.name.len == 0i64))", "if ((!v.failed) && (g.name.len == 0i64))"),
+    ("parse/target_vars", "if (raw t_eq(word, \"private\"))  { g.own_only = true; continue; }", "if (raw t_eq(word, \"private\"))  { continue; }"),
+    ("parse/target_vars", "        if (x.exported) { v.all[e].pass_on = Pass.Exported; }\n", ""),
+    ("parse/remake", "    if (m == Made.Dropped) { pass Made.Fresh; }\n", ""),
+    ("parse/remake", "if (a.mtime_sec != b.mtime_sec) { pass (a.mtime_sec > b.mtime_sec); }", "if (a.mtime_sec != b.mtime_sec) { pass (a.mtime_sec < b.mtime_sec); }"),
+    ("parse/remake", "if (!x.may_miss) { may[at] = false; } continue;", "continue;"),
+    ("parse/remake", "if (after) { drop l_push(@a.after, name); pass Made.Fresh; }", "if (after) { drop l_push(@a.after, name); }"),
+    ("parse/remake", "        drop v_pass_on(v, \"MAKE_RESTARTS\", Pass.Kept);\n", ""),
+    ("parse/remake", "if (r.seen[t] == 4i64) { pass Made.Failed; }", ""),
+    ("parse/remake", "if (raw plain_shell(v)) { s = raw t_slice(s, (raw marks_of(s)).at, s.len); }", ""),
+    ("parse/npkfile", "if ((raw lookup(x, name)) >= 0i64) {", "if (false) {"),
+    ("parse/npkfile", "if ((v.kind != w.kind) || (v.kind == Kind.Flag))", "if (v.kind == Kind.Flag)"),
+    ("parse/npkfile", "if ((p && r.phony) || (q && r.precious)) {", "if (false) {"),
+    ("parse/npkfile", "{ drop sources_below(@compile.inputs, t); }", "{ }"),
+    ("parse/npk_glob", "if (n.ptr[0i64] == 46u8) { continue; }", ""),
+    ("parse/npk_glob", "if (!again) { drop l_push(@once, raw l_view(next, i)); }", "drop l_push(@once, raw l_view(next, i));"),
+    ("parse/npk_glob", "Stat:s = raw sx_lstat(path);", "Stat:s = raw sx_stat(path);"),
+    ("parse/depfile", "for (int64:i in 0i64...(n / 2i64)) { drop buf_byte(@b, 92u8); }", "for (int64:i in 0i64...n) { drop buf_byte(@b, 92u8); }"),
+    ("parse/depfile", "if (after == 35u8) { keep = n - 1i64; }", ""),
+    ("parse/depfile", "if ((all.count == before) && met) { continue; }", ""),
+    ("parse/depfile", "if (raw t_has_byte(text, 0u8)) {", "if (false) {"),
+    ("parse/depfile", "x.at = x.at + 1i64 + n;\n        x.line = x.line + 1i64;", "x.at = x.at + 1i64 + n;"),
+    ("cache/key", "        if ((<-steps)[i].shell) {", "        if (false) {"),
+    ("cache/key", "    drop put(@b, dir);\n", ""),
+    ("graph/topo", "if (at >= (plain + f.rules[r].after.count)) {", "if (at >= plain) {"),
+    ("sched/scheduler", "if (f.rules[m].phony) { phony = true; continue; }", "if (f.rules[m].phony) { continue; }"),
+    ("sched/scheduler", "if (r.phony) { pass 1i64; }", ""),
+    ("sched/scheduler", "if (q.len > 0i64) { drop l_push(@found, q); }", ""),
+    ("sched/scheduler", "if ((raw l_find(names, n)) < 0i64) { drop l_push(@names, n); }", ""),
+    ("sched/scheduler", "if ((raw sx_stat(a)).found == Found.Yes) { continue; }", "continue;"),
+    ("npkmake", "if (p.file.rules[r].depfile.len == 0i64) { continue; }", "continue;"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -103,7 +148,13 @@ THIN = [("tests/seed/npkmake_seed.npk", "seed", "import subprocess; assert subpr
 SYSTEM = [("tests/drive/system.npk", "system", "import system; system.run_all(program, work, False)")]
 EVAL = [("tests/drive/eval.npk", "eval", "import variables; bad = variables.run_all(program, gnu, work, True)[3]; assert not bad, bad[0]")]
 OPTIONS = [("tests/drive/options.npk", "options", "import options; n, bad = options.run_all(program, gnu, work); assert not bad, bad[0]")]
-CHECKS = {"sys": SYSTEM + THIN[1:], "eval": EVAL, "driver": OPTIONS + THIN[1:]}
+PARSE = [("tests/drive/makefile_.npk", "makefile", "import makefiles as m, remake; n, bad = m.run_all(program, gnu, work / 'a', m.CASES); assert not bad, bad[0]; "
+          "n, bad = m.own(program, work / 'b'); assert not bad, bad[0]; n, bad = remake.run_all(program, gnu, work / 'c'); assert not bad, bad[0]"),
+         ("src/npkmake.npk", "npkmake", "import thin_path; thin_path.run_all(program, work)"),
+         # the last one built is there too, so the builds can be run
+         ("tests/drive/npkfile_.npk", "npkfile", "import npkfiles; n, bad, runs = npkfiles.run_all(program, program.parent / 'npkmake', work); assert not bad, bad[0]"),
+         ("tests/drive/depfile_.npk", "depfile", "import depfiles, makefiles; n, k, bad = depfiles.run_all(program, makefiles, (program.parent / 'makefile', gnu), work); assert not bad, bad[0]")]
+CHECKS = {"sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 
 
 def try_one(i):

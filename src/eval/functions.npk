@@ -7,6 +7,7 @@ use "../sys/launch.npk".*;
 use "../sys/path_tool_hash.npk".*;
 use "../sys/sys_ext.npk".*;
 use "./assign.npk".*;
+use "../parse/makefile.npk".*;
 use "./expand.npk".*;
 use "./glob.npk".*;
 use "./vars.npk".*;
@@ -68,7 +69,7 @@ pub func:function_named = Function(string:n) never fails {
     if (raw t_eq(n, "info"))       { pass (raw fun(Fn.Info, n, 0i64, 1i64, false)); }
     if (raw t_eq(n, "let"))        { pass (raw fun(Fn.Let, n, 3i64, 3i64, true)); }
     if (raw t_eq(n, "intcmp"))     { pass (raw fun(Fn.Intcmp, n, 2i64, 5i64, true)); }
-    if (raw t_eq(n, "file"))       { pass (raw fun(Fn.File, n, 0i64, 0i64, true)); }
+    if (raw t_eq(n, "file"))       { pass (raw fun(Fn.File, n, 1i64, 2i64, false)); }
     if (raw t_eq(n, "guile"))      { pass (raw fun(Fn.Guile, n, 0i64, 0i64, true)); }
     pass (raw fun(Fn.None, "", 0i64, 0i64, false));
 };
@@ -149,7 +150,7 @@ pub func:v_environment = List<string>(Vars->:v) never fails {
     for (int64:s in 1i64...v.front.count) {
         // local ones never go out, so the file's own is looked for behind them
         int64:i = v.front[s];
-        while (i != 0i64) unbounded { if (v.all[i].origin != Origin.Automatic) { break; } i = v.all[i].hides; }
+        while (i != 0i64) unbounded { if ((!v.all[i].local_) || (v.all[i].origin != Origin.Automatic)) { break; } i = v.all[i].hides; }
         if (i == 0i64) { continue; }
         string:name = raw t_copy(raw v_name(v, i));
         if (raw t_eq(name, "SHELL")) { if (v.all[i].pass_on != Pass.Exported) { continue; } shell_said = true; }
@@ -546,7 +547,43 @@ func:plain_number = string(Number->:n) never fails {
 };
 
 // The arguments are expanded, unless the function does that itself.
-pub func:function_apply = string(Vars->:v, Fn:id, List<string>:given) never fails {
+pub // `$(file OP NAME,TEXT)`: `>` writes, `>>` adds, and `<` reads.
+func:do_file = string(Vars->:v, List<string>->:a) never fails {
+    string:what = raw trim(raw arg(a, 0i64));
+    int64:from = 1i64;
+    bool:reads = raw t_starts(what, "<");
+    bool:adds = raw t_starts(what, ">>");
+    if (adds) { from = 2i64; }
+    if (!(reads || (raw t_starts(what, ">")))) { drop v_fail(v, string_concat("file: invalid file operation: ", what)); pass ""; }
+    // the first word is the name, and GNU Make says nothing of a second
+    Span:w = raw next_word(what, from);
+    string:name = raw t_slice(what, w.lo, w.hi);
+    if (name.len == 0i64) { drop v_fail(v, "file: missing filename"); pass ""; }
+    if (reads) {
+        if (a.count > 1i64) { drop v_fail(v, "file: too many arguments"); pass ""; }
+        FileText:t = raw sx_get_file(name);
+        if (t.bad.len > 0i64) { drop v_fail(v, string_from_bytes(t.bad.ptr, t.bad.len)); pass ""; }
+        int64:n = t.text.len;
+        if (n > 0i64) {
+            if (t.text.ptr[n - 1i64] == 10u8) {
+                n = n - 1i64;
+                if (n > 0i64) { if (t.text.ptr[n - 1i64] == 13u8) { n = n - 1i64; } }
+            }
+        }
+        pass (raw t_slice(string_from_bytes(t.text.ptr, t.text.len), 0i64, n));
+    }
+    string:text = raw t_copy(raw arg(a, 1i64));
+    if (a.count > 1i64) {
+        bool:ended = false;
+        if (text.len > 0i64) { ended = (text.ptr[text.len - 1i64] == 10u8); }
+        if (!ended) { text = string_concat(text, "\n"); }
+    }
+    string:bad = raw sx_put_file(name, text, adds);
+    if (bad.len > 0i64) { drop v_fail(v, bad); }
+    pass "";
+};
+
+func:function_apply = string(Vars->:v, Fn:id, List<string>:given) never fails {
     if (v.failed) { pass ""; }
     if (!(raw v_enter(v))) { pass ""; }
     List<string>:a = raw l_copy(given);
@@ -644,7 +681,7 @@ func:apply = string(Vars->:v, Fn:id, List<string>->:a) never fails {
         (Fn.Error)      { drop v_fail_here(v, raw arg(a, 0i64)); pass ""; },
         (Fn.Warning)    { drop v_say(v, 2i64, raw arg(a, 0i64)); pass ""; },
         (Fn.Info)       { drop v_say(v, 1i64, raw arg(a, 0i64)); pass ""; },
-        (Fn.File)       { drop v_fail(v, "npkmake doesn't have the function 'file'"); pass ""; },
+        (Fn.File)       { pass (raw do_file(v, a)); },
         (Fn.Guile)      { drop v_fail(v, "npkmake doesn't have the function 'guile'"); pass ""; },
         (Fn.None)       { pass ""; },
         (*)             { pass (raw per_word(id, raw arg(a, 0i64), "")); }

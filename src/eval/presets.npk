@@ -101,6 +101,7 @@ pub func:v_presets = NIL(Vars->:v, string:program, bool:no_built_in) never fails
     if (v.shell_there) { drop v_set(v, "SHELL", "/bin/sh", Flavor.Recursive, Origin.File); }
     drop fixed_one(v, ".SHELLFLAGS", "-c");
     drop fixed_one(v, ".RECIPEPREFIX", "");
+    drop v_set(v, ".DEFAULT_GOAL", "", Flavor.Simple, Origin.File);
     drop fixed_one(v, ".INCLUDE_DIRS", "/usr/local/include /usr/include");
     // Makefiles ask this list what they may use, so only what works is in it.
     drop fixed_one(v, ".FEATURES", "undefine nocomment shell-export");

@@ -1,0 +1,643 @@
+// The Makefile (doc 01 sections 2.3 and 2.4): lines become variables and
+// rules. What a target needs and whether it's due is decided later.
+mod:makefile;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/assign.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/functions.npk".*;
+use "../eval/glob.npk".*;
+use "../eval/strpool.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./cond_include.npk".*;
+use "./recipe_line.npk".*;
+use "./target_vars.npk".*;
+
+// --- names -------------------------------------------------------------------------------
+
+pub struct:Name = { string:text; bool:after; bool:open; };      // `after`: it stands behind the `|`; `open`: a target that's a pattern
+
+// `./a` and `.//a` are `a`.
+func:no_dot = string(string:s) never fails {
+    int64:i = 0i64;
+    while ((i + 2i64) < s.len) decreases s.len - i {
+        if ((s.ptr[i] != 46u8) || (s.ptr[i + 1i64] != 47u8)) { break; }
+        int64:k = i + 2i64;
+        while (k < s.len) decreases s.len - k { if (s.ptr[k] != 47u8) { break; } k = k + 1i64; }
+        if (k >= s.len) { break; }
+        i = k;
+    }
+    pass (raw t_slice(s, i, s.len));
+};
+
+// The place of the first of the marks in `s` that no backslash and no `$( )`
+// protects, from `at` on; -1 if there's none.
+pub func:find_mark = int64(string:s, int64:at, string:marks) never fails {
+    int64:i = at;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        if (c == 92u8) {
+            int64:n = 0i64;
+            while ((raw byte_at(s, i + n)) == 92u8) decreases s.len - (i + n) { n = n + 1i64; }
+            i = i + n;
+            if (((n % 2i64) == 1i64) && (i < s.len)) { if (raw t_has_byte(marks, s.ptr[i])) { i = i + 1i64; } }
+            continue;
+        }
+        if (raw t_has_byte(marks, c)) { pass i; }
+        if (c == 36u8) {
+            uint8:o = raw byte_at(s, i + 1i64);
+            if ((o == 40u8) || (o == 123u8)) {
+                int64:e = raw closing(s, i + 2i64, o);
+                if (e < 0i64) { pass (0i64 - 1i64); }     // it takes the rest of the line
+                i = e + 1i64;
+                continue;
+            }
+            i = i + 2i64;      // `$x` is one thing
+            continue;
+        }
+        i = i + 1i64;
+    }
+    pass (0i64 - 1i64);
+};
+
+// Takes the backslashes away that protect one of the marks: of those before it
+// every second goes, and those before anything else stay. `ended` says that a
+// mark stood behind the text.
+pub func:unprotect = string(string:s, string:marks, bool:ended) never fails {
+    if (!(raw t_has_byte(s, 92u8))) { pass (raw t_copy(s)); }
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        if (s.ptr[i] != 92u8) { drop buf_byte(@b, s.ptr[i]); i = i + 1i64; continue; }
+        int64:n = 0i64;
+        while ((raw byte_at(s, i + n)) == 92u8) decreases s.len - (i + n) { n = n + 1i64; }
+        i = i + n;
+        int64:keep = n;
+        if (i < s.len) { if (raw t_has_byte(marks, s.ptr[i])) { keep = n / 2i64; } }
+        else { if (ended) { keep = n / 2i64; } }
+        for (int64:k in 0i64...keep) { drop buf_byte(@b, 92u8); }
+        if ((keep != n) && ((n % 2i64) == 1i64) && (i < s.len)) { drop buf_byte(@b, s.ptr[i]); i = i + 1i64; }
+    }
+    pass (raw buf_take(@b));
+};
+
+func:add_name = NIL(List<Name>->:out, string:word, bool:after) never fails {
+    string:w = raw no_dot(word);
+    bool:home = false;
+    if (w.len > 0i64) { home = (w.ptr[0i64] == 126u8); }
+    if (raw has_magic(w)) {
+        List<string>:found = raw glob(w);
+        for (int64:i in 0i64...found.count) { drop list_push(out, Name{ text: raw t_copy(raw l_view(found, i)), after: after, open: false }); }
+        if (found.count > 0i64) { pass NIL; }
+    }
+    if (home) { w = raw home_of(w); }
+    drop list_push(out, Name{ text: raw t_copy(w), after: after, open: false });
+    pass NIL;
+};
+
+// The names in a text. A backslash protects white space, and with `bars` a `|`,
+// which begins the names that only have to be there first.
+pub func:names_in = List<Name>(string:s, bool:bars) never fails {
+    List<Name>:out = raw list_init::<Name>(4i64);
+    string:marks = " \t";
+    if (bars) { marks = " \t|"; }
+    bool:after = false;
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        if (raw is_blank(c)) { i = i + 1i64; continue; }
+        if (bars && (c == 124u8) && (!after)) { after = true; i = i + 1i64; continue; }
+        int64:from = i;
+        // the end of the word
+        while (i < s.len) decreases s.len - i {
+            if (s.ptr[i] == 92u8) {
+                int64:n = 0i64;
+                while ((raw byte_at(s, i + n)) == 92u8) decreases s.len - (i + n) { n = n + 1i64; }
+                i = i + n;
+                if (((n % 2i64) == 1i64) && (i < s.len)) { if (raw t_has_byte(marks, s.ptr[i])) { i = i + 1i64; } }
+                continue;
+            }
+            if (raw is_blank(s.ptr[i])) { break; }
+            if (bars && (s.ptr[i] == 124u8) && (!after)) { break; }
+            i = i + 1i64;
+        }
+        drop add_name(@out, raw unprotect(raw t_slice(s, from, i), marks, i < s.len), after);
+    }
+    pass out;
+};
+
+// `lib(member)` and `lib(one two)`: the first release has no archive members.
+func:is_member = bool(List<Name>->:l, int64:at) never fails {
+    string:s = string_from_bytes((<-l)[at].text.ptr, (<-l)[at].text.len);
+    bool:open = false;
+    for (int64:i in 1i64...s.len) { if ((s.ptr[i] == 40u8) && (s.ptr[i - 1i64] != 36u8)) { open = true; } }
+    if (!open) { pass false; }
+    for (int64:k in at...(<-l).count) {
+        string:e = string_from_bytes((<-l)[k].text.ptr, (<-l)[k].text.len);
+        if (e.len > 0i64) { if (e.ptr[e.len - 1i64] == 41u8) { pass true; } }
+    }
+    pass false;
+};
+
+// --- a rule while it's read ----------------------------------------------------------------
+
+struct:RuleReader = {
+    List<Cond>:conds;
+    bool:open;             // a rule stands before this line, and may get more lines
+    int64:line;            // where it began
+    List<Name>:targets;
+    Chain:deps;            // names, or patterns
+    bool:many;             // a pattern rule
+    bool:loose;            // a pattern stands behind a plain target, and counts as one
+    bool:twice;            // `::`
+    bool:grouped;          // `&:`
+    string:pattern;        // of a static pattern rule, or ""
+    bool:has_recipe;
+    MkRecipe:recipe;
+};
+
+func:reader_init = RuleReader(Vars->:v) never fails {
+    pass RuleReader{ conds: raw list_init::<Cond>(4i64), open: false, line: 0i64, targets: raw list_init::<Name>(4i64), deps: raw chain_none(),
+                 many: false, loose: false, twice: false, grouped: false, pattern: "", has_recipe: false, recipe: raw recipe_begin(v, 0i64) };
+};
+
+func:view = string(List<Name>->:l, int64:i) never fails { pass string_from_bytes((<-l)[i].text.ptr, (<-l)[i].text.len); };
+
+// A message about another line than the one that's read.
+func:say_at = NIL(Vars->:v, int64:file, int64:line, string:text) never fails {
+    string:m = string_concat(string_concat(raw l_view(v.files, file), ":"), int_to_string(line));
+    drop say_err(string_concat(string_concat(m, ": "), string_concat(text, "\n")));
+    pass NIL;
+};
+
+func:about = string(string:before, string:name) never fails { pass string_concat(string_concat(before, name), "'"); };
+
+// The names that mean something to npkmake itself.
+func:special = NIL(Vars->:v, int64:t, string:name, Chain:deps) never fails {
+    if (name.len == 0i64) { pass NIL; }
+    if (name.ptr[0i64] != 46u8) { pass NIL; }
+    if (raw t_eq(name, ".SECONDEXPANSION")) { v.mk.second_expansion = true; }
+    if (raw t_eq(name, ".EXPORT_ALL_VARIABLES")) { v.pass_all = true; }
+    if (raw t_eq(name, ".SUFFIXES") && (deps.first == 0i64)) { v.mk.targets[t].deps = raw chain_none(); }
+    if (raw t_eq(name, ".WAIT")) {
+        // said for the first of them
+        if ((deps.first != 0i64) && (deps.first == v.mk.targets[t].deps.first)) { drop v_say(v, 2i64, ".WAIT should not have prerequisites"); }
+        if (v.mk.targets[t].recipe != 0i64) { drop v_say(v, 2i64, ".WAIT should not have commands"); }
+    }
+    if (raw t_eq(name, ".PHONY")) {
+        int64:d = deps.first;
+        while (d != 0i64) unbounded {     // to the end of the chain
+            if (!v.mk.deps[d].second) {
+                int64:p = raw m_target(@v.mk, raw t_copy(raw m_text(@v.mk, v.mk.deps[d].name)));
+                while (p != 0i64) unbounded { v.mk.targets[p].phony = true; p = v.mk.targets[p].next_twice; }     // to the end of the chain
+            }
+            if (d == deps.last) { break; }
+            d = v.mk.deps[d].next;
+        }
+    }
+    pass NIL;
+};
+
+// The first target that can be one is the goal when the command line has none.
+func:first_goal = NIL(Vars->:v, string:name) never fails {
+    if (name.len == 0i64) { pass NIL; }
+    if ((name.ptr[0i64] == 46u8) && (!(raw t_has_byte(name, 47u8)))) { pass NIL; }
+    if (raw t_has_byte(name, 37u8)) { pass NIL; }
+    int64:i = raw v_global(v, ".DEFAULT_GOAL");
+    if (v.all[i].defined) { if ((raw v_value(v, i)).len > 0i64) { pass NIL; } }
+    drop v_set(v, ".DEFAULT_GOAL", name, Flavor.Simple, Origin.File);
+    v.all[i].line = 0i64;      // no line of a file set it
+    pass NIL;
+};
+
+// The names of a chain with the stem in place of each first `%`.
+func:with_stem = Chain(Vars->:v, Chain:from, string:stem) never fails {
+    Chain:c = raw chain_none();
+    int64:i = from.first;
+    while (i != 0i64) unbounded {     // to the end of the chain
+        Dep:d = v.mk.deps[i];
+        Pattern:p = raw pattern_of(raw t_copy(raw m_text(@v.mk, d.name)));
+        string:s = string_from_bytes(p.before.ptr, p.before.len);
+        if (p.open) { c = raw m_dep(@v.mk, c, raw m_str(@v.mk, string_concat(string_concat(s, stem), string_from_bytes(p.after.ptr, p.after.len))), d.after, d.second); }
+        else { c = raw m_dep(@v.mk, c, raw m_str(@v.mk, s), d.after, d.second); }
+        if (i == from.last) { break; }
+        i = d.next;
+    }
+    pass c;
+};
+
+// The same names in the same order; which side of a `|` they stand on doesn't count.
+func:same_chain = bool(Vars->:v, Chain:a, Chain:b) never fails {
+    int64:i = a.first;
+    int64:k = b.first;
+    while ((i != 0i64) && (k != 0i64)) unbounded {     // to the end of the shorter one
+        if (v.mk.deps[i].name.i != v.mk.deps[k].name.i) { pass false; }
+        i = v.mk.deps[i].next;
+        k = v.mk.deps[k].next;
+    }
+    pass ((i == 0i64) && (k == 0i64));
+};
+
+// Is `one` the only pattern of the rule?
+func:only_one = bool(Vars->:v, Chain:patterns, StrId:one) never fails {
+    int64:i = patterns.first;
+    while (i != 0i64) unbounded {     // to the end of the chain
+        if (v.mk.deps[i].name.i != one.i) { pass false; }
+        i = v.mk.deps[i].next;
+    }
+    pass true;
+};
+
+// A pattern rule takes the place of one that has a single pattern, if that's one
+// of its own, and the same names behind the colon. So does one without a recipe,
+// and that's how a rule is taken away.
+func:record_pattern = NIL(Vars->:v, RuleReader->:r, int64:recipe) never fails {
+    Chain:t = raw chain_none();
+    for (int64:i in 0i64...r.targets.count) {
+        string:name = raw t_copy(raw view(@r.targets, i));
+        t = raw m_dep(@v.mk, t, raw m_str(@v.mk, name), false, false);
+    }
+    for (int64:i in 0i64...v.mk.patterns.count) {
+        PatternRule:p = v.mk.patterns[i];
+        if (p.gone) { continue; }
+        if (!(raw same_chain(v, p.deps, r.deps))) { continue; }
+        int64:k = t.first;
+        while (k != 0i64) unbounded {     // to the end of the chain
+            if (raw only_one(v, p.targets, v.mk.deps[k].name)) { v.mk.patterns[i].gone = true; }
+            k = v.mk.deps[k].next;
+        }
+    }
+    drop list_push(@v.mk.patterns, PatternRule{ targets: t, deps: r.deps, recipe: recipe, terminal: r.twice, gone: false, of_suffix: false });
+    pass NIL;
+};
+
+// The rule is complete: it goes into the table.
+func:record = NIL(Vars->:v, RuleReader->:r) never fails {
+    if (!r.open) { pass NIL; }
+    r.open = false;
+    if (v.failed) { pass NIL; }
+    int64:here = v.line;
+    v.line = r.line;
+    defer { v.line = here; }
+    int64:recipe = 0i64;
+    if (r.has_recipe) {
+        drop list_push(@v.mk.recipes, r.recipe);
+        recipe = v.mk.recipes.count - 1i64;
+    }
+    if (r.targets.count == 0i64) { pass NIL; }
+    if (r.grouped && (!r.has_recipe)) { drop v_fail_here(v, "grouped targets must provide a recipe"); pass NIL; }
+    if (r.many) { drop record_pattern(v, r, recipe); pass NIL; }
+
+    int64:group = 0i64;
+    if (r.grouped) {
+        Chain:g = raw chain_none();
+        for (int64:i in 0i64...r.targets.count) { g = raw m_dep(@v.mk, g, raw m_str(@v.mk, raw t_copy(raw view(@r.targets, i))), false, false); }
+        drop list_push(@v.mk.groups, g);
+        group = v.mk.groups.count - 1i64;
+    }
+    Pattern:p = raw pattern_of(string_from_bytes(r.pattern.ptr, r.pattern.len));
+    int64:first = v.mk.targets.count;
+    for (int64:i in 0i64...r.targets.count) {
+        string:name = raw t_copy(raw view(@r.targets, i));
+        if (r.loose && r.targets[i].open) {
+            drop v_say(v, 2i64, "*** mixed implicit and normal rules: deprecated syntax");
+            r.loose = false;
+        }
+        Chain:deps = r.deps;
+        string:stem = "";
+        if (r.pattern.len > 0i64) {
+            if (raw pattern_fits(@p, name)) {
+                stem = raw t_slice(name, p.before.len, name.len - p.after.len);
+                deps = raw with_stem(v, r.deps, stem);
+            } else {
+                drop v_say(v, 2i64, string_concat(raw about("target '", name), " doesn't match the target pattern"));
+                stem = raw t_copy(name);
+                deps = raw chain_none();
+            }
+        } else {
+            if (i > 0i64) { deps = raw m_join(@v.mk, raw chain_none(), r.deps); }     // each target has a chain of its own
+        }
+        int64:t = raw m_target(@v.mk, name);
+        if (v.mk.targets[t].is_target && (v.mk.targets[t].twice != r.twice)) {
+            drop v_fail_here(v, string_concat(raw about("target file '", name), " has both : and :: entries"));
+            pass NIL;
+        }
+        if (r.twice && v.mk.targets[t].is_target) {
+            // one more rule of its own
+            drop list_push(@v.mk.targets, raw target_none(v.mk.targets[t].name));
+            int64:last = t;
+            while (v.mk.targets[last].next_twice != 0i64) unbounded { last = v.mk.targets[last].next_twice; }     // to the end of the chain
+            v.mk.targets[last].next_twice = v.mk.targets.count - 1i64;
+            v.mk.targets[v.mk.targets.count - 1i64].phony = v.mk.targets[last].phony;
+            t = v.mk.targets.count - 1i64;
+        }
+        MkTarget:x = v.mk.targets[t];
+        if ((recipe != 0i64) && (x.recipe != 0i64)) {
+            MkRecipe:before = v.mk.recipes[x.recipe];
+            if (x.recipe == recipe) { drop v_say(v, 2i64, string_concat(raw about("target '", name), " given more than once in the same rule")); }
+            else {
+                drop say_at(v, r.recipe.file, r.recipe.line, raw about("warning: overriding recipe for target '", name));
+                drop say_at(v, before.file, before.line, raw about("warning: ignoring old recipe for target '", name));
+            }
+        }
+        x.is_target = true;
+        x.twice = r.twice;
+        // the names of the rule with the recipe come first
+        if (recipe != 0i64) { x.deps = raw m_join(@v.mk, deps, x.deps); x.recipe = recipe; }
+        else { if (x.deps.first == 0i64) { x.deps = deps; } else { x.deps = raw m_join(@v.mk, x.deps, deps); } }
+        if (r.pattern.len > 0i64) { x.stem = raw m_str(@v.mk, stem); x.has_stem = true; }
+        v.mk.targets[t] = x;
+        drop special(v, t, name, r.deps);
+    }
+    if (group != 0i64) {
+        for (int64:i in 1i64..r.targets.count) {      // GNU Make goes from the last to the first
+            string:name = raw t_copy(raw view(@r.targets, r.targets.count - i));
+            int64:t = raw m_target(@v.mk, name);
+            if (r.twice) { while (v.mk.targets[t].next_twice != 0i64) unbounded { t = v.mk.targets[t].next_twice; } }     // to the end of the chain
+            if (v.mk.targets[t].group != 0i64) { drop say_at(v, r.recipe.file, r.recipe.line, raw about("warning: overriding group membership for target '", name)); }
+            v.mk.targets[t].group = group;
+        }
+    }
+    pass NIL;
+};
+
+// --- lines ----------------------------------------------------------------------------------
+
+func:start_recipe = NIL(Vars->:v, RuleReader->:r, string:text, int64:line) never fails {
+    if (!r.has_recipe) { r.has_recipe = true; r.recipe = raw recipe_begin(v, line); }
+    drop recipe_add(v, @r.recipe, text, line);
+    pass NIL;
+};
+
+// The prerequisites: names, or one text that's expanded again when it's due.
+func:deps_of = Chain(Vars->:v, string:text) never fails {
+    Chain:c = raw chain_none();
+    if (v.mk.second_expansion && (raw t_has_byte(text, 36u8))) {
+        pass (raw m_dep(@v.mk, c, raw m_str(@v.mk, raw trim(text)), false, true));
+    }
+    List<Name>:names = raw names_in(text, true);
+    for (int64:i in 0i64...names.count) {
+        string:n = raw view(@names, i);
+        if (raw is_member(@names, i)) { drop v_fail_here(v, string_concat("npkmake doesn't have archive members: ", n)); pass c; }
+        c = raw m_dep(@v.mk, c, raw m_str(@v.mk, raw t_copy(n)), names[i].after, false);
+    }
+    pass c;
+};
+
+pub func:is_pattern = bool(string:s) never fails { Pattern:p = raw pattern_of(s); pass p.open; };
+
+// `s` is the line without its comment, and `raw_` as the file has it.
+func:rule_line = NIL(Vars->:v, RuleReader->:r, string:line, string:raw_) never fails {
+    // A `;` that nothing protects begins the recipe. Without one, those that are
+    // protected or come out of a variable count after all, as in GNU Make.
+    string:s = raw t_copy(line);
+    int64:semi = raw find_mark(s, 0i64, ";");
+    int64:end_ = s.len;
+    if (semi >= 0i64) {
+        end_ = semi;
+        if ((raw trim(raw t_slice(s, 0i64, semi))).len == 0i64) { drop v_fail_here(v, "missing rule before recipe"); pass NIL; }
+    } else {
+        s = raw unprotect(s, ";", false);
+        end_ = s.len;
+    }
+
+    // The targets are expanded word by word until a colon shows up. What's
+    // behind it isn't touched yet, since it may set a variable.
+    string:left = "";
+    string:done = "";          // behind the colon, and expanded
+    string:rest = "";          // behind the colon, and not
+    bool:colon = false;
+    int64:at = 0i64;
+    while ((at < end_) && (!colon)) decreases end_ - at {
+        int64:to = at;
+        while (to < end_) decreases end_ - to { if (!(raw is_blank(s.ptr[to]))) { break; } to = to + 1i64; }
+        int64:e = raw find_mark(s, to, " \t:");
+        if ((e < 0i64) || (e > end_)) { e = end_; }
+        else { if ((s.ptr[e] == 58u8) || (e == to)) { e = e + 1i64; } }
+        string:word = raw expand(v, raw t_slice(s, at, e));
+        if (v.failed) { pass NIL; }
+        at = e;
+        int64:c = raw find_mark(word, 0i64, ":;");
+        if (c < 0i64) { left = string_concat(left, word); continue; }
+        left = string_concat(left, raw t_slice(word, 0i64, c));
+        if (word.ptr[c] == 59u8) { break; }
+        colon = true;
+        done = raw t_slice(word, c + 1i64, word.len);
+        rest = raw t_slice(s, at, s.len);
+    }
+    if (!colon) {
+        if ((raw trim(left)).len > 0i64) { drop v_fail_here(v, raw no_separator(s, raw recipe_prefix(v))); }
+        pass NIL;
+    }
+    string:whole = string_concat(done, rest);
+    if (raw t_starts(whole, ":")) {
+        r.twice = true;
+        whole = raw t_slice(whole, 1i64, whole.len);
+        if (done.len > 0i64) { done = raw t_slice(done, 1i64, done.len); } else { rest = raw t_slice(rest, 1i64, rest.len); }
+    }
+    if (left.len > 0i64) {
+        if (left.ptr[left.len - 1i64] == 38u8) {
+            string:others = raw t_slice(left, 0i64, left.len - 1i64);
+            r.grouped = true;
+            left = raw t_copy(others);
+        }
+    }
+    r.targets = raw names_in(raw unprotect(left, ":", true), false);
+    int64:open = 0i64;
+    for (int64:i in 0i64...r.targets.count) {
+        string:n = raw t_copy(raw view(@r.targets, i));
+        if (raw is_member(@r.targets, i)) { drop v_fail_here(v, string_concat("npkmake doesn't have archive members: ", n)); pass NIL; }
+        Pattern:p = raw pattern_of(n);
+        if (p.open) { open = open + 1i64; r.targets[i].open = true; }
+        else { r.targets[i].text = raw t_copy(string_from_bytes(p.before.ptr, p.before.len)); }     // `\%` is a plain one
+    }
+
+    // a variable for these targets?
+    if (raw target_var(v, @r.targets, whole)) { r.open = false; pass NIL; }
+    semi = raw find_mark(rest, 0i64, ";");
+    string:head = raw t_copy(rest);
+    if (semi >= 0i64) { head = raw t_slice(rest, 0i64, semi); }
+    string:right = string_concat(done, raw expand(v, head));
+    if (v.failed) { pass NIL; }
+
+    r.open = true;
+    r.line = v.line;
+    r.has_recipe = false;
+    r.recipe = raw recipe_begin(v, v.line);
+    if (semi >= 0i64) {
+        int64:k = raw find_mark(raw_, 0i64, ";");
+        if (k >= 0i64) { drop start_recipe(v, r, raw t_slice(raw_, k + 1i64, raw_.len), v.line); }
+        else { drop start_recipe(v, r, raw t_slice(rest, semi + 1i64, rest.len), v.line); }
+    } else {
+        // one may have come out of a variable
+        int64:k = raw find_mark(right, 0i64, ";");
+        if (k >= 0i64) {
+            drop start_recipe(v, r, raw t_slice(right, k + 1i64, right.len), v.line);
+            right = raw t_slice(right, 0i64, k);
+        }
+    }
+    if (r.targets.count == 0i64) { pass NIL; }
+    right = raw unprotect(right, ";", r.has_recipe);
+    r.many = r.targets[0i64].open;
+    r.loose = ((open > 0i64) && (!r.many));
+
+    int64:second = raw find_mark(right, 0i64, ":");
+    if (second >= 0i64) {
+        List<Name>:p = raw names_in(raw unprotect(raw t_slice(right, 0i64, second), ":", true), false);
+        if (p.count == 0i64) { drop v_fail_here(v, "missing target pattern"); pass NIL; }
+        if (p.count > 1i64) { drop v_fail_here(v, "multiple target patterns"); pass NIL; }
+        r.pattern = raw t_copy(raw view(@p, 0i64));
+        if (!(raw is_pattern(string_from_bytes(r.pattern.ptr, r.pattern.len)))) { drop v_fail_here(v, "target pattern contains no '%'"); pass NIL; }
+        if (r.many) { drop v_fail_here(v, "mixed implicit and static pattern rules"); pass NIL; }
+        right = raw t_slice(right, second + 1i64, right.len);
+    }
+    if (r.many && (open < r.targets.count)) { drop v_fail_here(v, "mixed implicit and normal rules"); pass NIL; }
+    r.deps = raw deps_of(v, raw unprotect(right, ":", false));
+    if (v.failed || r.many) { pass NIL; }
+    for (int64:i in 0i64...r.targets.count) { drop first_goal(v, raw t_copy(raw view(@r.targets, i))); }
+    pass NIL;
+};
+
+func:vpath_line = NIL(Vars->:v, string:text) never fails {
+    List<string>:w = raw words_of(raw expand(v, text));
+    if (v.failed) { pass NIL; }
+    if (w.count < 2i64) {
+        // `vpath PATTERN` forgets the pattern, and `vpath` all of them
+        List<SearchPath>:left = raw list_init::<SearchPath>(v.mk.paths.count + 1i64);
+        for (int64:i in 0i64...v.mk.paths.count) {
+            SearchPath:p = v.mk.paths[i];
+            if (w.count == 0i64) { break; }
+            if (!(raw t_eq(raw m_text(@v.mk, p.pattern), raw l_view(w, 0i64)))) { drop list_push(@left, p); }
+        }
+        v.mk.paths = move(left);
+        pass NIL;
+    }
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    for (int64:i in 1i64...w.count) {
+        string:one = raw l_view(w, i);
+        int64:from = 0i64;
+        for (int64:k in 0i64..one.len) {
+            if (k < one.len) { if (one.ptr[k] != 58u8) { continue; } }
+            string:dir = raw t_slice(one, from, k);
+            from = k + 1i64;
+            if (dir.len > 1i64) { if (dir.ptr[dir.len - 1i64] == 47u8) { dir = raw t_slice(dir, 0i64, dir.len - 1i64); } }
+            if ((dir.len == 0i64) || (raw t_eq(dir, "."))) { continue; }
+            if (b.len > 0i64) { drop buf_byte(@b, 58u8); }
+            drop buf_str(@b, dir);
+        }
+    }
+    if (b.len == 0i64) { pass NIL; }
+    drop list_push(@v.mk.paths, SearchPath{ pattern: raw m_str(@v.mk, raw t_copy(raw l_view(w, 0i64))), dirs: raw m_str(@v.mk, raw buf_view(@b)) });
+    pass NIL;
+};
+
+func:is_word = bool(string:a, string:b) never fails { pass (raw t_eq(a, b)); };
+
+// Reads lines until the text ends or something is wrong.
+pub func:read_text = NIL(Vars->:v, Lines->:l) never fails {
+    RuleReader:r = raw reader_init(v);
+    bool:unread = false;
+    while ((l.at < l.text.len) && (!v.failed)) decreases l.text.len - l.at {
+        string:raw_ = raw take_line(v, l);
+        uint8:prefix = raw recipe_prefix(v);
+        bool:marked = ((raw byte_at(raw_, 0i64)) == prefix);
+        if (marked && r.open) {
+            if (raw cond_reads(@r.conds)) { drop start_recipe(v, @r, raw t_slice(raw_, 1i64, raw_.len), v.line); }
+            continue;
+        }
+        string:joined = raw join_lines(raw_);
+        if (marked) { joined = raw t_slice(joined, 1i64, joined.len); }
+        string:s = raw no_comment(joined);
+        if ((raw trim(s)).len == 0i64) { continue; }
+        // a `define` that isn't read hides what's in it, up to the first `endef`
+        if (unread) { if (raw first_word_is(s, 0i64, "endef")) { unread = false; } continue; }
+        if (raw cond_line(v, @r.conds, s)) { continue; }
+        if (!(raw cond_reads(@r.conds))) { unread = raw first_word_is(s, 0i64, "define"); continue; }
+        // any other line ends the rule
+        drop record(v, @r);
+        if (v.failed) { break; }
+        if (raw variable_line(v, l, s)) { continue; }
+        if (v.failed) { break; }
+        Span:w = raw next_word(s, 0i64);
+        string:word = raw t_slice(s, w.lo, w.hi);
+        string:behind = raw t_slice(s, w.hi, s.len);
+        if (raw is_word(word, "include")) { drop include_line(v, behind, false); continue; }
+        if ((raw is_word(word, "-include")) || (raw is_word(word, "sinclude"))) { drop include_line(v, behind, true); continue; }
+        if (raw is_word(word, "vpath")) { drop vpath_line(v, behind); continue; }
+        if ((raw is_word(word, "load")) || (raw is_word(word, "-load"))) { drop v_fail_here(v, "npkmake doesn't have 'load'"); break; }
+        if (marked) { drop v_fail_here(v, "recipe commences before first target"); break; }
+        r.twice = false;
+        r.grouped = false;
+        r.pattern = "";
+        r.deps = raw chain_none();
+        drop rule_line(v, @r, s, raw_);
+    }
+    if (!v.failed) {
+        if (r.conds.count > 0i64) {
+            if (!l.fixed_line) { v.line = raw lines_at(@l.map, l.text.len); }
+            drop v_fail_here(v, "missing 'endif'");
+        }
+        drop record(v, @r);
+    }
+    pass NIL;
+};
+
+// `$(eval)`. Its lines count as the line that it stands in.
+pub func:eval_text = NIL(Vars->:v, string:text) never fails {
+    Lines:l = raw lines_of(text, true);
+    int64:line = v.line;
+    drop read_text(v, @l);
+    v.line = line;
+    pass NIL;
+};
+
+// --- after the last file ----------------------------------------------------------------------
+
+// `.c.o:` becomes `%.o: %.c`, and `.c:` becomes `%: %.c`, for the suffixes that
+// `.SUFFIXES` has at the end.
+pub func:suffix_rules = NIL(Vars->:v) never fails {
+    int64:list = raw m_find(@v.mk, ".SUFFIXES");
+    List<string>:known = raw list_init::<string>(8i64);
+    if (list != 0i64) {
+        int64:d = v.mk.targets[list].deps.first;
+        while (d != 0i64) unbounded {     // to the end of the chain
+            string:one = raw m_text(@v.mk, v.mk.deps[d].name);
+            if ((raw l_find(known, one)) < 0i64) { drop l_push(@known, one); }
+            d = v.mk.deps[d].next;
+        }
+    }
+    for (int64:i in 0i64...known.count) {
+        string:from = raw l_view(known, i);
+        drop suffix_rule(v, from, "", from);
+        for (int64:k in 0i64...known.count) {
+            string:to = raw l_view(known, k);
+            if (raw t_eq(to, from)) { continue; }
+            drop suffix_rule(v, string_concat(from, to), to, from);
+        }
+    }
+    pass NIL;
+};
+
+func:suffix_rule = NIL(Vars->:v, string:name, string:to, string:from) never fails {
+    int64:t = raw m_find(@v.mk, name);
+    if (t == 0i64) { pass NIL; }
+    MkTarget:x = v.mk.targets[t];
+    if (x.recipe == 0i64) { pass NIL; }
+    if ((x.deps.first != 0i64) && (to.len > 0i64)) {
+        // under .POSIX it's an ordinary rule for a file of that name
+        int64:strict = raw m_find(@v.mk, ".POSIX");
+        if (strict != 0i64) { if (v.mk.targets[strict].is_target) { pass NIL; } }
+        MkRecipe:rec = v.mk.recipes[x.recipe];
+        drop say_at(v, rec.file, rec.line, "warning: ignoring prerequisites on suffix rule definition");
+    }
+    Chain:made = raw m_dep(@v.mk, raw chain_none(), raw m_str(@v.mk, string_concat("%", to)), false, false);
+    Chain:need = raw m_dep(@v.mk, raw chain_none(), raw m_str(@v.mk, string_concat("%", from)), false, false);
+    drop list_push(@v.mk.patterns, PatternRule{ targets: made, deps: need, recipe: x.recipe, terminal: false, gone: false, of_suffix: true });
+    pass NIL;
+};
