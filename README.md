@@ -1,1 +1,89 @@
-# NMake -- Build tool in Nitpick
+# npkmake
+
+A build tool written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It rebuilds a target because its content, its command, its environment or its tools changed, and not because of a file's time. If a step gives the same bytes as before, what follows from it doesn't run.
+
+**Status: the first stage.** What works today is the thin path: an `Npkfile` with `run` rules, one job at a time, on Linux x86-64. Running Makefiles as GNU Make does, parallel jobs and the rest are planned and not built. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
+
+## Build it and test it
+
+You need git, Python 3.11 or later, and LLVM **20.1.8** (`llc`, `opt`, `ld.lld`), for example from [LLVM's release page](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8). For the whole test run you also need [NIKOS](https://github.com/alternative-intelligence-cp/nikos) 2.5.2. LLVM is looked for in the directory that `LLVM_BIN` names, and nowhere else.
+
+```sh
+git clone https://github.com/shaglama/npkmake
+cd npkmake
+export LLVM_BIN=/path/to/llvm-20.1.8/bin
+export NIKOS_BIN=/path/to/nikos-2.5.2/bin
+
+scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
+scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 200 KB
+tests/run.py                                      # every check of this stage
+tests/planted.py                                  # plants 30 faults, and the tests must find each
+```
+
+`tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
+
+## An `Npkfile`
+
+```hcl
+# A name is given a value once, and used in strings or by itself.
+let OUT := "out"
+
+rule "${OUT}/upper.txt" : ["mid/plain.txt"] {
+    run ["./upper", "mid/plain.txt", "${OUT}/upper.txt"]
+}
+
+rule "mid/plain.txt" : ["in.txt"] {
+    tools = ["strip.sed"]
+    run ["sed", "-f", "strip.sed", "in.txt", "-n", "-e", "w mid/plain.txt"]
+}
+
+default ["${OUT}/upper.txt"]
+```
+
+- `rule` names what's made, what it's made from, and the steps. `run` starts a program with exactly these arguments and no shell. Several outputs go in brackets.
+- `tools` names files that the recipe reads and that aren't inputs. The program that `run` starts is counted without being named.
+- `default` names the goals when the command line has none. Without it the first rule is the goal.
+- In a string, `\$` is a plain dollar sign.
+- A recipe gets `PATH`, `HOME`, `TMPDIR`, `LANG` and `LC_ALL`, and no other variable.
+- The rest of the planned grammar (`shell`, `glob`, `env`, `depfile`, `@phony`, `npk_binary` and more) is refused by name, so no file changes its meaning later.
+
+```
+npkmake [-B] [--explain] [target ...]
+```
+
+`-B` runs every recipe that the targets need. `--explain` says for each target why it runs, or that it's up to date.
+
+| Exit code | |
+| :---: | :--- |
+| 0 | Everything is up to date |
+| 1 | A recipe failed, or a file or program is missing |
+| 2 | Wrong syntax, a cycle, or a wrong option |
+| 3 | A defect in npkmake. Please report it. |
+
+## What it promises
+
+After a build that exits 0, each target has the content that its recipe gives for the present inputs, **if** each recipe reads only what the rule names, writes only its outputs, and depends on nothing else that changes, such as the time or the network. npkmake doesn't watch what a recipe reads, so it can't see when that fails.
+
+What was built is recorded in `.npkmake/state`. The file is replaced in one step and flushed to the disk, and one that's damaged is set aside with a warning, after which everything is built again. Two builds at once in one directory keep each other's records.
+
+## Known limits of this stage
+
+- One job at a time, and the output of a job is printed when it ends.
+- Each file is read whole and hashed on each run. That's right and not fast; the shortcut by stamps comes later.
+- Ctrl-C ends npkmake and its job at once. What had finished in that run is built again next time, and a file that was half written is noticed and made again.
+- Inputs and tools are files. A directory is refused.
+- A step that runs for 20 days is stopped.
+
+## How it's checked
+
+| Gate | |
+| :--- | :--- |
+| `AT-01` | The builder gives the same program from two directories, and the seed prints its exact line at `-O0` and `-O2`. |
+| `AT-02` | NIKOS reaches the listed functions of the seed and warns of nothing. It covers the decisions in `src/contracts/dag_spec.npk` and not the rest of the program. |
+| `AT-25` | The thin path's five runs. Around them: each reason to run, each message, the state file read by a second program written from the specification, damaged state files, 1,500 damaged `Npkfile`s, six builds at once, and a kill in the middle of a recipe. What ran is taken from the jobs' own record. |
+
+Not done: no part is proved with a solver yet, nothing was run on another machine than Ubuntu 24.04, and nobody but its author has reviewed the code.
+
+## License
+
+[Apache License 2.0](LICENSE)

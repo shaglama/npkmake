@@ -15,11 +15,19 @@
 
 `WP-31` writes the first, small version of each file it needs. After `AT-25` each file belongs to the package that the table names.
 
+**Stage 0 as it was built.** What the plan left open, and what changed while building:
+
+- **How a tool is pinned.** Nitpick by its commit and by the digest of `npkc.ll`, the compiler's own text form, which is the same on every machine with the same LLVM release. LLVM and NIKOS by their version, since two builds of one release have different bytes. LLVM is looked for in `LLVM_BIN` only, and NIKOS in `NIKOS_BIN`.
+- **What `AT-02` covers.** NIKOS 2.5.2 doesn't finish the four nested loops of the seed's `check_grid`, so that function is run and not analyzed. The step inside it is analyzed with all its numbers unknown. The analysis for uninitialized values shows what was reached, and its warnings don't count: it takes the result of each addition with an overflow check for uninitialized.
+- **What's in the thin path** besides the five runs: `let`, several outputs, `tools`, `default`, `-B` and `--explain`, the commit with its lock and merge, and the reader that trusts no byte of the state file. The rest of the `Npkfile` grammar is refused by name.
+- **Small files of the later packages** that `WP-31` wrote: `src/base/text.npk`, `src/sys/sys_ext.npk`, `src/sys/file_hash.npk`, `src/parse/npkfile.npk`, `src/graph/topo.npk`, `src/cache/key.npk`, `serialize.npk` and `state.npk`, and `src/sched/scheduler.npk`.
+- **Planted faults** begin here: `tests/planted.py` has 30, and the tests find each.
+
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 
 | WP ID | Stage / Track | Tier | Owned Paths | Consumed -> Provided | Deliverables & Gate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `WP-00` | `Stage 0` | `TIER-S` | `scripts/toolchain.sh`, `scripts/build.sh`, `tests/tools.toml` | `NONE -> NONE` | Pinned Nitpick, `npkrt.o`, LLVM, Z3, NIKOS and GNU Make 4.4.1, checked by hash; the builder; the seed and its gate as §6 asks (`AT-01`, `AT-02`) |
+| `WP-00` | `Stage 0` | `TIER-S` | `scripts/toolchain.sh`, `scripts/build.sh`, `tests/tools.toml` | `NONE -> NONE` | Pinned Nitpick, `npkrt.o`, LLVM and NIKOS; the builder; Z3 and GNU Make 4.4.1 with the first gate that uses them; the seed and its gate as §6 asks (`AT-01`, `AT-02`) |
 | `WP-01` | `Stage 0` | `TIER-M` | `src/contracts/handles.npk`, `src/contracts/dag_spec.npk` | `NONE -> PORT-01` | 10 `int64` handles, `StatStamp` with its fields apart, `Flavor` and `Origin` apart, reasons, token functions (`AT-01`, `AT-02`) |
 | `WP-02` | `Stage 0` | `TIER-M` | `src/contracts/diag_catalog.npk`, `src/contracts/session.npk` | `PORT-01 -> PORT-02` | `NPKMAKE-*` catalog with a fixture for each code, options, single `Session` (`AT-01`) |
 | `WP-03` | `Stage 0` | `TIER-M` | `src/contracts/ast_rules.npk` | `PORT-01, PORT-02 -> NONE` | `VarEntry`, `Rule`, `PatternRule`, `Recipe` as both parsers write them (`AT-25`) |
@@ -63,7 +71,7 @@ A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. W
 | Gate | From | Passes when | Where the answer comes from |
 | :--- | :---: | :--- | :--- |
 | `AT-01` | 0 | The builder, run twice in two directories, gives the same seed program. It prints exactly what §6 says and exits 0, built with `-O0` and with `-O2`. | Pinned tools; expected text in the repository |
-| `AT-02` | 0 | NIKOS ran, reached every function of the seed and gave 0 warnings. If it can't run, the gate fails. | NIKOS's own report, kept |
+| `AT-02` | 0 | NIKOS ran and ended well, reached each function that `tests/run.py` lists, did checks there and gave 0 warnings. If it can't run, the gate fails. The functions left out are named with the reason. | NIKOS's own database |
 | `AT-03` | 1 | 200 command lines and `MAKEFLAGS` values, both directions; the last server wins; negative descriptors; `--` and values with spaces and `$`. | GNU Make 4.4.1, through a Makefile that prints `MAKEFLAGS` |
 | `AT-04` | 1 | Each call of doc 00 §1 with a success and an error; `statx` with a missing field; SHA-256 of NIST's vectors and of a file over 4 GiB. | Linux; NIST; `sha256sum` |
 | `AT-05` | 1 | Every operator with every flavor and origin; `!=` is recursive; `MAKE` can be overridden; a variable that names itself. | GNU Make 4.4.1 |
