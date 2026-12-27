@@ -1,0 +1,364 @@
+// The `Npkfile` (doc 01 section 1). This version reads `let`, `rule` with
+// `run` steps and `tools`, and `default`. The rest of the grammar is known by
+// name and refused with NPKMAKE-PARSE-002, so that no file means something
+// else later than it means now.
+mod:npkfile;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/diag_catalog.npk".*;
+
+pub struct:Parsed = {
+    bool:ok;
+    Diag:diag;      // when !ok
+    int64:line;
+    string:msg;
+    BuildFile:file;
+};
+
+#[derive(Copy)]
+enum:Tok = { End; Word; Str; Punct; Bad; };
+
+struct:Lexer = {
+    string:src;
+    int64:at;
+    int64:line;
+    Tok:kind;          // the token that's ahead
+    string:text;       // its word, its string, or its one or two marks
+    int64:tok_line;
+    bool:failed;       // the first fault, and nothing after it
+    Diag:diag;
+    int64:bad_line;
+    string:msg;
+    List<string>:names;
+    List<string>:values;
+};
+
+func:give_up = NIL(Lexer->:x, Diag:d, int64:line, string:msg) never fails {
+    if (x.failed) { pass NIL; }
+    x.failed = true;
+    x.diag = d;
+    x.bad_line = line;
+    x.msg = raw t_copy(msg);
+    x.kind = Tok.Bad;
+    pass NIL;
+};
+
+func:word_start = bool(uint8:c) never fails {
+    if ((c >= 97u8) && (c <= 122u8)) { pass true; }
+    if ((c >= 65u8) && (c <= 90u8))  { pass true; }
+    pass (c == 95u8);
+};
+
+func:word_part = bool(uint8:c) never fails {
+    if (raw word_start(c)) { pass true; }
+    pass ((c >= 48u8) && (c <= 57u8));
+};
+
+func:lookup = int64(Lexer->:x, string:name) never fails { pass (raw l_find(x.names, name)); };
+
+func:peek_byte = uint8(Lexer->:x, int64:off) never fails {
+    if ((x.at + off) >= x.src.len) { pass 0u8; }
+    pass x.src.ptr[x.at + off];
+};
+
+// `x.at` stands behind the opening quote.
+func:lex_string = NIL(Lexer->:x) never fails {
+    int64:start_line = x.line;
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    while (x.at < x.src.len) decreases x.src.len - x.at {
+        uint8:c = x.src.ptr[x.at];
+        if (c == 34u8) {
+            x.at = x.at + 1i64;
+            x.kind = Tok.Str;
+            x.text = raw buf_view(@b);
+            pass NIL;
+        }
+        if (c == 0u8) { drop give_up(x, Diag.Syntax, x.line, "a NUL byte in a string"); pass NIL; }
+        if (c == 92u8) {
+            uint8:e = raw peek_byte(x, 1i64);
+            uint8:d = 0u8;
+            if (e == 34u8)  { d = 34u8; }
+            if (e == 92u8)  { d = 92u8; }
+            if (e == 110u8) { d = 10u8; }
+            if (e == 116u8) { d = 9u8; }
+            if (e == 36u8)  { d = 36u8; }
+            if (d == 0u8) {
+                drop give_up(x, Diag.Syntax, x.line, "a backslash in a string stands before one of \" \\ n t $");
+                pass NIL;
+            }
+            drop buf_byte(@b, d);
+            x.at = x.at + 2i64;
+            continue;
+        }
+        if ((c == 36u8) && ((raw peek_byte(x, 1i64)) == 123u8)) {
+            int64:from = x.at + 2i64;
+            int64:to = from;
+            while (to < x.src.len) decreases x.src.len - to {
+                if (!(raw word_part(x.src.ptr[to]))) { break; }
+                to = to + 1i64;
+            }
+            string:name = raw t_slice(string_from_bytes(x.src.ptr, x.src.len), from, to);
+            bool:closed = false;
+            if (to < x.src.len) { closed = (x.src.ptr[to] == 125u8); }
+            if ((!closed) || (name.len == 0i64)) {
+                drop give_up(x, Diag.Syntax, x.line, "${ needs a name and a closing }; a plain dollar sign is \\$");
+                pass NIL;
+            }
+            int64:v = raw lookup(x, name);
+            if (v < 0i64) {
+                drop give_up(x, Diag.Name, x.line, string_concat("no value was given before this line to ", name));
+                pass NIL;
+            }
+            drop buf_str(@b, raw l_view(x.values, v));
+            x.at = to + 1i64;
+            continue;
+        }
+        if (c == 10u8) { x.line = x.line + 1i64; }
+        drop buf_byte(@b, c);
+        x.at = x.at + 1i64;
+    }
+    drop give_up(x, Diag.Syntax, start_line, "a string that begins here has no closing quote");
+    pass NIL;
+};
+
+func:advance = NIL(Lexer->:x) never fails {
+    if (x.failed) { pass NIL; }
+    while (x.at < x.src.len) decreases x.src.len - x.at {
+        uint8:c = x.src.ptr[x.at];
+        if (c == 10u8) { x.line = x.line + 1i64; x.at = x.at + 1i64; continue; }
+        if ((c == 32u8) || (c == 9u8) || (c == 13u8)) { x.at = x.at + 1i64; continue; }
+        if (c == 35u8) {
+            while (x.at < x.src.len) decreases x.src.len - x.at {
+                if (x.src.ptr[x.at] == 10u8) { break; }
+                x.at = x.at + 1i64;
+            }
+            continue;
+        }
+        break;
+    }
+    x.tok_line = x.line;
+    x.text = "";
+    if (x.at >= x.src.len) { x.kind = Tok.End; pass NIL; }
+    uint8:c0 = x.src.ptr[x.at];
+    if (c0 == 34u8) { x.at = x.at + 1i64; drop lex_string(x); pass NIL; }
+    int64:from = x.at;
+    if (raw word_start(c0)) {
+        while (x.at < x.src.len) decreases x.src.len - x.at {
+            if (!(raw word_part(x.src.ptr[x.at]))) { break; }
+            x.at = x.at + 1i64;
+        }
+        x.kind = Tok.Word;
+        x.text = raw t_slice(string_from_bytes(x.src.ptr, x.src.len), from, x.at);
+        pass NIL;
+    }
+    int64:n = 1i64;
+    if ((c0 == 58u8) && ((raw peek_byte(x, 1i64)) == 61u8)) { n = 2i64; }
+    string:mark = raw t_slice(string_from_bytes(x.src.ptr, x.src.len), from, from + n);
+    bool:known = (n == 2i64);
+    if (raw t_has_byte("[]{}():,=+@", c0)) { known = true; }
+    if (!known) { drop give_up(x, Diag.Syntax, x.line, "a character that means nothing here"); pass NIL; }
+    x.at = x.at + n;
+    x.kind = Tok.Punct;
+    x.text = move(mark);
+    pass NIL;
+};
+
+func:ahead = bool(Lexer->:x, Tok:k, string:text) never fails {
+    if (x.failed) { pass false; }
+    if (x.kind != k) { pass false; }
+    pass (raw t_eq(string_from_bytes(x.text.ptr, x.text.len), text));
+};
+
+func:mark = bool(Lexer->:x, string:text) never fails { pass (raw ahead(x, Tok.Punct, text)); };
+
+func:want_mark = NIL(Lexer->:x, string:text, string:after) never fails {
+    if (raw mark(x, text)) { drop advance(x); pass NIL; }
+    string:m = string_concat(text, " is due ");
+    drop give_up(x, Diag.Syntax, x.tok_line, string_concat(m, after));
+    pass NIL;
+};
+
+func:not_yet = NIL(Lexer->:x, string:what) never fails {
+    drop give_up(x, Diag.NotYet, x.tok_line, string_concat(what, " isn't in this version of npkmake"));
+    pass NIL;
+};
+
+// A string, or a name that has one.
+func:term = string(Lexer->:x) never fails {
+    if (x.failed) { pass ""; }
+    string:v = "";
+    if (x.kind == Tok.Str) { v = raw t_copy(string_from_bytes(x.text.ptr, x.text.len)); }
+    else {
+        if (x.kind != Tok.Word) {
+            drop give_up(x, Diag.Syntax, x.tok_line, "a string or a name is due");
+            pass "";
+        }
+        if (raw ahead(x, Tok.Word, "glob")) { drop not_yet(x, "glob"); pass ""; }
+        if (raw ahead(x, Tok.Word, "env"))  { drop not_yet(x, "env"); pass ""; }
+        int64:at = raw lookup(x, string_from_bytes(x.text.ptr, x.text.len));
+        if (at < 0i64) {
+            drop give_up(x, Diag.Name, x.tok_line,
+                         string_concat("no value was given before this line to ", string_from_bytes(x.text.ptr, x.text.len)));
+            pass "";
+        }
+        v = raw t_copy(raw l_view(x.values, at));
+    }
+    drop advance(x);
+    if (raw mark(x, "+")) { drop not_yet(x, "+"); pass ""; }
+    pass v;
+};
+
+func:str_list = List<string>(Lexer->:x) never fails {
+    List<string>:l = raw list_init::<string>(4i64);
+    drop want_mark(x, "[", "before a list");
+    while (!x.failed) decreases x.src.len - x.at {
+        if (raw mark(x, "]")) { break; }
+        string:s = raw term(x);
+        if (x.failed) { break; }
+        drop l_push(@l, s);
+        if (raw mark(x, ",")) { drop advance(x); continue; }
+        break;
+    }
+    drop want_mark(x, "]", "after a list");
+    pass l;
+};
+
+func:parse_let = NIL(Lexer->:x) never fails {
+    drop advance(x);
+    if (x.failed) { pass NIL; }
+    if (x.kind != Tok.Word) { drop give_up(x, Diag.Syntax, x.tok_line, "let needs a name"); pass NIL; }
+    string:name = raw t_copy(string_from_bytes(x.text.ptr, x.text.len));
+    int64:line = x.tok_line;
+    if ((raw lookup(x, name)) >= 0i64) {
+        drop give_up(x, Diag.Name, line, string_concat("a second value for ", name));
+        pass NIL;
+    }
+    drop advance(x);
+    drop want_mark(x, ":=", "after the name");
+    if (raw mark(x, "[")) { drop not_yet(x, "a list as the value of a name"); pass NIL; }
+    string:v = raw term(x);
+    if (x.failed) { pass NIL; }
+    drop l_push(@x.names, name);
+    drop l_push(@x.values, v);
+    pass NIL;
+};
+
+func:clean_list = List<string>(List<string>:l) never fails {
+    List<string>:out = raw list_init::<string>(l.count + 1i64);
+    for (int64:i in 0i64...l.count) { drop l_push(@out, raw p_clean(raw l_view(l, i))); }
+    pass out;
+};
+
+func:parse_rule = Rule(Lexer->:x) never fails {
+    Rule:r = Rule{ outputs: raw list_init::<string>(1i64), inputs: raw list_init::<string>(4i64),
+                   tools: raw list_init::<string>(1i64), steps: raw list_init::<Step>(2i64), line: x.tok_line };
+    drop advance(x);
+    if (raw mark(x, "[")) { r.outputs = raw clean_list(raw str_list(x)); }
+    else {
+        string:one = raw term(x);
+        drop l_push(@r.outputs, raw p_clean(one));
+    }
+    drop want_mark(x, ":", "after what the rule makes");
+    r.inputs = raw clean_list(raw str_list(x));
+    if (raw mark(x, "@")) { drop not_yet(x, "a rule marked with @"); }
+    drop want_mark(x, "{", "before the rule's steps");
+    bool:had_tools = false;
+    while (!x.failed) decreases x.src.len - x.at {
+        if (raw mark(x, "}")) { break; }
+        if (x.kind != Tok.Word) { drop give_up(x, Diag.Syntax, x.tok_line, "a step, an attribute or } is due"); break; }
+        if (raw ahead(x, Tok.Word, "run")) {
+            int64:line = x.tok_line;
+            drop advance(x);
+            List<string>:argv = raw str_list(x);
+            if ((!x.failed) && (argv.count == 0i64)) { drop give_up(x, Diag.Syntax, line, "run needs a program"); }
+            if (!x.failed) {
+                if (argv[0i64].len == 0i64) { drop give_up(x, Diag.Syntax, line, "run needs a program, and its name is empty"); }
+            }
+            drop list_push(@r.steps, Step{ argv: move(argv) });
+            continue;
+        }
+        if (raw ahead(x, Tok.Word, "tools")) {
+            if (had_tools) { drop give_up(x, Diag.Syntax, x.tok_line, "a second tools in one rule"); break; }
+            had_tools = true;
+            drop advance(x);
+            drop want_mark(x, "=", "after tools");
+            r.tools = raw clean_list(raw str_list(x));
+            continue;
+        }
+        if (raw ahead(x, Tok.Word, "shell"))      { drop not_yet(x, "shell"); break; }
+        if (raw ahead(x, Tok.Word, "env"))        { drop not_yet(x, "env"); break; }
+        if (raw ahead(x, Tok.Word, "depfile"))    { drop not_yet(x, "depfile"); break; }
+        if (raw ahead(x, Tok.Word, "order_only")) { drop not_yet(x, "order_only"); break; }
+        if (raw ahead(x, Tok.Word, "cwd"))        { drop not_yet(x, "cwd"); break; }
+        if (raw ahead(x, Tok.Word, "outside"))    { drop not_yet(x, "outside"); break; }
+        drop give_up(x, Diag.Syntax, x.tok_line,
+                     string_concat("a rule has no attribute ", string_from_bytes(x.text.ptr, x.text.len)));
+    }
+    drop want_mark(x, "}", "after the rule's steps");
+    if (!x.failed) {
+        if (r.outputs.count == 0i64) { drop give_up(x, Diag.Syntax, r.line, "a rule needs something to make"); }
+        if (r.steps.count == 0i64)   { drop give_up(x, Diag.Syntax, r.line, "a rule needs a step"); }
+        for (int64:i in 0i64...r.outputs.count) {
+            if (raw p_leaves(raw l_view(r.outputs, i))) {
+                drop give_up(x, Diag.Syntax, r.line,
+                    string_concat("an output has to be below the Npkfile's directory: ", raw l_view(r.outputs, i)));
+            }
+        }
+        for (int64:i in 0i64...r.inputs.count) {
+            if (r.inputs[i].len == 0i64) { drop give_up(x, Diag.Syntax, r.line, "the name of an input is empty"); }
+        }
+    }
+    pass r;
+};
+
+// Two rules that name one output, or one rule that names it twice.
+func:check_outputs = NIL(Lexer->:x, BuildFile->:f) never fails {
+    for (int64:i in 0i64...f.rules.count) {
+        for (int64:k in 0i64...f.rules[i].outputs.count) {
+            string:o = raw t_copy(raw l_view(f.rules[i].outputs, k));
+            for (int64:j in 0i64...f.rules.count) {
+                int64:at = raw l_find(f.rules[j].outputs, o);
+                bool:other = ((at >= 0i64) && (j < i));
+                if ((j == i) && (at != k)) { other = true; }
+                if (other) {
+                    string:m = string_concat(o, " is made by the rule on line ");
+                    drop give_up(x, Diag.TwoRules, f.rules[i].line,
+                                 string_concat(m, string_concat(int_to_string(f.rules[j].line), " already")));
+                    pass NIL;
+                }
+            }
+        }
+    }
+    pass NIL;
+};
+
+pub func:npkfile_parse = Parsed(string:text) never fails {
+    Lexer:x = Lexer{ src: raw t_copy(text), at: 0i64, line: 1i64, kind: Tok.End, text: "", tok_line: 1i64,
+                     failed: false, diag: Diag.Syntax, bad_line: 0i64, msg: "",
+                     names: raw list_init::<string>(8i64), values: raw list_init::<string>(8i64) };
+    BuildFile:f = BuildFile{ rules: raw list_init::<Rule>(8i64), goals: raw list_init::<string>(2i64) };
+    bool:had_default = false;
+    drop advance(@x);
+    while (!x.failed) decreases x.src.len - x.at {
+        if (x.kind == Tok.End) { break; }
+        if (raw ahead(@x, Tok.Word, "let"))  { drop parse_let(@x); continue; }
+        if (raw ahead(@x, Tok.Word, "rule")) {
+            Rule:r = raw parse_rule(@x);
+            if (!x.failed) { drop list_push(@f.rules, move(r)); }
+            continue;
+        }
+        if (raw ahead(@x, Tok.Word, "default")) {
+            if (had_default) { drop give_up(@x, Diag.Syntax, x.tok_line, "a second default"); break; }
+            had_default = true;
+            drop advance(@x);
+            f.goals = raw clean_list(raw str_list(@x));
+            continue;
+        }
+        if (raw ahead(@x, Tok.Word, "npk_binary")) { drop not_yet(@x, "npk_binary"); break; }
+        drop give_up(@x, Diag.Syntax, x.tok_line, "let, rule or default is due");
+    }
+    if (!x.failed) { drop check_outputs(@x, @f); }
+    pass Parsed{ ok: !x.failed, diag: x.diag, line: x.bad_line, msg: raw t_copy(string_from_bytes(x.msg.ptr, x.msg.len)), file: move(f) };
+};

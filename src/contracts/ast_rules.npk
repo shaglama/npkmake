@@ -1,0 +1,17 @@
+// A build file as its parser leaves it: names resolved, strings expanded.
+mod:ast_rules;
+
+pub struct:Step = { List<string>:argv; };   // `run [...]`: a program and its arguments, no shell
+
+pub struct:Rule = {
+    List<string>:outputs;
+    List<string>:inputs;
+    List<string>:tools;
+    List<Step>:steps;
+    int64:line;           // where the rule stands, for messages
+};
+
+pub struct:BuildFile = {
+    List<Rule>:rules;
+    List<string>:goals;   // from `default`; empty when there's none
+};

@@ -1,0 +1,15 @@
+// Handles: a number that says which table it belongs to. Slot 0 of each table
+// is "none". The thin path uses three of them; the rest are the names that the
+// later packages fill (doc 00 section 3, PORT-01).
+mod:handles;
+
+#[derive(Copy)] pub struct:FileId    = { int64:i; };
+#[derive(Copy)] pub struct:StrId     = { int64:i; };
+#[derive(Copy)] pub struct:VarId     = { int64:i; };
+#[derive(Copy)] pub struct:NodeId    = { int64:i; };
+#[derive(Copy)] pub struct:EdgeId    = { int64:i; };
+#[derive(Copy)] pub struct:RuleId    = { int64:i; };
+#[derive(Copy)] pub struct:PatRuleId = { int64:i; };
+#[derive(Copy)] pub struct:JobId     = { int64:i; };
+#[derive(Copy)] pub struct:DepId     = { int64:i; };
+#[derive(Copy)] pub struct:ProofId   = { int64:i; };

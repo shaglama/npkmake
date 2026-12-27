@@ -1,0 +1,183 @@
+// Byte strings and a buffer to build them in. Nothing here knows what a
+// character is: names of files are bytes.
+mod:text;
+
+pub func:t_eq = bool(string:a, string:b) never fails {
+    if (a.len != b.len) { pass false; }
+    for (int64:i in 0i64...a.len) {
+        if (a.ptr[i] != b.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+// Unsigned bytes, and the shorter one first when one begins the other.
+pub func:t_less = bool(string:a, string:b) never fails {
+    int64:n = a.len;
+    if (b.len < n) { n = b.len; }
+    for (int64:i in 0i64...n) {
+        if (a.ptr[i] != b.ptr[i]) { pass (a.ptr[i] < b.ptr[i]); }
+    }
+    pass (a.len < b.len);
+};
+
+pub func:t_copy = string(string:s) never fails { pass string_concat(s, ""); };
+
+// A copy of the bytes from `lo` up to `hi`. Bounds outside the string are cut
+// to it.
+pub func:t_slice = string(string:s, int64:lo, int64:hi) never fails {
+    int64:a = lo;
+    int64:b = hi;
+    if (a < 0i64) { a = 0i64; }
+    if (b > s.len) { b = s.len; }
+    if (a >= b) { pass ""; }
+    int64:n = b - a;
+    wild int8->:buf = alloc(n);
+    for (int64:i in 0i64...n) { buf[i] = s.ptr[a + i] =>! int8; }
+    string:out = string_concat(string_from_bytes(buf, n), "");
+    dalloc(buf);
+    pass out;
+};
+
+pub func:t_has_byte = bool(string:s, uint8:b) never fails {
+    for (int64:i in 0i64...s.len) { if (s.ptr[i] == b) { pass true; } }
+    pass false;
+};
+
+pub func:t_starts = bool(string:s, string:p) never fails {
+    if (p.len > s.len) { pass false; }
+    for (int64:i in 0i64...p.len) { if (s.ptr[i] != p.ptr[i]) { pass false; } }
+    pass true;
+};
+
+// --- lists of strings ---------------------------------------------------------
+
+pub func:l_view = string(List<string>:l, int64:i) never fails {
+    pass string_from_bytes(l[i].ptr, l[i].len);
+};
+
+pub func:l_push = NIL(List<string>->:l, string:s) never fails {
+    string:c = string_concat(s, "");
+    drop list_push(l, move(c));
+    pass NIL;
+};
+
+pub func:l_find = int64(List<string>:l, string:s) never fails {
+    for (int64:i in 0i64...l.count) {
+        if (raw t_eq(string_from_bytes(l[i].ptr, l[i].len), s)) { pass i; }
+    }
+    pass (0i64 - 1i64);
+};
+
+// --- names of files -----------------------------------------------------------
+
+// A name with `./` and doubled slashes taken out, so that one file has one
+// name in the graph. `..` stays: behind a symbolic link it isn't the parent of
+// what's written before it.
+pub func:p_clean = string(string:p) never fails {
+    Buf:b = raw buf_init();
+    int64:i = 0i64;
+    if (p.len > 0i64) { if (p.ptr[0i64] == 47u8) { drop buf_byte(@b, 47u8); } }
+    while (i < p.len) decreases p.len - i {
+        int64:start = i;
+        while (i < p.len) decreases p.len - i {
+            if (p.ptr[i] == 47u8) { break; }
+            i = i + 1i64;
+        }
+        int64:n = i - start;
+        bool:keep = (n > 0i64);
+        if (n == 1i64) { if (p.ptr[start] == 46u8) { keep = false; } }
+        if (keep) {
+            if (b.len > 0i64) {
+                if (b.ptr[b.len - 1i64] != 47i8) { drop buf_byte(@b, 47u8); }
+            }
+            for (int64:k in 0i64...n) { drop buf_byte(@b, p.ptr[start + k]); }
+        }
+        i = i + 1i64;
+    }
+    pass (raw buf_take(@b));
+};
+
+// "" when there's no slash.
+pub func:p_dir = string(string:p) never fails {
+    int64:i = p.len;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        if (p.ptr[i] == 47u8) { pass (raw t_slice(p, 0i64, i)); }
+    }
+    pass "";
+};
+
+// Absolute, or with a part that's `..`: not below the build file's directory.
+pub func:p_leaves = bool(string:p) never fails {
+    if (p.len == 0i64) { pass true; }
+    if (p.ptr[0i64] == 47u8) { pass true; }
+    int64:start = 0i64;
+    for (int64:i in 0i64...p.len) {
+        if (p.ptr[i] == 47u8) {
+            if (raw t_eq(raw t_slice(p, start, i), "..")) { pass true; }
+            start = i + 1i64;
+        }
+    }
+    pass (raw t_eq(raw t_slice(p, start, p.len), ".."));
+};
+
+// --- a buffer that grows ------------------------------------------------------
+//
+// `buf_take` hands out what was written and frees the block. A buffer that's
+// not taken is freed with `buf_free`.
+
+pub struct:Buf = { wild int8->:ptr; int64:len; int64:cap; };
+
+pub func:buf_init = Buf() never fails {
+    pass Buf{ ptr: alloc(64i64), len: 0i64, cap: 64i64 };
+};
+
+pub func:buf_byte = NIL(Buf->:b, uint8:v) never fails {
+    if (b.len >= b.cap) {
+        int64:nc = b.cap * 2i64;
+        b.ptr = ralloc(b.ptr, nc);
+        b.cap = nc;
+    }
+    b.ptr[b.len] = v =>! int8;
+    b.len = b.len + 1i64;
+    pass NIL;
+};
+
+pub func:buf_str = NIL(Buf->:b, string:s) never fails {
+    for (int64:i in 0i64...s.len) { drop buf_byte(b, s.ptr[i]); }
+    pass NIL;
+};
+
+// Little-endian.
+pub func:buf_u32 = NIL(Buf->:b, int64:v) never fails {
+    int64:x = v;
+    for (int64:i in 0i64...4i64) {
+        drop buf_byte(b, (x & 255i64) =>! uint8);
+        x = x >> 8i64;
+    }
+    pass NIL;
+};
+
+pub func:buf_u64 = NIL(Buf->:b, int64:v) never fails {
+    int64:x = v;
+    for (int64:i in 0i64...8i64) {
+        drop buf_byte(b, (x & 255i64) =>! uint8);
+        x = x >> 8i64;
+    }
+    pass NIL;
+};
+
+pub func:buf_view = string(Buf->:b) never fails {
+    pass string_concat(string_from_bytes(b.ptr, b.len), "");
+};
+
+pub func:buf_take = string(Buf->:b) never fails {
+    string:out = string_concat(string_from_bytes(b.ptr, b.len), "");
+    drop buf_free(b);
+    pass out;
+};
+
+pub func:buf_free = NIL(Buf->:b) never fails {
+    if (b.cap > 0i64) { dalloc(b.ptr); b.ptr = NULL; b.cap = 0i64; b.len = 0i64; }
+    pass NIL;
+};

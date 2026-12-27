@@ -1,0 +1,191 @@
+// The state file's bytes (doc 02 section 4): written out, and read back
+// without trusting any of them.
+mod:serialize;
+
+use "../base/text.npk".*;
+use "../contracts/graph_nodes.npk".*;
+use "../sys/file_hash.npk".*;
+
+func:HEAD_LEN = int64() never fails   { pass 32i64; };
+func:SUM_LEN = int64() never fails    { pass 32i64; };
+func:FIELD_MAX = int64() never fails  { pass 16777216i64; };
+func:RECORD_MAX = int64() never fails { pass 67108864i64; };
+
+func:put_field = NIL(Buf->:out, uint8:tag, string:body) never fails {
+    drop buf_byte(out, tag);
+    drop buf_u32(out, body.len);
+    drop buf_str(out, body);
+    pass NIL;
+};
+
+func:list_bytes = string(List<PathDigest>:l) never fails {
+    Buf:b = raw buf_init();
+    drop buf_u32(@b, l.count);
+    for (int64:i in 0i64...l.count) {
+        drop buf_u32(@b, l[i].path.len);
+        drop buf_str(@b, string_from_bytes(l[i].path.ptr, l[i].path.len));
+        drop buf_str(@b, string_from_bytes(l[i].digest.ptr, l[i].digest.len));
+    }
+    pass (raw buf_take(@b));
+};
+
+func:record_bytes = string(TraceRecord->:r) never fails {
+    Buf:b = raw buf_init();
+    drop put_field(@b, 1u8, string_from_bytes(r.target.ptr, r.target.len));
+    drop put_field(@b, 2u8, string_from_bytes(r.recipe.ptr, r.recipe.len));
+    drop put_field(@b, 3u8, string_from_bytes(r.environment.ptr, r.environment.len));
+    drop put_field(@b, 4u8, string_from_bytes(r.tools.ptr, r.tools.len));
+    drop put_field(@b, 5u8, raw list_bytes(r.inputs));
+    drop put_field(@b, 6u8, raw list_bytes(r.outputs));
+    Buf:ms = raw buf_init();
+    drop buf_u64(@ms, r.millis);
+    drop put_field(@b, 8u8, raw buf_take(@ms));
+    pass (raw buf_take(@b));
+};
+
+// The whole file. The records must be sorted by target.
+pub func:state_encode = string(List<TraceRecord>->:recs) never fails {
+    Buf:body = raw buf_init();
+    int64:n = recs.count;
+    for (int64:i in 0i64...n) {
+        string:rb = raw record_bytes(@(<-recs)[i]);
+        drop buf_u32(@body, rb.len);
+        drop buf_str(@body, rb);
+    }
+    Buf:f = raw buf_init();
+    drop buf_str(@f, "NPKMK01\n");
+    drop buf_u32(@f, 1i64);
+    drop buf_u32(@f, 0i64);
+    drop buf_u64(@f, body.len);
+    drop buf_u64(@f, n);
+    drop buf_str(@f, raw buf_take(@body));
+    string:sum = raw digest_of(raw buf_view(@f));
+    drop buf_str(@f, sum);
+    pass (raw buf_take(@f));
+};
+
+// --- reading ------------------------------------------------------------------
+//
+// `at` moves over the text up to `stop_at`. The first thing that doesn't fit sets
+// `ok` to false, and from then on nothing moves.
+
+struct:Scan = { string:s; int64:at; int64:stop_at; bool:ok; };
+
+func:rd_uint = int64(Scan->:r, int64:n) never fails {
+    if (!r.ok) { pass 0i64; }
+    if ((r.stop_at - r.at) < n) { r.ok = false; pass 0i64; }
+    int64:v = 0i64;
+    int64:i = n;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        uint8:c = r.s.ptr[r.at + i];
+        // a number that needs the top byte is over every limit there is
+        if ((i == 7i64) && (c != 0u8)) { r.ok = false; pass 0i64; }
+        v = (v << 8i64) | (c => int64);
+    }
+    r.at = r.at + n;
+    pass v;
+};
+
+func:rd_bytes = string(Scan->:r, int64:n) never fails {
+    if (!r.ok) { pass ""; }
+    if ((n < 0i64) || (n > (r.stop_at - r.at))) { r.ok = false; pass ""; }
+    string:out = raw t_slice(string_from_bytes(r.s.ptr, r.s.len), r.at, r.at + n);
+    r.at = r.at + n;
+    pass out;
+};
+
+// A list that ends before its field does is the caller's to refuse.
+func:rd_list = List<PathDigest>(Scan->:r, int64:stop_at) never fails {
+    List<PathDigest>:l = raw list_init::<PathDigest>(4i64);
+    int64:n = raw rd_uint(r, 4i64);
+    // each member takes 36 bytes at least, so a count that can't fit ends here
+    if (!r.ok) { pass l; }
+    if (n > ((stop_at - r.at) / 36i64)) { r.ok = false; pass l; }
+    for (int64:i in 0i64...n) {
+        int64:plen = raw rd_uint(r, 4i64);
+        string:p = raw rd_bytes(r, plen);
+        string:d = raw rd_bytes(r, 32i64);
+        if (!r.ok) { break; }
+        drop list_push(@l, PathDigest{ path: move(p), digest: move(d) });
+    }
+    pass l;
+};
+
+func:record_none = TraceRecord() never fails {
+    pass TraceRecord{ target: "", recipe: "", environment: "", tools: "",
+                      inputs: raw list_init::<PathDigest>(1i64),
+                      outputs: raw list_init::<PathDigest>(1i64), millis: 0i64 };
+};
+
+func:rd_record = TraceRecord(Scan->:r) never fails {
+    TraceRecord:t = raw record_none();
+    int64:outer = r.stop_at;
+    int64:len = raw rd_uint(r, 4i64);
+    if (!r.ok) { pass t; }
+    if ((len > (raw RECORD_MAX())) || (len > (outer - r.at))) { r.ok = false; pass t; }
+    int64:stop = r.at + len;
+    int64:seen = 0i64;       // the tags so far, one bit each
+    int64:last = 0i64;
+    while (r.ok && (r.at < stop)) decreases stop - r.at {
+        r.stop_at = stop;
+        int64:tag = raw rd_uint(r, 1i64);
+        int64:flen = raw rd_uint(r, 4i64);
+        if (!r.ok) { break; }
+        if ((tag <= last) || (tag > 8i64)) { r.ok = false; break; }
+        if ((flen > (raw FIELD_MAX())) || (flen > (stop - r.at))) { r.ok = false; break; }
+        last = tag;
+        seen = seen | (1i64 << tag);
+        int64:fend = r.at + flen;
+        r.stop_at = fend;
+        if ((tag >= 2i64) && (tag <= 4i64) && (flen != 32i64)) { r.ok = false; break; }
+        if (tag == 1i64) { t.target = raw rd_bytes(r, flen); }
+        if (tag == 2i64) { t.recipe = raw rd_bytes(r, flen); }
+        if (tag == 3i64) { t.environment = raw rd_bytes(r, flen); }
+        if (tag == 4i64) { t.tools = raw rd_bytes(r, flen); }
+        if (tag == 5i64) { t.inputs = raw rd_list(r, fend); }
+        if (tag == 6i64) { t.outputs = raw rd_list(r, fend); }
+        // Tag 7, discovered inputs: no rule of this version writes it, so a
+        // file that has it was written by a later one.
+        if (tag == 7i64) { r.ok = false; }
+        if (tag == 8i64) { t.millis = raw rd_uint(r, 8i64); }
+        if (r.at != fend) { r.ok = false; }
+    }
+    r.stop_at = outer;
+    // 1 to 6, and 8
+    if (seen != 382i64) { r.ok = false; }
+    if (t.target.len == 0i64) { r.ok = false; }
+    pass t;
+};
+
+pub struct:Decoded = { bool:ok; List<TraceRecord>:recs; };
+
+// Everything or nothing: a file with one wrong byte gives `ok: false` and no
+// record.
+pub func:state_decode = Decoded(string:s) never fails {
+    Decoded:none = Decoded{ ok: false, recs: raw list_init::<TraceRecord>(1i64) };
+    int64:least = (raw HEAD_LEN()) + (raw SUM_LEN());
+    if (s.len < least) { pass none; }
+    int64:body_end = s.len - (raw SUM_LEN());
+    if (!(raw t_eq(raw t_slice(s, 0i64, 8i64), "NPKMK01\n"))) { pass none; }
+    if (!(raw t_eq(raw digest_of(raw t_slice(s, 0i64, body_end)), raw t_slice(s, body_end, s.len)))) { pass none; }
+    Scan:r = Scan{ s: raw t_copy(s), at: 8i64, stop_at: body_end, ok: true };
+    int64:version = raw rd_uint(@r, 4i64);
+    int64:zero = raw rd_uint(@r, 4i64);
+    int64:plen = raw rd_uint(@r, 8i64);
+    int64:count = raw rd_uint(@r, 8i64);
+    if ((!r.ok) || (version != 1i64) || (zero != 0i64)) { pass none; }
+    if (plen != (body_end - r.at)) { pass none; }
+    if (count > (plen / 4i64)) { pass none; }
+    Decoded:d = Decoded{ ok: true, recs: raw list_init::<TraceRecord>(8i64) };
+    string:prev = "";
+    for (int64:i in 0i64...count) {
+        TraceRecord:t = raw rd_record(@r);
+        if (!r.ok) { pass none; }
+        if (!(raw t_less(prev, string_from_bytes(t.target.ptr, t.target.len)))) { pass none; }
+        prev = raw t_copy(string_from_bytes(t.target.ptr, t.target.len));
+        drop list_push(@d.recs, move(t));
+    }
+    if (r.at != body_end) { pass none; }
+    pass d;
+};

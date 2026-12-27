@@ -1,0 +1,174 @@
+// The system calls that `lib/` doesn't wrap, each with its errors (doc 00
+// section 1). Names of files go to the kernel as they are: inputs may be
+// anywhere, so nothing here holds a name below a directory.
+mod:sys_ext;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../../.nitpick/lib/nio.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../base/text.npk".*;
+
+func:NR_ACCESS = int64() never fails { pass 21i64; };
+func:NR_FLOCK = int64() never fails  { pass 73i64; };
+func:NR_FSYNC = int64() never fails  { pass 74i64; };
+func:NR_RENAME = int64() never fails { pass 82i64; };
+func:NR_MKDIR = int64() never fails  { pass 83i64; };
+func:NR_UNLINK = int64() never fails { pass 87i64; };
+func:NR_STATX = int64() never fails  { pass 332i64; };
+
+// type, mode, mtime, ctime, inode, size
+func:STATX_WANTED = int64() never fails { pass 963i64; };
+
+pub enum:Found = { Yes; No; Unknown; };   // Unknown: the kernel wouldn't say, or left a field out
+
+pub struct:Stat = { Found:found; StatStamp:stamp; };
+
+pub func:stamp_none = StatStamp() never fails {
+    pass StatStamp{ dev_major: 0u32, dev_minor: 0u32, ino: 0u64, mode: 0u32, size: 0u64,
+                    mtime_sec: 0i64, mtime_nsec: 0u32, ctime_sec: 0i64, ctime_nsec: 0u32 };
+};
+
+// `statx` on a name, a symbolic link followed. A stamp exists only if the
+// kernel filled in every field that was asked for.
+pub func:sx_stat = Stat(string:path) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass Stat{ found: Found.Unknown, stamp: raw stamp_none() }; }
+    wild int8->:b = calloc(1i64, 256i64);
+    defer { dalloc(b); }
+    Result<int64>:r = sys(raw NR_STATX(), raw AT_FDCWD(), cp.value.ptr, 0i64, raw STATX_WANTED(), b);
+    if (r.is_error) {
+        if (r.err == NotFound) { pass Stat{ found: Found.No, stamp: raw stamp_none() }; }
+        pass Stat{ found: Found.Unknown, stamp: raw stamp_none() };
+    }
+    int64:mask = (<-(#ptr_add<uint32>(b, 0i64))) => int64;
+    if ((mask & (raw STATX_WANTED())) != (raw STATX_WANTED())) {
+        pass Stat{ found: Found.Unknown, stamp: raw stamp_none() };
+    }
+    // `struct statx`: mode at byte 28, inode 32, size 40, ctime 96, mtime 112, device 136.
+    StatStamp:s = StatStamp{
+        dev_major:  <-(#ptr_add<uint32>(b, 34i64)),
+        dev_minor:  <-(#ptr_add<uint32>(b, 35i64)),
+        ino:        <-(#ptr_add<uint64>(b, 4i64)),
+        mode:       (<-(#ptr_add<uint16>(b, 14i64))) => uint32,
+        size:       <-(#ptr_add<uint64>(b, 5i64)),
+        mtime_sec:  <-(#ptr_add<int64>(b, 14i64)),
+        mtime_nsec: <-(#ptr_add<uint32>(b, 30i64)),
+        ctime_sec:  <-(#ptr_add<int64>(b, 12i64)),
+        ctime_nsec: <-(#ptr_add<uint32>(b, 26i64))
+    };
+    pass Stat{ found: Found.Yes, stamp: s };
+};
+
+pub func:is_regular = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 32768u32); };
+pub func:is_directory = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 16384u32); };
+
+pub func:sx_executable = bool(string:path) never fails {
+    Stat:st = raw sx_stat(path);
+    if (st.found != Found.Yes) { pass false; }
+    if (!(raw is_regular(st.stamp))) { pass false; }
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    Result<int64>:r = sys(raw NR_ACCESS(), cp.value.ptr, 1i64);
+    pass (!r.is_error);
+};
+
+func:one_name = bool(int64:nr, string:path, int64:arg) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    Result<int64>:r = sys(nr, cp.value.ptr, arg);
+    pass (!r.is_error);
+};
+
+pub func:sx_unlink = bool(string:path) never fails { pass (raw one_name(raw NR_UNLINK(), path, 0i64)); };
+
+// The directory and all above it, at 0777 less the mask. True when it's there
+// in the end, whoever made it.
+pub func:sx_mkdirs = bool(string:dir) never fails {
+    if (dir.len == 0i64) { pass true; }
+    for (int64:i in 1i64...dir.len) {
+        if (dir.ptr[i] == 47u8) { discard(raw one_name(raw NR_MKDIR(), raw t_slice(dir, 0i64, i), 511i64)); }
+    }
+    discard(raw one_name(raw NR_MKDIR(), dir, 511i64));
+    Stat:st = raw sx_stat(dir);
+    if (st.found != Found.Yes) { pass false; }
+    pass (raw is_directory(st.stamp));
+};
+
+pub func:sx_rename = bool(string:from, string:to) never fails {
+    Result<cstring>:a = to_cstring(from);
+    if (a.is_error) { pass false; }
+    Result<cstring>:b = to_cstring(to);
+    if (b.is_error) { pass false; }
+    Result<int64>:r = sys(raw NR_RENAME(), a.value.ptr, b.value.ptr);
+    pass (!r.is_error);
+};
+
+// Opens a name and flushes it to the disk. For a directory that's what makes a
+// rename last.
+pub func:sx_fsync = bool(string:path) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    Result<fd>:f = open(cp.value, ((O_RDONLY | O_CLOEXEC) => int32) => int64, 0i64);
+    if (f.is_error) { pass false; }
+    Result<int64>:r = sys(raw NR_FSYNC(), f.value);
+    Result<NIL>:c = close(f.value);
+    if (c.is_error) { pass false; }
+    pass (!r.is_error);
+};
+
+// An exclusive `flock` on a file that's made if it isn't there. It waits for
+// the holder. The lock goes when the descriptor is closed.
+pub func:sx_lock = fd(string:path) {
+    cstring:cp = relay to_cstring(path);
+    fd:f = relay open(cp, ((O_RDWR | (O_CREAT | O_CLOEXEC)) => int32) => int64, 438i64);
+    bool:held = false;
+    // a signal may end the wait early; the lock is asked for again (no count: the holder decides)
+    while (!held) unbounded {
+        Result<int64>:r = sys(raw NR_FLOCK(), f, 2i64);
+        if (r.is_error) {
+            if (r.err != Interrupted) {
+                Result<NIL>:c = close(f);
+                if (c.is_error) { }
+                fail r.err;
+            }
+        } else { held = true; }
+    }
+    pass f;
+};
+
+pub func:sx_unlock = NIL(fd:f) never fails {
+    Result<NIL>:c = close(f);
+    if (c.is_error) { }
+    pass NIL;
+};
+
+// The value of a variable in this process's environment. `set` tells an empty
+// one from none.
+pub struct:EnvVar = { bool:set; string:value; };
+
+pub func:sx_env = EnvVar(string:name) never fails {
+    cstring[]:mine = environ();
+    string:prefix = string_concat(name, "=");
+    for (int64:i in 0i64...mine.len) {
+        string:entry = string_from_bytes(mine[i].ptr, mine[i].len);
+        if (raw t_starts(entry, prefix)) {
+            pass EnvVar{ set: true, value: raw t_slice(entry, prefix.len, entry.len) };
+        }
+    }
+    pass EnvVar{ set: false, value: "" };
+};
+
+// A copy goes to the writer: it takes storage that it could write to, and a
+// lent string isn't that. An output that's closed is no reason to stop.
+func:put_out = NIL(fd:sink, string:s) never fails {
+    if (s.len == 0i64) { pass NIL; }
+    wild int8->:b = alloc(s.len);
+    discard(mcpy(b, s.ptr, s.len));
+    Result<NIL>:r = nio_write_all(sink, b, s.len);
+    if (r.is_error) { }
+    dalloc(b);
+    pass NIL;
+};
+
+pub func:say = NIL(string:s) never fails { drop put_out(raw nio_stdout_fd(), s); pass NIL; };
+pub func:say_err = NIL(string:s) never fails { drop put_out(raw nio_stderr_fd(), s); pass NIL; };

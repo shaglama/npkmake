@@ -1,0 +1,134 @@
+// The traces of earlier builds: read once, added to as targets finish, and
+// committed so that a crash leaves the old file or the new one (doc 02
+// section 4).
+mod:state;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../base/text.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/graph_nodes.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./serialize.npk".*;
+
+pub struct:Store = {
+    List<TraceRecord>:recs;    // sorted by target
+    List<string>:mine;         // the targets that this build recorded
+};
+
+func:DIR = string() never fails  { pass ".npkmake"; };
+func:FILE = string() never fails { pass ".npkmake/state"; };
+
+// Where `target` is, or where it would go: `hit` says which.
+struct:Place = { int64:at; bool:hit; };
+
+func:place_of = Place(List<TraceRecord>->:l, string:target) never fails {
+    int64:lo = 0i64;
+    int64:hi = l.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        if (raw t_less(string_from_bytes((<-l)[mid].target.ptr, (<-l)[mid].target.len), target)) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    if (lo < l.count) {
+        if (raw t_eq(string_from_bytes((<-l)[lo].target.ptr, (<-l)[lo].target.len), target)) {
+            pass Place{ at: lo, hit: true };
+        }
+    }
+    pass Place{ at: lo, hit: false };
+};
+
+// The index of the target's record, or -1.
+pub func:store_find = int64(Store->:s, string:target) never fails {
+    Place:p = raw place_of(@s.recs, target);
+    if (p.hit) { pass p.at; }
+    pass (0i64 - 1i64);
+};
+
+func:put_in = NIL(List<TraceRecord>->:l, move TraceRecord:r) never fails {
+    Place:p = raw place_of(l, string_from_bytes(r.target.ptr, r.target.len));
+    if (p.hit) { discard(raw list_remove(l, p.at)); }
+    drop list_insert(l, p.at, move(r));
+    pass NIL;
+};
+
+pub func:store_put = NIL(Store->:s, move TraceRecord:r) never fails {
+    if ((raw l_find(s.mine, string_from_bytes(r.target.ptr, r.target.len))) < 0i64) {
+        drop l_push(@s.mine, string_from_bytes(r.target.ptr, r.target.len));
+    }
+    drop put_in(@s.recs, move(r));
+    pass NIL;
+};
+
+// What's on the disk. A file that can't be used counts as none, with a warning.
+func:read_disk = List<TraceRecord>(bool:warn) never fails {
+    List<TraceRecord>:none = raw list_init::<TraceRecord>(4i64);
+    Stat:st = raw sx_stat(raw FILE());
+    if (st.found == Found.No) { pass none; }
+    Result<cstring>:cp = to_cstring(raw FILE());
+    if (cp.is_error) { pass none; }
+    Result<string>:data = read_file(cp.value);
+    if (!data.is_error) {
+        Decoded:d = raw state_decode(data.value);
+        if (d.ok) { pass move(d.recs); }
+    }
+    if (warn) {
+        drop say_err(string_concat("npkmake: warning: ", raw diag_code(Diag.StateUnusable)));
+        drop say_err(": .npkmake/state can't be used and is set aside; every target counts as new\n");
+    }
+    pass none;
+};
+
+pub func:store_open = Store() never fails {
+    pass Store{ recs: raw read_disk(true), mine: raw list_init::<string>(8i64) };
+};
+
+func:copy_list = List<PathDigest>(List<PathDigest>:l) never fails {
+    List<PathDigest>:out = raw list_init::<PathDigest>(l.count + 1i64);
+    for (int64:i in 0i64...l.count) {
+        drop list_push(@out, PathDigest{
+            path: raw t_copy(string_from_bytes(l[i].path.ptr, l[i].path.len)),
+            digest: raw t_copy(string_from_bytes(l[i].digest.ptr, l[i].digest.len)) });
+    }
+    pass out;
+};
+
+func:copy_record = TraceRecord(TraceRecord->:r) never fails {
+    pass TraceRecord{
+        target: raw t_copy(string_from_bytes(r.target.ptr, r.target.len)),
+        recipe: raw t_copy(string_from_bytes(r.recipe.ptr, r.recipe.len)),
+        environment: raw t_copy(string_from_bytes(r.environment.ptr, r.environment.len)),
+        tools: raw t_copy(string_from_bytes(r.tools.ptr, r.tools.len)),
+        inputs: raw copy_list(r.inputs), outputs: raw copy_list(r.outputs), millis: r.millis };
+};
+
+func:write_tmp = bool(string:path, string:data) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    Result<NIL>:w = write_file(cp.value, data);
+    if (w.is_error) { pass false; }
+    pass (raw sx_fsync(path));
+};
+
+// Under the lock: read what's there now, put this build's records in, write
+// beside it, flush, rename, flush the directory. Nothing to add, nothing
+// written. False when it couldn't be done.
+pub func:store_commit = bool(Store->:s) never fails {
+    if (s.mine.count == 0i64) { pass true; }
+    if (!(raw sx_mkdirs(raw DIR()))) { pass false; }
+    Result<fd>:lk = sx_lock(".npkmake/lock");
+    if (lk.is_error) { pass false; }
+    List<TraceRecord>:all = raw read_disk(false);
+    for (int64:i in 0i64...s.mine.count) {
+        int64:at = raw store_find(s, raw l_view(s.mine, i));
+        if (at >= 0i64) { drop put_in(@all, raw copy_record(@s.recs[at])); }
+    }
+    Result<int64>:who = sys(raw SYS_GETPID());
+    string:tmp = ".npkmake/state.tmp.";
+    if (!who.is_error) { tmp = string_concat(tmp, int_to_string(who.value)); }
+    bool:ok = raw write_tmp(tmp, raw state_encode(@all));
+    if (ok) { ok = raw sx_rename(tmp, raw FILE()); }
+    if (ok) { ok = raw sx_fsync(raw DIR()); }
+    if (!ok) { discard(raw sx_unlink(tmp)); }
+    drop sx_unlock(lk.value);
+    pass ok;
+};

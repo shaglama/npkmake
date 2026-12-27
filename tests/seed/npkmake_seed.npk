@@ -1,0 +1,183 @@
+// The seed: the decisions of src/contracts/dag_spec.npk, tried on cases with
+// known answers, and nothing else. It opens no file and starts no process. It
+// prints one line and exits 0, or exits with the number of the case that's
+// wrong.
+mod:npkmake_seed;
+
+use "../../src/contracts/dag_spec.npk".*;
+
+func:base = StatStamp() pure never fails {
+    pass StatStamp{ dev_major: 8u32, dev_minor: 1u32, ino: 4711u64, mode: 33188u32, size: 4096u64,
+                    mtime_sec: 1798200000i64, mtime_nsec: 500u32, ctime_sec: 1798200000i64, ctime_nsec: 500u32 };
+};
+
+pub func:check_stamps = int32() never fails {
+    StatStamp:a = raw base();
+    if (!(raw stamp_same(a, a))) { pass 10i32; }
+    // Device and inode exchange a step: equal if they were combined into one number.
+    StatStamp:x = raw base();
+    x.dev_minor = 2u32;
+    x.ino = 4710u64;
+    if (raw stamp_same(a, x)) { pass 11i32; }
+    // Each field by itself. The last is a file that was rewritten with the same
+    // length and got its old mtime back: only ctime tells.
+    StatStamp:s1 = raw base();
+    s1.dev_major = 9u32;
+    if (raw stamp_same(a, s1)) { pass 12i32; }
+    StatStamp:s2 = raw base();
+    s2.dev_minor = 2u32;
+    if (raw stamp_same(a, s2)) { pass 13i32; }
+    StatStamp:s3 = raw base();
+    s3.ino = 4712u64;
+    if (raw stamp_same(a, s3)) { pass 14i32; }
+    StatStamp:s4 = raw base();
+    s4.mode = 33261u32;
+    if (raw stamp_same(a, s4)) { pass 15i32; }
+    StatStamp:s5 = raw base();
+    s5.size = 4097u64;
+    if (raw stamp_same(a, s5)) { pass 16i32; }
+    StatStamp:s6 = raw base();
+    s6.mtime_sec = 1798200001i64;
+    if (raw stamp_same(a, s6)) { pass 17i32; }
+    StatStamp:s7 = raw base();
+    s7.mtime_nsec = 501u32;
+    if (raw stamp_same(a, s7)) { pass 18i32; }
+    StatStamp:s8 = raw base();
+    s8.ctime_sec = 1798200001i64;
+    if (raw stamp_same(a, s8)) { pass 19i32; }
+    StatStamp:s9 = raw base();
+    s9.ctime_nsec = 501u32;
+    if (raw stamp_same(a, s9)) { pass 50i32; }
+    pass 0i32;
+};
+
+func:quiet = Facts() pure never fails {
+    pass Facts{ always_make: false, phony: false, phony_prereq: false, has_record: true, outputs_exist: true,
+                outputs_same: true, recipe_same: true, env_same: true, tools_same: true, inputs_same: true,
+                discovered_same: true, prereq_ran: false };
+};
+
+pub func:check_reasons = int32() never fails {
+    if ((raw decide(raw quiet())) != RebuildReason.UpToDate) { pass 20i32; }
+    Facts:f = raw quiet();
+    f.prereq_ran = true;
+    if ((raw decide(f)) != RebuildReason.EarlyCutoffHit) { pass 21i32; }
+    if (raw must_run(raw decide(f))) { pass 22i32; }
+    // From the last test to the first: each new one hides those behind it.
+    f.discovered_same = false;
+    if ((raw decide(f)) != RebuildReason.DiscoveredInputChanged) { pass 23i32; }
+    f.inputs_same = false;
+    if ((raw decide(f)) != RebuildReason.InputChanged) { pass 24i32; }
+    f.tools_same = false;
+    if ((raw decide(f)) != RebuildReason.ToolChanged) { pass 25i32; }
+    f.env_same = false;
+    if ((raw decide(f)) != RebuildReason.EnvironmentChanged) { pass 26i32; }
+    f.recipe_same = false;
+    if ((raw decide(f)) != RebuildReason.RecipeChanged) { pass 27i32; }
+    f.outputs_same = false;
+    if ((raw decide(f)) != RebuildReason.OutputChanged) { pass 28i32; }
+    f.outputs_exist = false;
+    if ((raw decide(f)) != RebuildReason.OutputMissing) { pass 29i32; }
+    f.has_record = false;
+    if ((raw decide(f)) != RebuildReason.NoRecord) { pass 30i32; }
+    f.phony_prereq = true;
+    if ((raw decide(f)) != RebuildReason.PhonyPrerequisite) { pass 31i32; }
+    f.phony = true;
+    if ((raw decide(f)) != RebuildReason.PhonyTarget) { pass 32i32; }
+    f.always_make = true;
+    if ((raw decide(f)) != RebuildReason.AlwaysMakeFlag) { pass 33i32; }
+    if (!(raw must_run(raw decide(f)))) { pass 34i32; }
+    pass 0i32;
+};
+
+func:event_of = TokenEvent(int64:i) pure never fails {
+    if (i == 0i64) { pass TokenEvent.TokenRead; }
+    if (i == 1i64) { pass TokenEvent.WouldBlock; }
+    if (i == 2i64) { pass TokenEvent.JobStarted; }
+    if (i == 3i64) { pass TokenEvent.StartFailed; }
+    if (i == 4i64) { pass TokenEvent.JobEnded; }
+    pass TokenEvent.Stop;
+};
+
+// One event in one state. 0: the answer is valid and no token was made or
+// lost, or the state isn't valid to begin with. The analyzer takes this one
+// for all numbers.
+pub func:token_case = int32(int64:slots, int64:held, int64:running, int64:i) never fails {
+    Tokens:t = Tokens{ slots: slots, held: held, running: running };
+    if (!(raw tokens_valid(t))) { pass 0i32; }
+    TokenStep:n = raw tokens_step(t, raw event_of(i));
+    if (!(raw tokens_valid(n.t))) { pass 41i32; }
+    int64:had = held;
+    if (i == 0i64) { had = had + 1i64; }
+    if ((n.t.held + n.give_back) != had) { pass 42i32; }
+    if (n.give_back < 0i64) { pass 43i32; }
+    pass 0i32;
+};
+
+// Every event in every valid state for 1 to 6 slots.
+pub func:check_grid = int32() never fails {
+    int64:tried = 0i64;
+    for (int64:slots in 1i64..6i64) {
+        for (int64:held in 0i64...slots) {
+            for (int64:running in 0i64..(held + 1i64)) {
+                if (!(raw tokens_valid(Tokens{ slots: slots, held: held, running: running }))) { pass 40i32; }
+                for (int64:i in 0i64...6i64) {
+                    int32:bad = raw token_case(slots, held, running, i);
+                    if (bad != 0i32) { pass bad; }
+                    tried = tried + 1i64;
+                }
+            }
+        }
+    }
+    if (tried != 462i64) { pass 49i32; }
+    pass 0i32;
+};
+
+pub func:check_tokens = int32() never fails {
+    Tokens:over = Tokens{ slots: 4i64, held: 4i64, running: 0i64 };
+    if (raw tokens_valid(over)) { pass 44i32; }
+    Tokens:many = Tokens{ slots: 4i64, held: 1i64, running: 3i64 };
+    if (raw tokens_valid(many)) { pass 45i32; }
+    // One slot: the first job needs no token, and a second can't start.
+    Tokens:one = Tokens{ slots: 1i64, held: 0i64, running: 0i64 };
+    if (!(raw tokens_can_start(one))) { pass 46i32; }
+    TokenStep:s = raw tokens_step(one, TokenEvent.JobStarted);
+    if (raw tokens_can_start(s.t)) { pass 47i32; }
+    // A stop with two jobs running keeps one token of three.
+    TokenStep:k = raw tokens_step(Tokens{ slots: 4i64, held: 3i64, running: 2i64 }, TokenEvent.Stop);
+    if ((k.t.held != 1i64) || (k.give_back != 2i64)) { pass 48i32; }
+    pass 0i32;
+};
+
+pub func:check_all = int32() never fails {
+    int32:a = raw check_stamps();
+    if (a != 0i32) { pass a; }
+    int32:b = raw check_reasons();
+    if (b != 0i32) { pass b; }
+    int32:c = raw check_tokens();
+    if (c != 0i32) { pass c; }
+    pass (raw check_grid());
+};
+
+func:main = int32(cstring[]:_~argv) {
+    int32:rc = raw check_all();
+    if (rc != 0i32) { exit rc; }
+    string:line = "npkmake seed: 11 stamp cases, 15 reason cases and 462 token steps gave their known answers\n";
+    Result<int64>:w = write(1i32 =>! fd, line.ptr =>! wild int8->, line.len);
+    if (w.is_error) { exit 2i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (Unreachable)    { exit 3i32; },
+        (HeapOom)        { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak)       { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault)   { exit 3i32; },
+        (IntOverflow)    { exit 3i32; },
+        (*)              { exit 3i32; }
+    }
+    exit 3i32;
+};

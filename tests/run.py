@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Runs every check of this stage.
+
+    LLVM_BIN=/path/to/llvm-20.1.8/bin NIKOS_BIN=/path/to/nikos-2.5.2/bin tests/run.py
+
+--no-nikos leaves the analyzer out. The run then ends with exit code 2 and says
+that AT-02 is open, because a gate that didn't run hasn't passed.
+Only Python's own library is used.
+"""
+import filecmp
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import thin_path  # noqa: E402
+
+SEED_SAYS = b"npkmake seed: 11 stamp cases, 15 reason cases and 462 token steps gave their known answers\n"
+
+# The analyzer reads neither `switch` nor `select`, and wants one return for a
+# function. These passes give it that and leave the program's own checks in.
+SHAPE = ("function(lower-switch,simplifycfg<no-switch-to-lookup;no-hoist-common-insts;"
+         "no-sink-common-insts>,sroa)")
+# Buffers, division, null pointers, assertions, signed overflow, shifts, calls.
+ANALYSES = ["boa", "dbz", "nullity", "prover", "sio", "shc", "fca"]
+# `uva` (uninitialized values) looks at each statement, so what it looked at is
+# what was reached. Its warnings don't count: NIKOS 2.5.2 takes the result of an
+# addition with an overflow check for uninitialized, and warns at each one.
+# Nitpick's compiler refuses a binding that has no value.
+REACH = "uva"
+UVA_ID = 5   # its number in the analyzer's own database
+# Where the analysis begins, and what it has to reach from there. `token_case`
+# takes its four numbers unknown, so it stands for all of them. `check_grid`
+# and `main` aren't analyzed: the first is four loops in each other around
+# `token_case`, which NIKOS 2.5.2 doesn't finish, and it's run instead.
+ENTRIES = {
+    "npkmake_seed.check_stamps": ["dag_spec.stamp_same", "npkmake_seed.base"],
+    "npkmake_seed.check_reasons": ["dag_spec.decide", "dag_spec.must_run", "npkmake_seed.quiet"],
+    "npkmake_seed.check_tokens": ["dag_spec.tokens_valid", "dag_spec.tokens_can_start", "dag_spec.tokens_step"],
+    "npkmake_seed.token_case": ["dag_spec.tokens_valid", "dag_spec.tokens_step", "npkmake_seed.event_of"],
+    "dag_spec.reason_name": [],
+}
+
+
+def sh(*args, **kw):
+    r = subprocess.run([str(a) for a in args], capture_output=True, **kw)
+    if r.returncode != 0:
+        raise SystemExit(f"{args[0]} ended with {r.returncode}\n{r.stdout.decode()}{r.stderr.decode()}")
+    return r
+
+
+def need(ok, what):
+    if not ok:
+        raise SystemExit(f"FAILED: {what}")
+
+
+def build(level, source, program):
+    sh(ROOT / "scripts/build.sh", level, source, program)
+
+
+def at_01(tmp):
+    """The same seed from two places, and its exact line at both levels."""
+    copy = tmp / "elsewhere" / "npkmake"
+    copy.mkdir(parents=True)
+    for part in ("src", "scripts", "tests"):
+        shutil.copytree(ROOT / part, copy / part)
+    (copy / ".nitpick").symlink_to((ROOT / ".nitpick").resolve())
+    sh(copy / "scripts/build.sh", "-O2", "tests/seed/npkmake_seed.npk", "build/seed-O2")
+    for level in ("-O0", "-O2"):
+        program = tmp / f"seed{level}"
+        build(level, "tests/seed/npkmake_seed.npk", program)
+        r = subprocess.run([program], capture_output=True)
+        need((r.returncode, r.stdout, r.stderr) == (0, SEED_SAYS, b""),
+             f"AT-01: the seed at {level} gave {r.returncode} {r.stdout!r} {r.stderr!r}")
+    need(filecmp.cmp(tmp / "seed-O2", copy / "build/seed-O2", shallow=False),
+         "AT-01: two directories gave two programs")
+    print("AT-01  passed: one seed from two directories, its line exact at -O0 and -O2")
+
+
+def at_02(tmp, nikos):
+    """NIKOS ends well, reaches what it should, finds checks to do and warns of none."""
+    pins = tomllib.loads((ROOT / "tests/tools.toml").read_text())
+    said = subprocess.run([nikos / "ikos", "--version"], capture_output=True, text=True).stdout.split("\n")[0]
+    need(said == "ikos " + pins["nikos"]["version"], f"AT-02: the analyzer says {said!r}")
+    sh(Path(os.environ["LLVM_BIN"]) / "opt", "--passes=" + SHAPE, tmp / "seed-O0.ll", "-o", tmp / "a.bc")
+    sh(nikos / "ikos-pp", "-opt=none", tmp / "a.bc", "-o", tmp / "b.bc")
+    total = 0
+    for entry, reached in ENTRIES.items():
+        db = tmp / (entry + ".db")
+        sh(nikos / "ikos-analyzer", "-d=interval", *["-a=" + a for a in ANALYSES + [REACH]],
+           "--entry-points=npk." + entry, "--log=error", "-o", db, tmp / "b.bc", timeout=120)
+        with sqlite3.connect(db) as c:
+            status = dict(c.execute("select status, count(*) from checks where checker != ? group by status", (UVA_ID,)))
+            names = {n for (n,) in c.execute(
+                "select distinct f.name from call_contexts k join functions f on f.id = k.function_id")}
+            names |= {n for (n,) in c.execute(
+                "select distinct f.name from checks k join statements s on s.id = k.statement_id "
+                "join functions f on f.id = s.function_id")}
+        # 0 is safe, 3 is code that the analysis found no way to; 1 and 2 are warnings and errors
+        missing = [n for n in reached + [entry] if "npk." + n not in names]
+        need(not missing, f"AT-02: from {entry} the analyzer didn't reach {missing}")
+        need(status.get(0) and set(status) <= {0, 3}, f"AT-02: from {entry} the checks by status are {status}")
+        total += status[0]
+    print(f"AT-02  passed: NIKOS {pins['nikos']['version']}, {len(ENTRIES)} entry points, "
+          f"{total} checks, 0 warnings")
+
+
+def main():
+    args = sys.argv[1:]
+    need(args in ([], ["--no-nikos"]), "usage: tests/run.py [--no-nikos]")
+    nikos = os.environ.get("NIKOS_BIN")
+    need(args or nikos, "AT-02: set NIKOS_BIN to the directory with ikos and ikos-analyzer")
+    need(os.environ.get("LLVM_BIN"), "set LLVM_BIN to the directory with llc, opt and ld.lld")
+    with tempfile.TemporaryDirectory(prefix="npkmake-tests-") as t:
+        tmp = Path(t)
+        at_01(tmp)
+        if not args:
+            at_02(tmp, Path(nikos))
+        for level in ("-O0", "-O2"):
+            program = tmp / f"npkmake{level}"
+            build(level, "src/npkmake.npk", program)
+            n = thin_path.run_all(program, tmp / f"work{level}")
+            print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
+    if args:
+        print("AT-02 did NOT run (--no-nikos), so this stage isn't shown to be good")
+        raise SystemExit(2)
+    print("all of this stage's gates passed")
+
+
+if __name__ == "__main__":
+    main()

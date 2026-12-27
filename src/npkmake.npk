@@ -1,0 +1,109 @@
+// npkmake: a build tool that runs what changed. This is the thin path (doc 05
+// section 1): an `Npkfile` with `run` rules, one job at a time.
+mod:npkmake;
+
+use "./base/text.npk".*;
+use "./contracts/ast_rules.npk".*;
+use "./contracts/diag_catalog.npk".*;
+use "./contracts/session.npk".*;
+use "./cache/state.npk".*;
+use "./graph/topo.npk".*;
+use "./parse/npkfile.npk".*;
+use "./sched/scheduler.npk".*;
+use "./sys/sys_ext.npk".*;
+
+func:usage = string() never fails {
+    pass "usage: npkmake [-B] [--explain] [target ...]\n       npkmake --help | --version\n\nBuilds the targets, or what the Npkfile in this directory names as default.\n  -B         run every recipe that the targets need\n  --explain  say for each target why it runs, or that it's up to date\n";
+};
+
+async func:main = int32(cstring[]:argv) {
+    Session:s = Session{ always_make: false, explain: false, goals: raw list_init::<string>(4i64) };
+    for (int64:i in 1i64...argv.len) {
+        string:a = string_from_bytes(argv[i].ptr, argv[i].len);
+        if (raw t_eq(a, "--help"))    { drop say(raw usage()); exit EXIT_OK; }
+        if (raw t_eq(a, "--version")) { drop say("npkmake 0.0.1, the thin path\n"); exit EXIT_OK; }
+        if (raw t_eq(a, "-B"))        { s.always_make = true; continue; }
+        if (raw t_eq(a, "--explain")) { s.explain = true; continue; }
+        if ((a.len == 0i64) || (raw t_starts(a, "-")) || (raw t_has_byte(a, 61u8))) {
+            drop report(Diag.Option, string_concat("not an option or target of this version: ", a));
+            drop say_err(raw usage());
+            exit EXIT_USAGE;
+        }
+        drop l_push(@s.goals, raw p_clean(a));
+    }
+
+    Result<cstring>:cp = to_cstring("Npkfile");
+    if (cp.is_error) { exit EXIT_DEFECT; }
+    Result<string>:text = read_file(cp.value);
+    if (text.is_error) {
+        drop report(Diag.NoBuildFile, "no Npkfile in this directory that can be read");
+        exit EXIT_USAGE;
+    }
+    Parsed:p = raw npkfile_parse(text.value);
+    if (!p.ok) {
+        string:m = string_concat("Npkfile:", int_to_string(p.line));
+        m = string_concat(m, ": ");
+        drop report(p.diag, string_concat(m, string_from_bytes(p.msg.ptr, p.msg.len)));
+        exit EXIT_USAGE;
+    }
+
+    // The command line's goals, else `default`, else the first rule.
+    List<string>:goals = raw list_init::<string>(4i64);
+    for (int64:g in 0i64...s.goals.count) { drop l_push(@goals, raw l_view(s.goals, g)); }
+    if (goals.count == 0i64) {
+        for (int64:d in 0i64...p.file.goals.count) { drop l_push(@goals, raw l_view(p.file.goals, d)); }
+    }
+    if (goals.count == 0i64) {
+        if (p.file.rules.count == 0i64) {
+            drop report(Diag.NoGoal, "the Npkfile has no rule");
+            exit EXIT_USAGE;
+        }
+        drop l_push(@goals, raw l_view(p.file.rules[0i64].outputs, 0i64));
+    }
+
+    Plan:plan = raw plan_make(@p.file, goals);
+    if (!plan.ok) {
+        drop report(plan.diag, string_from_bytes(plan.msg.ptr, plan.msg.len));
+        if (plan.diag == Diag.NoRule) { exit EXIT_BUILD; }
+        exit EXIT_USAGE;
+    }
+
+    Store:store = raw store_open();
+    Result<Outcome>:o = await run_plan(@p.file, plan.order, @store, s.always_make, s.explain);
+    // What finished is kept, also after a failure.
+    bool:kept = raw store_commit(@store);
+    if (!kept) { drop report(Diag.StateWrite, ".npkmake/state can't be written"); }
+    if (o.is_error) { exit EXIT_DEFECT; }
+    if (o.value.code != EXIT_OK) { exit o.value.code; }
+    if (!kept) { exit EXIT_BUILD; }
+    if (o.value.ran == 0i64) { drop say("npkmake: nothing to do\n"); }
+    exit EXIT_OK;
+};
+
+// Exit 3 is a defect in npkmake, whichever it is. What the outside can cause
+// is handled above, by name.
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs)     { exit EXIT_DEFECT; },
+        (nproc.EProcSpawn)    { exit EXIT_DEFECT; },
+        (nproc.EProcDeadline) { exit EXIT_DEFECT; },
+        (nproc.EProcWait)     { exit EXIT_DEFECT; },
+        (DeadlineExceeded)    { exit EXIT_DEFECT; },
+        (BadPath)             { exit EXIT_DEFECT; },
+        (OutOfBounds)         { exit EXIT_DEFECT; },
+        (Unreachable)         { exit EXIT_DEFECT; },
+        (HeapOom)             { exit EXIT_DEFECT; },
+        (HeapBadRequest)      { exit EXIT_DEFECT; },
+        (WildLeak)            { exit EXIT_DEFECT; },
+        (StackExhausted)      { exit EXIT_DEFECT; },
+        (MachineFault)        { exit EXIT_DEFECT; },
+        (DivByZero)           { exit EXIT_DEFECT; },
+        (DivOverflow)         { exit EXIT_DEFECT; },
+        (IntOverflow)         { exit EXIT_DEFECT; },
+        (ShiftRange)          { exit EXIT_DEFECT; },
+        (LimitViolated)       { exit EXIT_DEFECT; },
+        (DecreasesViolated)   { exit EXIT_DEFECT; },
+        (*)                   { exit EXIT_DEFECT; }
+    }
+    exit EXIT_DEFECT;
+};

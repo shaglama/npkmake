@@ -1,0 +1,16 @@
+# What this repository is built and checked with. scripts/toolchain.sh and
+# tests/run.py read this file and refuse anything else.
+
+[nitpick]
+repo = "https://github.com/alternative-intelligence-cp/nitpick"
+commit = "2ab8d2c4b258d516400371dc8211d513b915d3cf"
+# The compiler's own text form. It's the same on every machine with the same
+# LLVM release, so it's what is compared; the linked program isn't.
+npkc_ll_sha256 = "31d899c566849f8e892cb79d47076b7f87964defffe71cc67b4e224a6d41d92a"
+
+[llvm]
+version = "20.1.8"
+
+[nikos]
+version = "2.5.2"
+commit = "7014a1a71976349e7aad54a0c324dc41f3858630"

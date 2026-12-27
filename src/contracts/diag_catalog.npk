@@ -1,0 +1,51 @@
+// Exit codes (doc 00 section 2, `hash` mode) and the catalog of messages.
+// tests/thin_path.py has a case for each code that this version can print.
+mod:diag_catalog;
+
+pub fixed int32:EXIT_OK     = 0i32;
+pub fixed int32:EXIT_BUILD  = 1i32;   // a recipe failed, or a file is missing
+pub fixed int32:EXIT_USAGE  = 2i32;   // wrong syntax, a cycle, a wrong option
+pub fixed int32:EXIT_DEFECT = 3i32;   // a defect in npkmake
+
+pub enum:Diag = {
+    Option;          // CLI-001
+    NoBuildFile;     // CLI-002
+    Syntax;          // PARSE-001
+    NotYet;          // PARSE-002  in the plan's grammar, and not in this version
+    Name;            // PARSE-003
+    NoRule;          // GRAPH-001
+    TwoRules;        // GRAPH-002
+    NoGoal;          // GRAPH-004
+    Cycle;           // DAG-001
+    RecipeFailed;    // RECIPE-001
+    OutputNotMade;   // RECIPE-002
+    ProgramMissing;  // RECIPE-003
+    CannotRun;       // RECIPE-004
+    StateUnusable;   // STATE-001  a warning
+    StateWrite;      // STATE-002
+    FileUnsteady;    // STATE-004
+    FileUnreadable;  // STATE-005
+};
+
+pub func:diag_code = string(Diag:d) never fails {
+    pick (d) {
+        (Diag.Option)         { pass "NPKMAKE-CLI-001"; },
+        (Diag.NoBuildFile)    { pass "NPKMAKE-CLI-002"; },
+        (Diag.Syntax)         { pass "NPKMAKE-PARSE-001"; },
+        (Diag.NotYet)         { pass "NPKMAKE-PARSE-002"; },
+        (Diag.Name)           { pass "NPKMAKE-PARSE-003"; },
+        (Diag.NoRule)         { pass "NPKMAKE-GRAPH-001"; },
+        (Diag.TwoRules)       { pass "NPKMAKE-GRAPH-002"; },
+        (Diag.NoGoal)         { pass "NPKMAKE-GRAPH-004"; },
+        (Diag.Cycle)          { pass "NPKMAKE-DAG-001"; },
+        (Diag.RecipeFailed)   { pass "NPKMAKE-RECIPE-001"; },
+        (Diag.OutputNotMade)  { pass "NPKMAKE-RECIPE-002"; },
+        (Diag.ProgramMissing) { pass "NPKMAKE-RECIPE-003"; },
+        (Diag.CannotRun)      { pass "NPKMAKE-RECIPE-004"; },
+        (Diag.StateUnusable)  { pass "NPKMAKE-STATE-001"; },
+        (Diag.StateWrite)     { pass "NPKMAKE-STATE-002"; },
+        (Diag.FileUnsteady)   { pass "NPKMAKE-STATE-004"; },
+        (Diag.FileUnreadable) { pass "NPKMAKE-STATE-005"; }
+    }
+    pass "";
+};

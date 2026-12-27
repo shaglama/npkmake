@@ -1,0 +1,77 @@
+// The parts of a target's key (doc 02 section 3). Each is SHA-256 over fields
+// that carry their length, the part's name first, so no two lists of fields
+// have the same bytes.
+mod:key;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/graph_nodes.npk".*;
+use "../sys/file_hash.npk".*;
+
+func:put = NIL(Buf->:b, string:s) never fails {
+    drop buf_u64(b, s.len);
+    drop buf_str(b, s);
+    pass NIL;
+};
+
+func:put_num = NIL(Buf->:b, int64:n) never fails {
+    drop buf_u64(b, 8i64);
+    drop buf_u64(b, n);
+    pass NIL;
+};
+
+pub func:recipe_digest = string(List<Step>:steps) never fails {
+    Buf:b = raw buf_init();
+    drop put(@b, "recipe");
+    drop put_num(@b, 1i64);          // the format's version
+    drop put(@b, "hash");
+    drop put(@b, "");                // the directory, from the build file's
+    drop put_num(@b, steps.count);
+    for (int64:i in 0i64...steps.count) {
+        drop put(@b, "run");
+        drop put_num(@b, steps[i].argv.count);
+        for (int64:k in 0i64...steps[i].argv.count) {
+            drop put(@b, string_from_bytes(steps[i].argv[k].ptr, steps[i].argv[k].len));
+        }
+    }
+    string:d = raw digest_of(raw buf_view(@b));
+    drop buf_free(@b);
+    pass d;
+};
+
+// `entries` are `NAME=value`, sorted by name.
+pub func:environment_digest = string(List<string>:entries) never fails {
+    Buf:b = raw buf_init();
+    drop put(@b, "environment");
+    drop put_num(@b, entries.count);
+    for (int64:i in 0i64...entries.count) {
+        drop put(@b, string_from_bytes(entries[i].ptr, entries[i].len));
+    }
+    string:d = raw digest_of(raw buf_view(@b));
+    drop buf_free(@b);
+    pass d;
+};
+
+pub func:tools_digest = string(List<PathDigest>:tools) never fails {
+    Buf:b = raw buf_init();
+    drop put(@b, "tools");
+    drop put_num(@b, tools.count);
+    for (int64:i in 0i64...tools.count) {
+        drop put(@b, string_from_bytes(tools[i].path.ptr, tools[i].path.len));
+        drop put(@b, string_from_bytes(tools[i].digest.ptr, tools[i].digest.len));
+    }
+    string:d = raw digest_of(raw buf_view(@b));
+    drop buf_free(@b);
+    pass d;
+};
+
+pub func:same_files = bool(List<PathDigest>:a, List<PathDigest>:b) never fails {
+    if (a.count != b.count) { pass false; }
+    for (int64:i in 0i64...a.count) {
+        if (!(raw t_eq(string_from_bytes(a[i].path.ptr, a[i].path.len),
+                       string_from_bytes(b[i].path.ptr, b[i].path.len)))) { pass false; }
+        if (!(raw t_eq(string_from_bytes(a[i].digest.ptr, a[i].digest.len),
+                       string_from_bytes(b[i].digest.ptr, b[i].digest.len)))) { pass false; }
+    }
+    pass true;
+};

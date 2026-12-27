@@ -1,0 +1,97 @@
+// Which rules the goals reach, in the order in which they run: a depth-first
+// walk over the inputs, left to right, with its own stack (doc 03 section 1).
+mod:topo;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/diag_catalog.npk".*;
+
+pub struct:Plan = {
+    bool:ok;
+    Diag:diag;          // when !ok
+    string:msg;
+    List<int64>:order;  // indices of rules; what a rule needs stands before it
+    int64:sources;      // files that no rule makes
+};
+
+// The rule that makes `path`, or -1.
+pub func:maker_of = int64(BuildFile->:f, string:path) never fails {
+    for (int64:i in 0i64...f.rules.count) {
+        if ((raw l_find(f.rules[i].outputs, path)) >= 0i64) { pass i; }
+    }
+    pass (0i64 - 1i64);
+};
+
+func:plan_bad = Plan(Diag:d, string:msg) never fails {
+    pass Plan{ ok: false, diag: d, msg: raw t_copy(msg), order: raw list_init::<int64>(1i64), sources: 0i64 };
+};
+
+func:first_out = string(BuildFile->:f, int64:r) never fails {
+    pass (raw t_copy(raw l_view(f.rules[r].outputs, 0i64)));
+};
+
+// The members of the cycle, from the rule that's met again.
+func:cycle_text = string(BuildFile->:f, List<int64>:path, int64:again) never fails {
+    string:s = "circular dependency: ";
+    bool:inside = false;
+    for (int64:i in 0i64...path.count) {
+        if (path[i] == again) { inside = true; }
+        if (inside) {
+            s = string_concat(s, raw first_out(f, path[i]));
+            s = string_concat(s, " -> ");
+        }
+    }
+    pass string_concat(s, raw first_out(f, again));
+};
+
+pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
+    int64:n = f.rules.count;
+    List<int64>:colour = raw list_init::<int64>(n + 1i64);    // 0 not met, 1 on the stack, 2 done
+    for (int64:i in 0i64...n) { drop list_push(@colour, 0i64); }
+    Plan:p = Plan{ ok: true, diag: Diag.Cycle, msg: "", order: raw list_init::<int64>(n + 1i64), sources: 0i64 };
+    List<string>:leaves = raw list_init::<string>(8i64);
+    List<int64>:path = raw list_init::<int64>(16i64);         // the rules being walked, outermost first
+    List<int64>:next = raw list_init::<int64>(16i64);         // the input to look at, one for each of those
+    for (int64:g in 0i64...goals.count) {
+        int64:root = raw maker_of(f, raw l_view(goals, g));
+        if (root < 0i64) {
+            pass (raw plan_bad(Diag.NoRule, string_concat("no rule makes ", raw l_view(goals, g))));
+        }
+        if (colour[root] == 0i64) {
+            colour[root] = 1i64;
+            drop list_push(@path, root);
+            drop list_push(@next, 0i64);
+        }
+        // each turn looks at one input or takes one rule off, and a rule goes on the stack once
+        while (path.count > 0i64) unbounded {
+            int64:top = path.count - 1i64;
+            int64:r = path[top];
+            int64:at = next[top];
+            if (at >= f.rules[r].inputs.count) {
+                colour[r] = 2i64;
+                drop list_push(@p.order, r);
+                discard(raw list_pop(@path));
+                discard(raw list_pop(@next));
+                continue;
+            }
+            next[top] = at + 1i64;
+            int64:m = raw maker_of(f, raw l_view(f.rules[r].inputs, at));
+            if (m < 0i64) {
+                if ((raw l_find(leaves, raw l_view(f.rules[r].inputs, at))) < 0i64) {
+                    drop l_push(@leaves, raw l_view(f.rules[r].inputs, at));
+                }
+                continue;
+            }
+            if (colour[m] == 1i64) {
+                pass (raw plan_bad(Diag.Cycle, raw cycle_text(f, path, m)));
+            }
+            if (colour[m] == 0i64) {
+                colour[m] = 1i64;
+                drop list_push(@path, m);
+                drop list_push(@next, 0i64);
+            }
+        }
+    }
+    p.sources = leaves.count;
+    pass p;
+};

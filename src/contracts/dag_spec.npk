@@ -1,0 +1,185 @@
+// The decisions that don't touch a file: when two stamps are the same file,
+// why a target runs, and what the job server's counts may be. All of them are
+// pure, so the seed and the analyzer can take them alone.
+mod:dag_spec;
+
+#[derive(Copy)]
+pub enum:EvalMode = { Gnu; Hash; };
+
+// When is a variable's value expanded? (doc 01 section 2.1)
+#[derive(Copy)]
+pub enum:Flavor = { Recursive; Simple; };
+
+// Who set it, from weak to strong. Automatic stands apart.
+#[derive(Copy)]
+pub enum:Origin = { Default; Environment; File; EnvironmentOverride; CommandLine; Override; Automatic; };
+
+#[derive(Copy)]
+pub enum:EdgeKind = { Normal; OrderOnly; Discovered; };
+
+// Doc 02 section 3, in the order in which they're tested.
+#[derive(Copy)]
+pub enum:RebuildReason = {
+    UpToDate;
+    EarlyCutoffHit;
+    AlwaysMakeFlag;
+    PhonyTarget;
+    PhonyPrerequisite;
+    NoRecord;
+    OutputMissing;
+    OutputChanged;
+    RecipeChanged;
+    EnvironmentChanged;
+    ToolChanged;
+    InputChanged;
+    DiscoveredInputChanged;
+};
+
+// Doc 02 section 2. The device and the inode stay apart: combined into one
+// number they're equal for different files.
+#[derive(Copy)]
+pub struct:StatStamp = {
+    uint32:dev_major;
+    uint32:dev_minor;
+    uint64:ino;
+    uint32:mode;        // the file's type and its permission bits
+    uint64:size;
+    int64:mtime_sec;
+    uint32:mtime_nsec;
+    int64:ctime_sec;
+    uint32:ctime_nsec;
+};
+
+pub func:stamp_same = bool(StatStamp:a, StatStamp:b) pure never fails {
+    if (a.dev_major != b.dev_major)   { pass false; }
+    if (a.dev_minor != b.dev_minor)   { pass false; }
+    if (a.ino != b.ino)               { pass false; }
+    if (a.mode != b.mode)             { pass false; }
+    if (a.size != b.size)             { pass false; }
+    if (a.mtime_sec != b.mtime_sec)   { pass false; }
+    if (a.mtime_nsec != b.mtime_nsec) { pass false; }
+    if (a.ctime_sec != b.ctime_sec)   { pass false; }
+    if (a.ctime_nsec != b.ctime_nsec) { pass false; }
+    pass true;
+};
+
+// What was found out about a target when its prerequisites were done.
+#[derive(Copy)]
+pub struct:Facts = {
+    bool:always_make;
+    bool:phony;
+    bool:phony_prereq;
+    bool:has_record;
+    bool:outputs_exist;
+    bool:outputs_same;
+    bool:recipe_same;
+    bool:env_same;
+    bool:tools_same;
+    bool:inputs_same;
+    bool:discovered_same;
+    bool:prereq_ran;      // something it depends on ran in this build
+};
+
+// The first condition that holds is the reason.
+pub func:decide = RebuildReason(Facts:f) pure never fails {
+    if (f.always_make)      { pass RebuildReason.AlwaysMakeFlag; }
+    if (f.phony)            { pass RebuildReason.PhonyTarget; }
+    if (f.phony_prereq)     { pass RebuildReason.PhonyPrerequisite; }
+    if (!f.has_record)      { pass RebuildReason.NoRecord; }
+    if (!f.outputs_exist)   { pass RebuildReason.OutputMissing; }
+    if (!f.outputs_same)    { pass RebuildReason.OutputChanged; }
+    if (!f.recipe_same)     { pass RebuildReason.RecipeChanged; }
+    if (!f.env_same)        { pass RebuildReason.EnvironmentChanged; }
+    if (!f.tools_same)      { pass RebuildReason.ToolChanged; }
+    if (!f.inputs_same)     { pass RebuildReason.InputChanged; }
+    if (!f.discovered_same) { pass RebuildReason.DiscoveredInputChanged; }
+    if (f.prereq_ran)       { pass RebuildReason.EarlyCutoffHit; }
+    pass RebuildReason.UpToDate;
+};
+
+pub func:must_run = bool(RebuildReason:r) pure never fails {
+    pick (r) {
+        (RebuildReason.UpToDate)       { pass false; },
+        (RebuildReason.EarlyCutoffHit) { pass false; },
+        (*)                            { pass true; }
+    }
+    pass true;
+};
+
+pub func:reason_name = string(RebuildReason:r) never fails {
+    pick (r) {
+        (RebuildReason.UpToDate)               { pass "UpToDate"; },
+        (RebuildReason.EarlyCutoffHit)         { pass "EarlyCutoffHit"; },
+        (RebuildReason.AlwaysMakeFlag)         { pass "AlwaysMakeFlag"; },
+        (RebuildReason.PhonyTarget)            { pass "PhonyTarget"; },
+        (RebuildReason.PhonyPrerequisite)      { pass "PhonyPrerequisite"; },
+        (RebuildReason.NoRecord)               { pass "NoRecord"; },
+        (RebuildReason.OutputMissing)          { pass "OutputMissing"; },
+        (RebuildReason.OutputChanged)          { pass "OutputChanged"; },
+        (RebuildReason.RecipeChanged)          { pass "RecipeChanged"; },
+        (RebuildReason.EnvironmentChanged)     { pass "EnvironmentChanged"; },
+        (RebuildReason.ToolChanged)            { pass "ToolChanged"; },
+        (RebuildReason.InputChanged)           { pass "InputChanged"; },
+        (RebuildReason.DiscoveredInputChanged) { pass "DiscoveredInputChanged"; }
+    }
+    pass "";
+};
+
+// --- the job server's counts (doc 03 section 3) -------------------------------
+//
+// `slots` is N. A process owns one slot, and each further job needs a token.
+// The thin path starts one job at a time and doesn't use these yet; the seed
+// tests them, and WP-26 builds on them.
+
+#[derive(Copy)]
+pub struct:Tokens = { int64:slots; int64:held; int64:running; };
+
+#[derive(Copy)]
+pub enum:TokenEvent = { TokenRead; WouldBlock; JobStarted; StartFailed; JobEnded; Stop; };
+
+pub func:tokens_valid = bool(Tokens:t) pure never fails {
+    if (t.slots < 1i64)               { pass false; }
+    if (t.held < 0i64)                { pass false; }
+    if (t.held >= t.slots)            { pass false; }
+    if (t.running < 0i64)             { pass false; }
+    if (t.running > (t.held + 1i64))  { pass false; }
+    pass true;
+};
+
+// May a job start with what's in hand?
+pub func:tokens_can_start = bool(Tokens:t) pure never fails {
+    pass (t.running <= t.held);
+};
+
+// One step. `give_back` in the answer is how many tokens the caller writes
+// back now. An event that can't happen in this state changes nothing.
+#[derive(Copy)]
+pub struct:TokenStep = { Tokens:t; int64:give_back; };
+
+pub func:tokens_step = TokenStep(Tokens:t, TokenEvent:e) pure never fails {
+    int64:held = t.held;
+    int64:running = t.running;
+    int64:back = 0i64;
+    pick (e) {
+        (TokenEvent.TokenRead)   {
+            // One that there's no room for goes straight back.
+            if ((held + 1i64) < t.slots) { held = held + 1i64; } else { back = 1i64; }
+        },
+        (TokenEvent.WouldBlock)  { },
+        (TokenEvent.JobStarted)  { if (running <= held) { running = running + 1i64; } },
+        (TokenEvent.StartFailed) { if ((held > 0i64) && (held >= running)) { held = held - 1i64; back = 1i64; } },
+        (TokenEvent.JobEnded)    {
+            if (running > 0i64) {
+                running = running - 1i64;
+                if (held > 0i64) { held = held - 1i64; back = 1i64; }
+            }
+        },
+        (TokenEvent.Stop)        {
+            // Keep what the running jobs need, and no more.
+            int64:need = 0i64;
+            if (running > 1i64) { need = running - 1i64; }
+            if (held > need) { back = held - need; held = need; }
+        }
+    }
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: held, running: running }, give_back: back };
+};

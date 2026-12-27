@@ -1,0 +1,14 @@
+// What's remembered about a target that was built (doc 02 section 4).
+mod:graph_nodes;
+
+pub struct:PathDigest = { string:path; string:digest; };   // the digest is 32 bytes, not hex
+
+pub struct:TraceRecord = {
+    string:target;               // the first declared output
+    string:recipe;               // digests, 32 bytes each
+    string:environment;
+    string:tools;
+    List<PathDigest>:inputs;     // in the order of the rule
+    List<PathDigest>:outputs;    // in the order of the rule
+    int64:millis;
+};

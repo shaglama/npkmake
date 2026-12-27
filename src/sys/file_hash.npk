@@ -1,0 +1,46 @@
+// The digest of a file, read so that a file that changes meanwhile is noticed
+// (doc 02 section 2). This version reads a file whole; WP-07 reads it in pieces.
+mod:file_hash;
+
+use "../../.nitpick/lib/nhash.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../base/text.npk".*;
+use "./sys_ext.npk".*;
+
+pub enum:HashState = { Done; Missing; Directory; Unsteady; Unreadable; };
+
+pub struct:FileDigest = { HashState:state; string:digest; StatStamp:stamp; };
+
+func:nothing = FileDigest(HashState:s) never fails {
+    pass FileDigest{ state: s, digest: "", stamp: raw stamp_none() };
+};
+
+pub func:digest_of = string(string:data) never fails {
+    // `sha256_bytes` takes storage it could write to, so it gets a copy.
+    wild int8->:b = alloc(data.len + 1i64);
+    discard(mcpy(b, data.ptr, data.len));
+    string:d = raw sha256_bytes(b, data.len);
+    dalloc(b);
+    pass d;
+};
+
+pub func:file_digest = FileDigest(string:path) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass (raw nothing(HashState.Unreadable)); }
+    for (int64:try in 0i64...4i64) {
+        Stat:before = raw sx_stat(path);
+        if (before.found == Found.No)      { pass (raw nothing(HashState.Missing)); }
+        if (before.found == Found.Unknown) { pass (raw nothing(HashState.Unreadable)); }
+        if (raw is_directory(before.stamp)) { pass (raw nothing(HashState.Directory)); }
+        if (!(raw is_regular(before.stamp))) { pass (raw nothing(HashState.Unreadable)); }
+        Result<string>:data = read_file(cp.value);
+        if (data.is_error) { pass (raw nothing(HashState.Unreadable)); }
+        Stat:after = raw sx_stat(path);
+        if (after.found == Found.Yes) {
+            if (raw stamp_same(before.stamp, after.stamp)) {
+                pass FileDigest{ state: HashState.Done, digest: raw digest_of(data.value), stamp: after.stamp };
+            }
+        }
+    }
+    pass (raw nothing(HashState.Unsteady));
+};
