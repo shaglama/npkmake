@@ -11,7 +11,7 @@
 - **Stage 4 (`WP-24`..`WP-30`)**: The jobserver, parallel jobs, output, signals, reports, proofs.
 - **Stage 5 (`WP-32`, `WP-33`)**: The large comparisons, faults, damaged input and the rungs.
 
-**First release, 0.1.0.** `Npkfile` and `gnu` mode, parallel jobs with the jobserver, `hash` mode with early cutoff, rung 1, the first four projects of rung 3, and rung 4. Then, each by itself: the rest of rung 3, rung 2, rung 5, rung 6. This cut is a proposal (§5).
+**First release, 0.1.0.** `Npkfile` and `gnu` mode, parallel jobs with the jobserver, `hash` mode with early cutoff, rung 1, the first four projects of rung 3, and rung 4. Then, each by itself: the rest of rung 3, rung 5, rung 6. This cut is settled (§5).
 
 `WP-31` writes the first, small version of each file it needs. After `AT-25` each file belongs to the package that the table names.
 
@@ -75,7 +75,7 @@ A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. W
 | `AT-11` | 3 | The rule search, with the longer stem that wins; chains; intermediate files; cycles of 1, 2 and 50 in both modes; 100,000 nodes in a line. | GNU Make 4.4.1; graphs made with a known cycle |
 | `AT-12` | 3 | The fixtures of doc 02 §2 and §4: old `mtime` put back, recent stamps, a stop after each step of the commit, two builds at once, the 64-byte file. | Known answers in doc 02 |
 | `AT-13` | 3 | Each row of doc 04 §3's table with a serial run. | The model |
-| `AT-14` | 5 | Rung 5. | `npkg`'s manifest; waits for §5 |
+| `AT-14` | 5 | Rung 5. | `npkg`'s manifest; waits for `npkg` (§5) |
 | `AT-15` | 4 | Doc 03 §3.1 and §3.3; `-l` with a fake `/proc/loadavg`. | Known answers; the jobs' record |
 | `AT-16` | 4 | 8 jobs that write long lines in pieces: each job's text in one piece and whole; one job with 100 MiB; two sub-makes at once. | The text that each job was told to write |
 | `AT-17` | 4 | Rung 4, and the cases at the end of doc 03 §3. | GNU Make 4.4.1; the jobs' record |
@@ -85,7 +85,7 @@ A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. W
 | `AT-21` | 5 | Rung 1. The time of a run without work is measured on a named machine and written down; 10 ms for 1,000 files is a goal and not a condition. | Doc 04 §5 |
 | `AT-22` | 5 | 500 scenarios against GNU Make, the model's table with `-j8`, and all planted faults found. | GNU Make 4.4.1; the model |
 | `AT-23` | 5 | 100,000 changed inputs within their limits, none with exit 3. | Limits of doc 04 §4 |
-| `AT-24` | 5 | Rungs 2, 3 and 6, each reported by itself. | Doc 04 §5 |
+| `AT-24` | 5 | Rungs 3 and 6, each reported by itself. | Doc 04 §5 |
 | `AT-25` | 0 | **The thin path** (§1), its five runs. | Files, exit codes and the jobs' record |
 | `AT-26` | 3 | The cache with a fake solver: an answer too few, a word it doesn't know, a kill, other options, a changed entry, no files. Then the pinned Z3 on 50 files, asked twice. | The fake's script; Z3 asked without the cache |
 | `AT-27` | 1 | A job that prints its signal mask, signal actions, group, descriptors, directory and environment; a program that doesn't exist; 64 at once and the 65th; an inherited pipe on 3 and 4 that arrives unharmed. | Known answers in doc 03 §2 |
@@ -101,14 +101,16 @@ A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. W
 
 So four can work at the same time at most (A, B, C's `Npkfile`, the corpus), and later two or three.
 
-## 5. Open points
+## 5. Questions that were settled
 
-| | Question | Proposal |
+Nothing is open at present. These four were, and the answers bind the rest of the plan.
+
+| | Question | Answer |
 | :--- | :--- | :--- |
 | 1 | Is 0.1.0 the cut in §1? | Yes. It's of use without the other three tools and without proofs. |
-| 2 | Who writes the manifest for a program outside Nitpick's tree (doc 02 §5.2)? | `npkg`, with an entry and an output path given. `npkmake` caches the solver's answers and never writes a verdict. Until then rung 5 waits and `elide = true` is an error. |
-| 3 | Can `npkc` write a depfile with the source files it read? | It should, in Make's form. Until then `npk_binary` depends on all `.npk` files below its directories, which is safe and does too much. |
-| 4 | Where are the source, input recording and digest procedure of *noom* pinned? | Name a public commit, or take out rung 2. |
+| 2 | Who writes the manifest for a program outside Nitpick's tree (doc 02 §5.2)? | `npkg`, given an entry file and an output path. `npkmake` caches the solver's answers and never writes a verdict. Until `npkg` can do it, rung 5 waits and `elide = true` is an error. |
+| 3 | Can `npkc` write a depfile with the source files it read? | Not at Nitpick `2ab8d2c4`. So `npk_binary` depends on all `.npk` files below its directories, which is safe and does too much. No package may assume a depfile until the compiler has one. |
+| 4 | Where are the source, input recording and digest procedure of *noom* pinned? | Nowhere public yet, so rung 2 is out. It can come back with a public commit. |
 
 ## 6. The seed
 

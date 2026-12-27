@@ -53,9 +53,9 @@ STRING   = '"' { char | '\"' | '\\' | '\n' | '\t' | "${" NAME "}" } '"' ;
 
 ### 1.3 `npk_binary`
 
-It becomes three ordinary nodes: `npkc entry -o X.ll`, `llc` to `X.o`, and the link with `npkrt.o`. Their command lines are those in Nitpick's build reference for the pinned release. **Which source files count** is a question the compiler must answer, because an `.npk` file names others. Until `npkc` can write a depfile, the inputs are every `*.npk` file below the entry's directory and below the directories in `tools`. That's more than needed and never too little; early cutoff keeps the cost to one compile.
+It becomes three ordinary nodes: `npkc entry -o X.ll`, `llc` to `X.o`, and the link with `npkrt.o`. Their command lines are those in Nitpick's build reference for the pinned release. **Which source files count** is a question the compiler must answer, because an `.npk` file names others. The pinned `npkc` can't write a depfile, and nothing here is built as if it could. So the inputs are every `*.npk` file below the entry's directory and below the directories in `tools`. That's more than needed and never too little; early cutoff keeps the cost to one compile.
 
-With `elide = true` the nodes of doc 02 §5 stand before the first one. Until that open point is settled, `elide = true` is an error that says so.
+With `elide = true` the nodes of doc 02 §5 stand before the first one. Until `npkg` can write a manifest for a program outside Nitpick's tree, `elide = true` is an error that says so.
 
 ## 2. The `Makefile` frontend
 

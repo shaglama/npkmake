@@ -1,4 +1,4 @@
-# 04 — `npkmake` Verification Oracles & 6-Rung Trophy Ladder
+# 04 — `npkmake` Verification Oracles & 5-Rung Trophy Ladder
 
 ## 1. Proofs
 
@@ -60,15 +60,16 @@ After each: no job left running, no half-made output that a next run would take,
 
 ## 5. The ladder
 
+Five rungs, numbered 1 and 3 to 6. Number 2 was *noom*, which has no public commit to pin; it's out until there is one, and the others keep their numbers.
+
 Each rung stands by itself, with its own inputs pinned by commit or SHA-256 in `tests/corpus/pins.toml` and kept so that the run needs no network. For each project the file says which target is built, with which command, and which of the project's own tests must pass.
 
 | Rung | Target | What Must Pass |
 | :---: | :--- | :--- |
 | **Rung 1** | **`npkmake` builds itself** | From an `Npkfile`, with the pinned `npkc` and LLVM. The second run starts no process. A changed comment starts the compile and, if the object is unchanged, not the link. The program that it built builds it again with the same bytes. |
-| **Rung 2** | ***noom*** | `npkmake -j4` builds its variants and the test run gives the published digest. It waits for a public source and its input recording (doc 05 §5). GCC and Clang are among its compilers, so it has no part in rung 6. |
 | **Rung 3** | **Makefiles from the world** | First `lua`, `lz4`, `xxhash`, `qoi`; then `zlib`, `libtommath`, `chibicc` with its own stages. In `gnu` mode, with `MAKE=npkmake -j4`, the same commands as GNU Make and the projects' own tests. |
 | **Rung 4** | **One jobserver** | GNU Make 4.4.1, `npkmake`, GNU Make in three levels and in each other order, `-j6`: at most 6 jobs at once by the jobs' own record, and 5 tokens at the end. |
-| **Rung 5** | **Programs with proved checks left out** | `npkasm` and `npkld` outside Nitpick's tree, with a manifest that `npkg` wrote and answers from the cache. A changed source leaves out fewer checks until it's proved again, and never a wrong one. Waits for doc 05 §5. |
+| **Rung 5** | **Programs with proved checks left out** | `npkasm` and `npkld` outside Nitpick's tree, with a manifest that `npkg` wrote and answers from the cache. A changed source leaves out fewer checks until it's proved again, and never a wrong one. Waits for `npkg` (doc 02 §5.2). |
 | **Rung 6** | **The four tools** | `npkmake` with `npkc`, `npkcee`, `npkasm` and `npkld` builds the four tools and a list of C programs. |
 
 **Rung 6 in full.** Allowed to run during the build: those four, `npkmake`, `/bin/sh`, and LLVM's `opt` and `llc`, since `npkc` writes LLVM's text form. Not allowed: `make`, `nasm`, `gcc`, `clang`, `as`, `ld`, `ld.lld`. A list of every program started, from the jobs' record and from `PATH` with only the allowed names in it, is the evidence. The first `npkc` and `npkmake` are the pinned ones, built the ordinary way, and are named as such. The rung is a goal for after 0.1.0, because it needs the other three finished.

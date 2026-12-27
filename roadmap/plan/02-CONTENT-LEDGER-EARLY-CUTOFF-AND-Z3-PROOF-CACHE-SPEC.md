@@ -105,7 +105,7 @@ This is how it is in the pinned Nitpick, read from its source:
 
 ### 5.2 Who writes the manifest
 
-Turning the answers into rows takes `npkg`'s rules for kinds, tiers, checks with several contexts and rows without a question. Two programs with those rules can come apart, and then a check is left out that nobody proved. **The proposal is that `npkg` learns to do this for a program outside its tree** (`npkg verify --entry FILE --manifest OUT`, with a hook that asks `npkmake`'s cache for a solver answer), and `npkmake` never writes a verdict itself. This is an open point (doc 05 §5), and `AT-14` waits for it. Everything else in this plan works without it: a program is then built with all its checks.
+Turning the answers into rows takes `npkg`'s rules for kinds, tiers, checks with several contexts and rows without a question. Two programs with those rules can come apart, and then a check is left out that nobody proved. **So `npkg` writes the manifest**, given an entry file and an output path, and `npkmake` never writes a verdict itself (settled, doc 05 §5). `npkg` can't do this yet for a program outside its tree. The form this plan expects is `npkg verify --entry FILE --manifest OUT`, with a hook that asks `npkmake`'s cache for a solver answer; the real one decides. `AT-14` waits for it. Everything else in this plan works without it: a program is then built with all its checks.
 
 ### 5.3 The cache of solver answers
 

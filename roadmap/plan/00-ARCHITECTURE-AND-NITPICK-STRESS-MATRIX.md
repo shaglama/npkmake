@@ -110,4 +110,4 @@ One name for one thing: the digest of a tool is `toolSha256` in reports and `too
 | Sub-makes multiply jobs | 8 times 8 processes | One server for the whole tree |
 | Two writes within one clock step | The second isn't seen | A recent stamp isn't trusted, and `ctime` counts |
 | "Why did that rebuild?" | Guesswork | `--explain` gives the first reason that held |
-| `npkg verify` needs Nitpick's own tree | Programs outside it are built with all checks | Doc 02 §5, once its open point is settled |
+| `npkg verify` needs Nitpick's own tree | Programs outside it are built with all checks | Doc 02 §5, once `npkg` can write a manifest for them |

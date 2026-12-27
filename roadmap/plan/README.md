@@ -15,8 +15,8 @@ It can also keep the solver's answers for Nitpick programs, so that proving a pr
 | [`01-NPKFILE-MAKEFILE-FRONTEND-AND-VARIABLE-ENGINE-SPEC.md`](./01-NPKFILE-MAKEFILE-FRONTEND-AND-VARIABLE-ENGINE-SPEC.md) | The `Npkfile` with its grammar; for Makefiles the variables, 37 functions, rules, the search for a pattern rule, text; depfiles. |
 | [`02-CONTENT-LEDGER-EARLY-CUTOFF-AND-Z3-PROOF-CACHE-SPEC.md`](./02-CONTENT-LEDGER-EARLY-CUTOFF-AND-Z3-PROOF-CACHE-SPEC.md) | The promise, when a stamp may be trusted, what decides that a target runs, the state file's bytes and commit, solver answers. |
 | [`03-PARALLEL-SCHEDULER-AND-POSIX-JOBSERVER-SPEC.md`](./03-PARALLEL-SCHEDULER-AND-POSIX-JOBSERVER-SPEC.md) | Order and cycles, how a job starts, the jobserver, signals and cleaning up, output, the trace. |
-| [`04-VERIFICATION-ORACLES-AND-TARGET-LADDER.md`](./04-VERIFICATION-ORACLES-AND-TARGET-LADDER.md) | Proofs and what they cover, comparison with GNU Make, the model for `hash` mode, faults, and the **6-rung ladder**. |
-| [`05-MASTER-PARALLEL-EXECUTION-PLAN.md`](./05-MASTER-PARALLEL-EXECUTION-PLAN.md) | Stages, **36 work packages**, 27 gates with their answers, who waits for whom, and the open points. |
+| [`04-VERIFICATION-ORACLES-AND-TARGET-LADDER.md`](./04-VERIFICATION-ORACLES-AND-TARGET-LADDER.md) | Proofs and what they cover, comparison with GNU Make, the model for `hash` mode, faults, and the **5-rung ladder**. |
+| [`05-MASTER-PARALLEL-EXECUTION-PLAN.md`](./05-MASTER-PARALLEL-EXECUTION-PLAN.md) | Stages, **36 work packages**, 27 gates with their answers, who waits for whom, and the questions that were settled. |
 | [`npkmake-contracts.schema.json`](./npkmake-contracts.schema.json) | JSON Schema (2020-12) with four entry points: `ExplainReportV1`, `GraphReportV1`, `ChromeTraceV1` and `WorkspaceConfigV1`. |
 | [`npkmake-workspace.toml`](./npkmake-workspace.toml) | Reference TOML 1.0 toolchain & scheduler configuration (`llvm = "20.1.8"`, `z3 = "4.16.0"`). |
 
