@@ -18,7 +18,7 @@
 **Stage 0 as it was built.** What the plan left open, and what changed while building:
 
 - **How a tool is pinned.** Nitpick by its commit and by the digest of `npkc.ll`, the compiler's own text form, which is the same on every machine with the same LLVM release. LLVM and NIKOS by their version, since two builds of one release have different bytes. LLVM is looked for in `LLVM_BIN` only, and NIKOS in `NIKOS_BIN`.
-- **What `AT-02` covers.** NIKOS 2.5.2 doesn't finish the four nested loops of the seed's `check_grid`, so that function is run and not analyzed. The step inside it is analyzed with all its numbers unknown. The analysis for uninitialized values shows what was reached, and its warnings don't count: it takes the result of each addition with an overflow check for uninitialized.
+- **What `AT-02` covers.** Every function of the seed but `main`, and one step of the token counts again with all its numbers unknown. NIKOS 2.5.2 can't read the compiler's text form as it is; three passes of LLVM bring it into shape first (`tests/run.py`). The analysis for uninitialized values shows what was reached, and its warnings don't count: it takes the result of each addition with an overflow check for uninitialized.
 - **What's in the thin path** besides the five runs: `let`, several outputs, `tools`, `default`, `-B` and `--explain`, the commit with its lock and merge, and the reader that trusts no byte of the state file. The rest of the `Npkfile` grammar is refused by name.
 - **Small files of the later packages** that `WP-31` wrote: `src/base/text.npk`, `src/sys/sys_ext.npk`, `src/sys/file_hash.npk`, `src/parse/npkfile.npk`, `src/graph/topo.npk`, `src/cache/key.npk`, `serialize.npk` and `state.npk`, and `src/sched/scheduler.npk`.
 - **Planted faults** begin here: `tests/planted.py` has 30, and the tests find each.
@@ -71,7 +71,7 @@ A gate counts from the stage it names. "GNU Make 4.4.1" is the pinned program. W
 | Gate | From | Passes when | Where the answer comes from |
 | :--- | :---: | :--- | :--- |
 | `AT-01` | 0 | The builder, run twice in two directories, gives the same seed program. It prints exactly what §6 says and exits 0, built with `-O0` and with `-O2`. | Pinned tools; expected text in the repository |
-| `AT-02` | 0 | NIKOS ran and ended well, reached each function that `tests/run.py` lists, did checks there and gave 0 warnings. If it can't run, the gate fails. The functions left out are named with the reason. | NIKOS's own database |
+| `AT-02` | 0 | NIKOS ran and ended well, reached each function that `tests/run.py` lists, did checks there and gave 0 warnings. If it can't run, the gate fails. | NIKOS's own database |
 | `AT-03` | 1 | 200 command lines and `MAKEFLAGS` values, both directions; the last server wins; negative descriptors; `--` and values with spaces and `$`. | GNU Make 4.4.1, through a Makefile that prints `MAKEFLAGS` |
 | `AT-04` | 1 | Each call of doc 00 §1 with a success and an error; `statx` with a missing field; SHA-256 of NIST's vectors and of a file over 4 GiB. | Linux; NIST; `sha256sum` |
 | `AT-05` | 1 | Every operator with every flavor and origin; `!=` is recursive; `MAKE` can be overridden; a variable that names itself. | GNU Make 4.4.1 |

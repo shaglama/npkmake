@@ -36,14 +36,15 @@ ANALYSES = ["boa", "dbz", "nullity", "prover", "sio", "shc", "fca"]
 # Nitpick's compiler refuses a binding that has no value.
 REACH = "uva"
 UVA_ID = 5   # its number in the analyzer's own database
-# Where the analysis begins, and what it has to reach from there. `token_case`
-# takes its four numbers unknown, so it stands for all of them. `check_grid`
-# and `main` aren't analyzed: the first is four loops in each other around
-# `token_case`, which NIKOS 2.5.2 doesn't finish, and it's run instead.
+# Where the analysis begins, and what it has to reach from there. The first is
+# the whole seed but for `main`. `token_case` takes its four numbers unknown, so
+# it stands for all of them; `reason_name` has no caller in the seed.
 ENTRIES = {
-    "npkmake_seed.check_stamps": ["dag_spec.stamp_same", "npkmake_seed.base"],
-    "npkmake_seed.check_reasons": ["dag_spec.decide", "dag_spec.must_run", "npkmake_seed.quiet"],
-    "npkmake_seed.check_tokens": ["dag_spec.tokens_valid", "dag_spec.tokens_can_start", "dag_spec.tokens_step"],
+    "npkmake_seed.check_all": [
+        "npkmake_seed.check_stamps", "npkmake_seed.base", "dag_spec.stamp_same",
+        "npkmake_seed.check_reasons", "npkmake_seed.quiet", "dag_spec.decide", "dag_spec.must_run",
+        "npkmake_seed.check_tokens", "dag_spec.tokens_can_start",
+        "npkmake_seed.check_grid", "npkmake_seed.event_of", "dag_spec.tokens_valid", "dag_spec.tokens_step"],
     "npkmake_seed.token_case": ["dag_spec.tokens_valid", "dag_spec.tokens_step", "npkmake_seed.event_of"],
     "dag_spec.reason_name": [],
 }

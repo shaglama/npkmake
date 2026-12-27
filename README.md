@@ -79,7 +79,7 @@ What was built is recorded in `.npkmake/state`. The file is replaced in one step
 | Gate | |
 | :--- | :--- |
 | `AT-01` | The builder gives the same program from two directories, and the seed prints its exact line at `-O0` and `-O2`. |
-| `AT-02` | NIKOS reaches the listed functions of the seed and warns of nothing. It covers the decisions in `src/contracts/dag_spec.npk` and not the rest of the program. |
+| `AT-02` | NIKOS reaches every function of the seed but `main` and warns of nothing. It covers the decisions in `src/contracts/dag_spec.npk` and not the rest of the program. |
 | `AT-25` | The thin path's five runs. Around them: each reason to run, each message, the state file read by a second program written from the specification, damaged state files, 1,500 damaged `Npkfile`s, six builds at once, and a kill in the middle of a recipe. What ran is taken from the jobs' own record. |
 
 Not done: no part is proved with a solver yet, nothing was run on another machine than Ubuntu 24.04, and nobody but its author has reviewed the code.
