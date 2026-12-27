@@ -24,6 +24,8 @@ rule "gen/table.h" : ["tools/gen.py", "data/table.txt"] {
 rule "test" : ["build/hello"] @phony {
     shell "./build/hello | cmp - tests/hello.expected"
 }
+
+default ["build/hello"]
 ```
 
 ### 1.2 Grammar
@@ -38,17 +40,21 @@ binary   = "npk_binary" STRING "{" { attr } "}" ;
 attr     = NAME "=" expr ;
 step     = "run" strlist | "shell" STRING ;
 expr     = term { "+" term } ;           (* joins two strings, or two lists *)
-term     = STRING | NAME | strlist | "glob" "(" STRING ")" | "env" "(" STRING ")" ;
+term     = STRING | NAME | strlist | "glob" "(" STRING ")" | "env" "(" STRING ")" | "true" | "false" ;
 strlist  = "[" [ expr { "," expr } [ "," ] ] "]" ;
-STRING   = '"' { char | '\"' | '\\' | '\n' | '\t' | "${" NAME "}" } '"' ;
+STRING   = '"' { char | '\"' | '\\' | '\n' | '\t' | '\$' | "${" NAME "}" } '"' ;
 ```
 
 - White space and `#` comments may stand between any two tokens. A newline has no meaning.
+- In a string `${NAME}` is the value of a `let`. `\$` is a plain `$`, so `"echo \${HOME}"` hands `${HOME}` to the shell. A `$` that isn't before `{` is itself. A backslash before any other character is an error.
+- `default` names the goals when the command line names none, and may stand once. Without it the first `rule` or `npk_binary` in the file is the goal.
+- An output that two rules name is an error (`NPKMAKE-GRAPH-002`).
 - A name is given a value once, before it's used. There's no recursion, so nothing can loop.
-- `run` starts the program with exactly these arguments and no shell. `shell` gives the text to `/bin/sh -e -c`. Steps of a rule run in order and stop at the first failure.
-- Attributes of a rule: `tools`, `env` (names passed on), `depfile`, `order_only`, `cwd`. An unknown attribute is an error.
+- `run` starts the program with exactly these arguments and no shell. A program's name with a `/` in it is a path from the rule's directory; one without is looked up in the `PATH` that the recipe gets. `shell` gives the text to `/bin/sh -e -c`. Steps of a rule run in order and stop at the first failure.
+- Attributes of a rule: `tools`, `env` (names passed on), `depfile`, `order_only`, `cwd`, `outside` (`true` or `false`). An unknown attribute is an error, and so is a value of the wrong kind.
 - `glob` takes `*`, `?` and `[...]` within one path part, and `**` for any number of them. Its result is sorted as bytes, and each name occurs once. Names that start with `.` need the pattern to say so.
 - `env("X")` reads a variable while the file is read and records it: the rules that use the value change with it.
+- The directory that an output lies in is made before the recipe runs, as the example needs in a fresh clone.
 - A path is relative to the `Npkfile`'s directory. A path outside it is allowed as an input or a tool, and an error as an output unless the rule has `outside = true`.
 
 ### 1.3 `npk_binary`
@@ -61,7 +67,7 @@ With `elide = true` the nodes of doc 02 §5 stand before the first one. Until `n
 
 **The reference is GNU Make 4.4.1** as a pinned program, and POSIX 2024 where `--posix` is given. "Compatible" means the subset in this section, and what's outside is **refused by name** with the line, and never skipped.
 
-Before the parser is written, `WP-12` counts which features the pinned corpus (doc 04 §3) uses. The lists here are the starting point, and a feature that the corpus needs is added to them first.
+Before the parser is written, `WP-35` counts which features the pinned corpus (doc 04 §5) uses. The lists here are the starting point, and a feature that the corpus needs is added to them first.
 
 ### 2.1 Variables
 

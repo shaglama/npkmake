@@ -51,7 +51,9 @@ Otherwise the reason is `UpToDate`. `EarlyCutoffHit` is printed instead when som
 
 **Early cutoff** needs no more rules than that. If `foo.o` is rebuilt to the same bytes, the key of the program that links it is what it was, and the link doesn't run. If another input of the link changed too, it runs.
 
-**The key's parts.** Each is a digest over length-prefixed fields, so that no two lists have one encoding.
+**After the recipe.** Each declared output that isn't phony must be there. One that's missing fails the target (`NPKMAKE-RECIPE-002`, exit 1) though the recipe ended with 0, and no trace is written: otherwise what depends on it would run, or be called up to date, without it.
+
+**The key's parts.** Each is a digest over length-prefixed fields, so that no two lists have one encoding. A field is its length as `u64` little-endian and then its bytes, and a list is a field with its count as `u64` before its members. The digest is SHA-256 over the fields in order, the first of them the part's name in lower case (`recipe`, `environment`, `tools`).
 
 | Part | Content |
 | :--- | :--- |
@@ -84,7 +86,22 @@ A shell line can call anything, and reading it doesn't tell what. So for a shell
 | 32.. | records, sorted by target name as bytes |
 | last 32 | SHA-256 of everything before it |
 
-A record is its length (`u32`) and then fields, each a one-byte tag, a `u32` length and its bytes, in ascending tag order. Limits: a field 16 MiB, a record 64 MiB, the file 4 GiB. A length is tested against the bytes that remain before anything is allocated. **Known answer:** the file without records is 64 bytes: the header with zero payload and count, then the digest of those 32 bytes. The package writes it out in hex, and a reader in another language reads it.
+A record is its length (`u32`) and then fields, each a one-byte tag, a `u32` length and its bytes, in ascending tag order. The fields:
+
+| Tag | Field | Bytes |
+| :---: | :--- | :--- |
+| 1 | Target | the first declared output, as the file names it. Records are sorted by this. |
+| 2 | Recipe | digest, 32 |
+| 3 | Environment | digest, 32 |
+| 4 | Tools | digest, 32 |
+| 5 | Inputs | a list, in the order of the rule |
+| 6 | Outputs | a list, in the order of the rule |
+| 7 | Discovered inputs | a list, sorted by path; left out when the rule has no depfile |
+| 8 | Duration | `u64`, milliseconds the recipe took |
+
+A list is a `u32` count, and for each member a `u32` length, the path's bytes and 32 bytes of SHA-256. Tags 1 to 6 and 8 must be there. A tag that isn't in this table makes the file unusable, as does a byte left over in a field, a record or the file. A phony target has no record. Stamps (§2) get a tag and a new format version when they're built (`WP-21`); until then every file is hashed each time.
+
+Limits: a field 16 MiB, a record 64 MiB, the file 4 GiB. A length is tested against the bytes that remain before anything is allocated. **Known answer:** the file without records is 64 bytes: the header with zero payload and count, then the digest of those 32 bytes. The package writes it out in hex, and a reader in another language reads it.
 
 - **A file that can't be used** (short, wrong digest, other version, out of order) is set aside with a warning, and everything counts as `NoRecord`. It's never half used.
 - **Commit:** write `.npkmake/state.tmp.<pid>`, `fsync` it, `rename` it over the state file, `fsync` the directory. After a crash there's the old file or the new one, whole. A record is added only after its outputs were hashed, so a crash in the middle of a recipe leaves the old record, and `OutputChanged` finds the half-written file.
