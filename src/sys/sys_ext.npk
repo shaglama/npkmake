@@ -28,6 +28,7 @@ func:NR_FSYNC = int64() never fails  { pass 74i64; };
 func:NR_RENAME = int64() never fails { pass 82i64; };
 func:NR_MKDIR = int64() never fails  { pass 83i64; };
 func:NR_UNLINK = int64() never fails { pass 87i64; };
+func:NR_CLOCK_GETTIME = int64() never fails { pass 228i64; };
 func:NR_STATX = int64() never fails  { pass 332i64; };
 
 // type, mode, mtime, ctime, inode, size
@@ -98,6 +99,33 @@ pub func:is_regular = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) 
 pub func:is_symlink = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 40960u32); };
 pub func:is_fifo = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 4096u32); };
 pub func:is_directory = bool(StatStamp:s) never fails { pass ((s.mode & 61440u32) == 16384u32); };
+
+func:clock = Moment(int64:which) never fails {
+    wild int8->:b = calloc(1i64, 16i64);
+    Result<int64>:r = sys(raw NR_CLOCK_GETTIME(), which, b);
+    if (r.is_error) { }        // it can't fail; if it did, nothing would be older than 0
+    Moment:m = Moment{ sec: <-(#ptr_add<int64>(b, 0i64)), nsec: (<-(#ptr_add<int64>(b, 1i64))) =>! uint32 };
+    dalloc(b);
+    pass m;
+};
+
+// CLOCK_REALTIME_COARSE, from which the kernel takes a file's times. It goes in
+// steps of some milliseconds. Since Linux 6.13 a file may also get the exact
+// time, which is ahead of it by up to a step.
+pub func:sx_now = Moment() never fails { pass (raw clock(5i64)); };
+
+// Waits until that clock has passed the exact time, one or two steps. What was
+// written before has an earlier time than what's written after.
+pub func:sx_next_step = NIL() never fails {
+    Moment:from = raw clock(0i64);
+    for (int64:i in 0i64...100i64) {
+        Moment:m = raw sx_now();
+        if ((m.sec > from.sec) || ((m.sec == from.sec) && (m.nsec > from.nsec))) { pass NIL; }
+        Result<List<int64>>:r = sx_poll(raw list_init::<int64>(1i64), 1i64);
+        if (r.is_error) { }
+    }
+    pass NIL;
+};
 
 pub func:sx_executable = bool(string:path) never fails {
     Stat:st = raw sx_stat(path);

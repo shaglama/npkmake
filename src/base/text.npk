@@ -134,6 +134,27 @@ pub func:p_clean = string(string:p) never fails {
     pass (raw buf_take(@b));
 };
 
+// The absolute name `p` without its `..`, each of which takes the part before
+// it away. A symbolic link can make that another file, so the caller looks.
+pub func:p_flat = string(string:p) never fails {
+    List<string>:parts = raw list_init::<string>(8i64);
+    int64:from = 0i64;
+    for (int64:i in 0i64..p.len) {
+        bool:cut = (i == p.len);
+        if (!cut) { cut = (p.ptr[i] == 47u8); }
+        if (!cut) { continue; }
+        string:w = raw t_slice(p, from, i);
+        from = i + 1i64;
+        if ((w.len == 0i64) || (raw t_eq(w, "."))) { continue; }
+        if (raw t_eq(w, "..")) { if (parts.count > 0i64) { discard(raw list_pop(@parts)); } continue; }
+        drop l_push(@parts, w);
+    }
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...parts.count) { drop buf_byte(@b, 47u8); drop buf_str(@b, raw l_view(parts, i)); }
+    if (parts.count == 0i64) { drop buf_byte(@b, 47u8); }
+    pass (raw buf_take(@b));
+};
+
 // "" when there's no slash.
 pub func:p_dir = string(string:p) never fails {
     int64:i = p.len;

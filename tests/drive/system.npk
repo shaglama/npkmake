@@ -7,6 +7,7 @@ use "../../src/base/text.npk".*;
 use "../../src/sys/file_hash.npk".*;
 use "../../src/sys/launch.npk".*;
 use "../../src/sys/path_tool_hash.npk".*;
+use "../../src/sys/stamps.npk".*;
 use "../../src/sys/sys_ext.npk".*;
 
 func:line = NIL(string:name, string:value) never fails {
@@ -196,7 +197,7 @@ func:main = int32(cstring[]:argv) {
     if (argv.len < 3i64) { exit 2i32; }
     string:a = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
     if (raw t_eq(what, "file"))  { drop shown(raw file_digest(a)); exit 0i32; }
-    if (raw t_eq(what, "tree"))  { drop shown(raw tree_digest(a)); exit 0i32; }
+    if (raw t_eq(what, "tree"))  { Stamps:none = raw stamps_init(); drop shown(raw tree_digest(@none, a)); exit 0i32; }
     if (raw t_eq(what, "names")) { drop shown(raw names_digest(a)); exit 0i32; }
     if (raw t_eq(what, "text"))  { drop line("done", raw hex(raw digest_of(a))); exit 0i32; }
     if (argv.len < 4i64) { exit 2i32; }

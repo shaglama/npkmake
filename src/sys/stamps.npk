@@ -1,0 +1,60 @@
+// The digests of files that haven't changed since they were read (doc 02
+// section 2). A stamp only saves the reading: it must never call a file
+// unchanged that isn't.
+mod:stamps;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/strpool.npk".*;
+use "./file_hash.npk".*;
+use "./sys_ext.npk".*;
+
+pub struct:Stamped = { bool:have; StatStamp:stamp; string:digest; };
+
+pub struct:Stamps = {
+    Pool:names;
+    List<Stamped>:files;     // by a name's number
+    bool:changed;            // there's something to write
+};
+
+pub func:stamps_init = Stamps() never fails {
+    Stamps:t = Stamps{ names: raw pool_init(), files: raw list_init::<Stamped>(16i64), changed: false };
+    drop list_push(@t.files, Stamped{ have: false, stamp: raw stamp_none(), digest: "" });
+    pass t;
+};
+
+pub func:stamps_put = NIL(Stamps->:t, string:path, StatStamp:stamp, string:digest) never fails {
+    StrId:s = raw pool_add(@t.names, path);
+    Stamped:e = Stamped{ have: true, stamp: stamp, digest: raw t_copy(digest) };
+    if (s.i == t.files.count) { drop list_push(@t.files, move(e)); pass NIL; }
+    t.files[s.i] = move(e);
+    pass NIL;
+};
+
+// A file's digest, from its stamp or by reading it. A stamp whose times are
+// less than 2 seconds old isn't kept: a later write could leave the same ones.
+pub func:digest_by_stamp = FileDigest(Stamps->:t, string:path) never fails {
+    StrId:s = raw pool_find(@t.names, path);
+    if (s.i > 0i64) {
+        if (t.files[s.i].have) {
+            Stat:now = raw sx_stat(path);
+            if (now.found == Found.Yes) {
+                if (raw stamp_same(now.stamp, t.files[s.i].stamp)) {
+                    pass FileDigest{ state: HashState.Done, stamp: now.stamp,
+                                     digest: raw t_copy(string_from_bytes(t.files[s.i].digest.ptr, t.files[s.i].digest.len)) };
+                }
+            }
+        }
+    }
+    FileDigest:d = raw file_digest(path);
+    bool:keep = (d.state == HashState.Done);
+    if (keep) { keep = raw stamp_settled(d.stamp, raw sx_now()); }
+    if (keep) {
+        drop stamps_put(t, path, d.stamp, string_from_bytes(d.digest.ptr, d.digest.len));
+        t.changed = true;
+    } else {
+        if (s.i > 0i64) { if (t.files[s.i].have) { t.files[s.i].have = false; t.changed = true; } }
+    }
+    pass d;
+};

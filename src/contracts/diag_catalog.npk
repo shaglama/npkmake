@@ -15,12 +15,15 @@ pub enum:Diag = {
     Name;            // PARSE-003
     NoRule;          // GRAPH-001
     TwoRules;        // GRAPH-002
+    EdgeMissing;     // GRAPH-003
     NoGoal;          // GRAPH-004
     Cycle;           // DAG-001
     RecipeFailed;    // RECIPE-001
     OutputNotMade;   // RECIPE-002
     ProgramMissing;  // RECIPE-003
     CannotRun;       // RECIPE-004
+    DepfileBad;      // RECIPE-005
+    InputMoved;      // RECIPE-006  a warning
     StateUnusable;   // STATE-001  a warning
     StateWrite;      // STATE-002
     FileUnsteady;    // STATE-004
@@ -36,12 +39,15 @@ pub func:diag_code = string(Diag:d) never fails {
         (Diag.Name)           { pass "NPKMAKE-PARSE-003"; },
         (Diag.NoRule)         { pass "NPKMAKE-GRAPH-001"; },
         (Diag.TwoRules)       { pass "NPKMAKE-GRAPH-002"; },
+        (Diag.EdgeMissing)    { pass "NPKMAKE-GRAPH-003"; },
         (Diag.NoGoal)         { pass "NPKMAKE-GRAPH-004"; },
         (Diag.Cycle)          { pass "NPKMAKE-DAG-001"; },
         (Diag.RecipeFailed)   { pass "NPKMAKE-RECIPE-001"; },
         (Diag.OutputNotMade)  { pass "NPKMAKE-RECIPE-002"; },
         (Diag.ProgramMissing) { pass "NPKMAKE-RECIPE-003"; },
         (Diag.CannotRun)      { pass "NPKMAKE-RECIPE-004"; },
+        (Diag.DepfileBad)     { pass "NPKMAKE-RECIPE-005"; },
+        (Diag.InputMoved)     { pass "NPKMAKE-RECIPE-006"; },
         (Diag.StateUnusable)  { pass "NPKMAKE-STATE-001"; },
         (Diag.StateWrite)     { pass "NPKMAKE-STATE-002"; },
         (Diag.FileUnsteady)   { pass "NPKMAKE-STATE-004"; },

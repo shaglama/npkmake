@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Plants faults in a copy of the source, one at a time. The tests have to find each.
 
-    LLVM_BIN=... GNU_MAKE=... tests/planted.py [FILE]
+    LLVM_BIN=... GNU_MAKE=... tests/planted.py [FILE ...]
 
-With a file, like sched/make_run, only its own.
+With files, like sched/make_run, only their own.
 """
 import concurrent.futures
 import os
@@ -27,11 +27,11 @@ FAULTS = [
     ("cache/key", "    drop buf_u64(b, s.len);\n", ""),
     ("cache/key", 'drop put(@b, "tools");', 'drop put(@b, "recipe");'),
     ("cache/state", "List<TraceRecord>:all = raw read_disk(false);", "List<TraceRecord>:all = raw list_init::<TraceRecord>(4i64);"),
-    ("cache/state", "if (s.mine.count == 0i64) { pass true; }", "if (s.mine.count < 99i64) { pass true; }"),
+    ("cache/state", "if (none && (!s.stamps.changed)) { pass true; }", "if (s.mine.count < 99i64) { pass true; }"),
     ("cache/serialize", "if (!(raw t_less(prev, string_from_bytes(t.target.ptr, t.target.len)))) { pass none; }", ""),
-    ("cache/serialize", "raw t_slice(s, body_end, s.len)))) { pass none; }", "raw t_slice(s, body_end, s.len)))) { }"),
+    ("cache/serialize", "raw t_slice(s, body_end, s.len)))) { pass o; }", "raw t_slice(s, body_end, s.len)))) { }"),
     ("cache/serialize", "if ((tag <= last) || (tag > 8i64))", "if (tag > 8i64)"),
-    ("cache/serialize", "if (seen != 382i64) { r.ok = false; }", ""),
+    ("cache/serialize", "if ((seen | 128i64) != 510i64) { r.ok = false; }", ""),
     ("cache/serialize", "(version != 1i64) || ", ""),
     ("cache/serialize", "if (r.at != fend) { r.ok = false; }", ""),
     ("graph/topo", "if (colour[m] == 1i64) {", "if (colour[m] == 3i64) {"),
@@ -42,8 +42,8 @@ FAULTS = [
     ("sched/scheduler", "if (!good) { if (!r.precious) { drop remove_changed(@was); } pass (0i64 - 1i64); }", "if (!good) { pass (0i64 - 1i64); }"),
     ("sched/scheduler", "bool:same = raw stamp_same(now.stamp, was.stamps[i]);", "bool:same = false;"),
     ("sched/scheduler", "if (!made.all_there) {", "if (!made.ok) {"),
-    ("sched/scheduler", "f.outputs_same = raw same_files(store.recs[at].outputs, was.list);", "f.outputs_same = true;"),
-    ("sched/scheduler", "f.env_same = raw t_eq(string_from_bytes(store.recs[at].environment.ptr, store.recs[at].environment.len), d_env);", "f.env_same = true;"),
+    ("sched/scheduler", "seen.outputs_same = raw same_files(store.recs[at].outputs, was.list);", "seen.outputs_same = true;"),
+    ("sched/scheduler", "seen.env_same = raw t_eq(string_from_bytes(store.recs[at].environment.ptr, store.recs[at].environment.len), d_env);", "seen.env_same = true;"),
     ("sched/scheduler", "outputs_exist: was.all_there", "outputs_exist: true"),
     ("sched/scheduler", "good: (e.exited && (e.code == 0i64))", "good: e.exited"),
     ("sched/scheduler", "good: (e.exited && (e.code == 0i64))", "good: (e.code == 0i64) || (!e.exited)"),
@@ -135,7 +135,6 @@ FAULTS = [
     ("sched/scheduler", "if (q.len > 0i64) { drop l_push(@found, q); }", ""),
     ("sched/scheduler", "if ((raw l_find(names, n)) < 0i64) { drop l_push(@names, n); }", ""),
     ("sched/scheduler", "if ((raw sx_stat(a)).found == Found.Yes) { continue; }", "continue;"),
-    ("npkmake", "if (p.file.rules[r].depfile.len == 0i64) { continue; }", "continue;"),
     # running Makefiles: the rule search
     ("graph/instantiate", "if (before.long <= all[at].long) { break; }", "if (before.long < all[at].long) { break; }"),
     ("graph/instantiate", "long: (hi - lo) + from", "long: 0i64"),
@@ -195,6 +194,49 @@ FAULTS = [
     ("eval/expand", "if (v.outgoing > 0i64) { pass (raw started_with(v, raw v_name(v, i))); }", ""),
     ("graph/topo", "if (s.i >= made) { continue; }", "if (s.i > made) { continue; }"),
     ("parse/npkfile", "if (s.i >= maker.count) { drop list_push(@maker, i); continue; }", "if (s.i >= maker.count) { drop list_push(@maker, 0i64); continue; }"),
+    # the files' times
+    ("contracts/dag_spec", "    pass (nsec < now.nsec);", "    pass true;"),
+    ("contracts/dag_spec", "pass (raw long_before(s.ctime_sec, s.ctime_nsec, now));", "pass true;"),
+    ("contracts/dag_spec", "pass (s.ctime_sec >= (since.sec - 2i64));", "pass (s.ctime_sec >= since.sec);"),
+    ("contracts/dag_spec", "pass (s.ctime_nsec >= since.nsec);", "pass (s.ctime_nsec > since.nsec);"),
+    ("sys/stamps", "if (keep) { keep = raw stamp_settled(d.stamp, raw sx_now()); }", ""),
+    ("sys/stamps", "if (raw stamp_same(now.stamp, t.files[s.i].stamp)) {", "if (true) {"),
+    ("npkmake", "raw store_open(s.rehash);", "raw store_open(false);"),
+    # the state file and the stamps
+    ("cache/serialize", "if (!(raw in_order(t.found))) { r.ok = false; }", ""),
+    ("cache/serialize", "if (r.has_depfile) { drop put_field(@b, 7u8, raw list_bytes(r.found)); }", "drop put_field(@b, 7u8, raw list_bytes(r.found));"),
+    ("cache/serialize", "if (!(raw t_less(prev, path))) { pass false; }", ""),
+    ("cache/serialize", "pass ((high << 32i64) | low);", "pass low;"),
+    ("cache/serialize", "if (plen != (body_end - o.r.at)) { o.r.ok = false; }", ""),
+    ("cache/serialize", "if (o.r.at != o.r.stop_at) { pass false; }", ""),
+    ("cache/state", "    drop clear_left();\n", ""),
+    ("cache/state", "    drop read_stamps(@all, false);\n", ""),
+    ("cache/state", "all.files[i].have = ((now.found == Found.Yes) && (raw stamp_same(now.stamp, all.files[i].stamp)));", ""),
+    ("cache/state", "if (lk.is_error) { pass none; }", "if (lk.is_error) { pass false; }"),
+    ("cache/state", "string:tmp = raw tmp_name(raw FILE());", "string:tmp = raw FILE();"),
+    # what a depfile names
+    ("parse/depfile", "drop l_push(@all, raw from_dir(string_from_bytes(x.word.ptr, x.word.len), dir));", "drop l_push(@all, raw p_clean(string_from_bytes(x.word.ptr, x.word.len)));"),
+    ("parse/depfile", "if (raw is_ours(raw from_dir(t, dir), ours, own)) { continue; }", ""),
+    ("parse/depfile", "if (raw is_ours(t, ours, own)) { continue; }", ""),
+    ("parse/npkfile", "if ((!r.outside) && (raw p_leaves(d))) {", "if (false) {"),
+    ("graph/topo", "else { need = raw maker_in(m, raw l_view(f.rules[at].after, i - plain)); }", ""),
+    ("sched/scheduler", "if (raw stamp_same(a.stamp, b.stamp)) { pass short; }", ""),
+    ("sched/scheduler", "if (raw stamp_same(a.stamp, b.stamp)) { pass short; }", "pass short;"),
+    ("sched/scheduler", 'if (raw t_eq(n, "/dev/null")) { continue; }', ""),
+    ("sched/scheduler", "if (((raw l_find(r.inputs, n)) >= 0i64) || ((raw l_find(r.outputs, n)) >= 0i64)) { continue; }", ""),
+    ("sched/scheduler", "if (!before[m]) { pass i; }", ""),
+    ("sched/scheduler", "if (f.rules[m].phony) { continue; }      // it makes no file", ""),
+    ("sched/scheduler", "if (raw listed(seen, d)) { pass true; }", ""),
+    ("sched/scheduler", "    pass (raw listed(store.recs[made].outputs, d));", "    pass false;"),
+    ("sched/scheduler", "&& (raw stamp_settled(last.stamp, began))) {", "&& false) {"),
+    ("sched/scheduler", "if (!now.all_there) {", "if (!now.ok) {"),
+    ("sched/scheduler", "if (!(raw stamp_touched(now.stamps[i], began))) { continue; }", "continue;"),
+    ("sched/scheduler", "if (!store.stepped) { drop sx_next_step(); store.stepped = true; }", ""),
+    ("sched/scheduler", "if (found.moved) { pass 1i64; }", ""),
+    ("sched/scheduler", "    if (!found.ok) {\n        if (!r.precious) { drop remove_changed(@was); }", "    if (!found.ok) {"),
+    ("sched/scheduler", "seen.discovered_same = (store.recs[at].has_depfile == has_dep);", "seen.discovered_same = true;"),
+    ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = raw same_files(store.recs[at].found, looked.list); }", ""),
+    ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, makers, which, last)) < 0i64); }", ""),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -211,7 +253,10 @@ PARSE = [("tests/drive/makefile_.npk", "makefile", "import makefiles as m, remak
          ("tests/drive/npkfile_.npk", "npkfile", "import npkfiles; n, bad, runs = npkfiles.run_all(program, program.parent / 'npkmake', work); assert not bad, bad[0]"),
          ("tests/drive/depfile_.npk", "depfile", "import depfiles, makefiles; n, k, bad = depfiles.run_all(program, makefiles, (program.parent / 'makefile', gnu), work); assert not bad, bad[0]")]
 RUNS = [("src/npkmake.npk", "npkmake", "import makeruns as m; bad = m.run_all(program, gnu, work / 'c', m.CASES) + m.own(program, work / 'o')[1] + m.graphs(program, work / 'g'); assert not bad, bad[0]")]
-CHECKS = {"graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS, "driver/make_main": RUNS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
+HASHES = [("src/npkmake.npk", "npkmake", "import hashes; hashes.run_all(program, work / 'h', 40, False)")]
+CHECKS = {"cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3], "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES,
+          "parse/depfile": PARSE + HASHES, "contracts/dag_spec": THIN + HASHES, "graph/topo": THIN + PARSE[2:3] + HASHES,
+          "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS, "driver/make_main": RUNS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 
 
 def try_one(i):
@@ -249,7 +294,7 @@ def main():
         raise SystemExit("set GNU_MAKE to the program of GNU Make 4.4.1")
     if not os.environ.get("LLVM_BIN"):
         raise SystemExit("set LLVM_BIN to the directory with llc, opt and ld.lld")
-    chosen = [i for i in range(len(FAULTS)) if sys.argv[1:2] in ([], [FAULTS[i][0]])]
+    chosen = [i for i in range(len(FAULTS)) if not sys.argv[1:] or FAULTS[i][0] in sys.argv[1:]]
     found = 0
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         for i, verdict, why in pool.map(try_one, chosen):

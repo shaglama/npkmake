@@ -10,5 +10,7 @@ pub struct:TraceRecord = {
     string:tools;
     List<PathDigest>:inputs;     // in the order of the rule
     List<PathDigest>:outputs;    // in the order of the rule
+    bool:has_depfile;            // the rule names one, so `found` was looked for
+    List<PathDigest>:found;      // what the depfile named besides, sorted by path
     int64:millis;
 };

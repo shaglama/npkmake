@@ -411,6 +411,13 @@ func:check_rule = NIL(Lexer->:x, Rule->:r) never fails {
     for (int64:i in 0i64...r.env.count) {
         if (raw t_has_byte(raw l_view(r.env, i), 61u8)) { drop give_up(x, Diag.Syntax, r.line, "env takes names of variables, without a value"); }
     }
+    if (r.depfile.len == 0i64) { pass NIL; }
+    string:d = raw t_copy(string_from_bytes(r.depfile.ptr, r.depfile.len));
+    if (r.phony) { drop give_up(x, Diag.Syntax, r.line, "a @phony rule leaves nothing behind that a depfile could be for"); }
+    if ((!r.outside) && (raw p_leaves(d))) {
+        drop give_up(x, Diag.Syntax, r.line, string_concat("a depfile has to be below the Npkfile's directory: ", d));
+    }
+    if ((raw l_find(r.inputs, d)) >= 0i64) { drop give_up(x, Diag.Syntax, r.line, string_concat("a recipe writes its depfile, so it can't be an input: ", d)); }
     pass NIL;
 };
 

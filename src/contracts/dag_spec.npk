@@ -63,6 +63,37 @@ pub func:stamp_same = bool(StatStamp:a, StatStamp:b) pure never fails {
     pass true;
 };
 
+// A moment of the clock that files get their times from.
+#[derive(Copy)]
+pub struct:Moment = { int64:sec; uint32:nsec; };
+
+// Is a time more than 2 seconds before `now`? No file system's step is longer.
+func:long_before = bool(int64:sec, uint32:nsec, Moment:now) pure never fails {
+    if (now.sec < 2i64)             { pass false; }
+    if (sec < (now.sec - 2i64))     { pass true; }
+    if (sec > (now.sec - 2i64))     { pass false; }
+    pass (nsec < now.nsec);
+};
+
+// May a stamp that was taken before `now` stand for the file's content? Not
+// when a later write could still get the same times.
+pub func:stamp_settled = bool(StatStamp:s, Moment:now) pure never fails {
+    if (!(raw long_before(s.mtime_sec, s.mtime_nsec, now))) { pass false; }
+    pass (raw long_before(s.ctime_sec, s.ctime_nsec, now));
+};
+
+// May the file have been written at `since` or later? A file system that keeps
+// whole seconds only may be 2 of them behind.
+pub func:stamp_touched = bool(StatStamp:s, Moment:since) pure never fails {
+    if ((s.ctime_nsec == 0u32) && (s.mtime_nsec == 0u32)) {
+        if (since.sec < 2i64) { pass true; }
+        pass (s.ctime_sec >= (since.sec - 2i64));
+    }
+    if (s.ctime_sec > since.sec) { pass true; }
+    if (s.ctime_sec < since.sec) { pass false; }
+    pass (s.ctime_nsec >= since.nsec);
+};
+
 // What was found out about a target when its prerequisites were done.
 #[derive(Copy)]
 pub struct:Facts = {

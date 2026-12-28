@@ -113,9 +113,22 @@ func:next = bool(DepLexer->:x, bool:targets) never fails {
     pass true;
 };
 
+// A name as the build file would say it, when the recipe ran in `dir`.
+func:from_dir = string(string:name, string:dir) never fails {
+    if ((dir.len == 0i64) || (raw t_starts(name, "/"))) { pass (raw p_clean(name)); }
+    pass (raw p_clean(string_concat(string_concat(dir, "/"), name)));
+};
+
+func:is_ours = bool(string:t, List<string>->:ours, string:own) never fails {
+    if (raw t_eq(t, own)) { pass true; }
+    for (int64:k in 0i64...(<-ours).count) { if (raw t_eq(t, string_from_bytes((<-ours)[k].ptr, (<-ours)[k].len))) { pass true; } }
+    pass false;
+};
+
 // Reads the text. `ours` are the rule's outputs, and `own` is the depfile's
-// name, which some rules give as a target too.
-pub func:depfile_parse = Depfile(string:text, List<string>->:ours, string:own) never fails {
+// name, which some rules give as a target too. The names in it start from
+// `dir`, where the recipe ran; a target may also be written as the rule has it.
+pub func:depfile_parse = Depfile(string:text, List<string>->:ours, string:own, string:dir) never fails {
     if (text.len > (raw DEPFILE_LIMIT())) { pass (raw bad_depfile(1i64, "a depfile of more than 64 MiB")); }
     if (raw t_has_byte(text, 0u8)) { pass (raw bad_depfile(1i64, "a NUL byte in a depfile")); }
     DepLexer:x = DepLexer{ src: raw t_copy(text), at: 0i64, line: 1i64, word: "", ends: false };
@@ -136,15 +149,14 @@ pub func:depfile_parse = Depfile(string:text, List<string>->:ours, string:own) n
             pass (raw bad_depfile(line, "a line of a depfile has no colon behind its targets"));
         }
         int64:before = all.count;
-        while (raw next(@x, false)) decreases x.src.len - x.at { drop l_push(@all, raw p_clean(string_from_bytes(x.word.ptr, x.word.len))); }
+        while (raw next(@x, false)) decreases x.src.len - x.at { drop l_push(@all, raw from_dir(string_from_bytes(x.word.ptr, x.word.len), dir)); }
         if (targets.count == 0i64) { pass (raw bad_depfile(line, "a line of a depfile has no target")); }
         // `-MP` writes `header:` with nothing behind it, so that a header may go
         if ((all.count == before) && met) { continue; }
         for (int64:i in 0i64...targets.count) {
             string:t = raw t_copy(raw l_view(targets, i));
-            bool:good = raw t_eq(t, own);
-            for (int64:k in 0i64...(<-ours).count) { if (raw t_eq(t, string_from_bytes((<-ours)[k].ptr, (<-ours)[k].len))) { good = true; } }
-            if (good) { continue; }
+            if (raw is_ours(t, ours, own)) { continue; }
+            if (raw is_ours(raw from_dir(t, dir), ours, own)) { continue; }
             string:m = string_concat(string_concat("a depfile speaks of ", t), ", which its rule doesn't make");
             if (targets.count > 1i64) { m = string_concat(m, "; if that's a part of a name with a space, -MQ writes it so that it can be read back, and -MT doesn't"); }
             pass (raw bad_depfile(line, m));
@@ -161,7 +173,7 @@ pub func:depfile_parse = Depfile(string:text, List<string>->:ours, string:own) n
     pass d;
 };
 
-pub func:depfile_read = Depfile(string:path, List<string>->:ours) never fails {
+pub func:depfile_read = Depfile(string:path, List<string>->:ours, string:dir) never fails {
     Stat:s = raw sx_stat(path);
     if (s.found == Found.No) { pass (raw bad_depfile(0i64, "the recipe didn't write its depfile")); }
     // the size is looked at first, so that nothing huge is read
@@ -171,5 +183,5 @@ pub func:depfile_read = Depfile(string:path, List<string>->:ours) never fails {
     if ((s.found != Found.Yes) || (!(raw is_regular(s.stamp)))) { pass (raw bad_depfile(0i64, "a depfile that can't be read")); }
     Result<string>:text = read_file(cp.value);
     if (text.is_error) { pass (raw bad_depfile(0i64, "a depfile that can't be read")); }
-    pass (raw depfile_parse(text.value, ours, path));
+    pass (raw depfile_parse(text.value, ours, path, dir));
 };

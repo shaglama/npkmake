@@ -5,6 +5,7 @@ mod:path_tool_hash;
 use "../contracts/dag_spec.npk".*;
 use "../base/text.npk".*;
 use "./file_hash.npk".*;
+use "./stamps.npk".*;
 use "./sys_ext.npk".*;
 
 // The file that a command's first word means, or "" when there's none to
@@ -54,7 +55,7 @@ pub func:names_digest = FileDigest(string:dir) never fails {
 // one that can't. A link counts by what it says, and by the file that it leads
 // to; a link to a directory isn't followed, so nothing is gone through twice.
 // One that can't be read makes the whole unreadable.
-pub func:tree_digest = FileDigest(string:root) never fails {
+pub func:tree_digest = FileDigest(Stamps->:known, string:root) never fails {
     Sha:s = raw sha_init();
     defer { drop sha_free(@s); }
     drop field(@s, "tree");
@@ -94,7 +95,7 @@ pub func:tree_digest = FileDigest(string:root) never fails {
         }
         if (!(raw is_regular(st.stamp))) { drop field(@s, "special"); continue; }
         if ((st.stamp.mode & 73u32) != 0u32) { drop field(@s, "program"); } else { drop field(@s, "file"); }
-        FileDigest:d = raw file_digest(full);
+        FileDigest:d = raw digest_by_stamp(known, full);
         if (d.state != HashState.Done) { pass (raw no_digest(d.state)); }
         drop field(@s, string_from_bytes(d.digest.ptr, d.digest.len));
     }

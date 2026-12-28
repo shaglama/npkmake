@@ -17,7 +17,7 @@ use "./sys/launch.npk".*;
 use "./sys/sys_ext.npk".*;
 
 func:usage = string() never fails {
-    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\nFor an Npkfile:\n  --explain   say for each target why it runs, or that it's up to date\nFor a Makefile, as with GNU Make:\n  -n -q -t    print, ask or touch instead of running\n  -k -S -i    after an error go on, stop, or take no notice\n  -s -w       say less, or say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
+    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\nFor an Npkfile:\n  --explain   say for each target why it runs, or that it's up to date\n  --rehash    read every file again, also one that looks unchanged\nFor a Makefile, as with GNU Make:\n  -n -q -t    print, ask or touch instead of running\n  -k -S -i    after an error go on, stop, or take no notice\n  -s -w       say less, or say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
 };
 
 // The first option that's known and does nothing yet, or "". One that did
@@ -45,7 +45,6 @@ func:without_effect = string(Options->:o) never fails {
     if (o.explain_file.len > 0i64) { pass "--explain-file"; }
     if (o.graph.len > 0i64) { pass "--graph"; }
     if (o.trace_file.len > 0i64) { pass "--trace-file"; }
-    if (o.rehash) { pass "--rehash"; }
     if (o.fresh_proofs) { pass "--fresh-proofs"; }
     if (o.strict_tools) { pass "--strict-tools"; }
     if ((o.auth.len > 0i64) || (o.mutex.len > 0i64)) { pass "a job server"; }
@@ -94,7 +93,7 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
     if (o.help)    { drop say(raw usage()); exit EXIT_OK; }
-    if (o.version) { drop say("npkmake 0.0.4, the fourth stage\n"); exit EXIT_OK; }
+    if (o.version) { drop say("npkmake 0.0.5\n"); exit EXIT_OK; }
     string:program = "npkmake";
     if (argv.len > 0i64) { program = raw t_copy(string_from_bytes(argv[0i64].ptr, argv[0i64].len)); }
     string:command = raw command_of(program);
@@ -124,7 +123,7 @@ func:main = int32(cstring[]:argv) {
             file = raw t_slice(file, dir.len + 1i64, file.len);
         }
     }
-    Session:s = Session{ always_make: o.always_make, explain: o.explain, goals: raw list_init::<string>(4i64) };
+    Session:s = Session{ always_make: o.always_make, explain: o.explain, rehash: o.rehash, goals: raw list_init::<string>(4i64) };
     for (int64:g in 0i64...o.goals.count) { drop l_push(@s.goals, raw p_clean(raw l_view(o.goals, g))); }
 
     Result<cstring>:cp = to_cstring(file);
@@ -163,16 +162,7 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
 
-    // Its reader is there, and what it names is remembered with WP-21.
-    for (int64:i in 0i64...plan.order.count) {
-        int64:r = plan.order[i];
-        if (p.file.rules[r].depfile.len == 0i64) { continue; }
-        string:m = string_concat(string_concat(file, ":"), int_to_string(p.file.rules[r].line));
-        drop report(Diag.NotYet, string_concat(m, ": a rule's depfile isn't used in this version of npkmake"));
-        exit EXIT_USAGE;
-    }
-
-    Store:store = raw store_open();
+    Store:store = raw store_open(s.rehash);
     Outcome:done = raw run_plan(@p.file, plan.order, @store, s.always_make, s.explain);
     // What finished is kept, also after a failure.
     bool:kept = raw store_commit(@store);

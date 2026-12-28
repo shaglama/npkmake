@@ -23,9 +23,13 @@ Reading and hashing a file is always right. The stamp only saves that work, so i
 | A stamp exists only if `stx_mask` has all the bits asked for. | A file system may leave some out. |
 | `ctime` counts. | A program can rewrite a file with the same length and put the old `mtime` back. Then inode, size and `mtime` are equal and `ctime` isn't: tried, and so. |
 | To hash: open, `statx` on the descriptor, read to the end, `statx` on the descriptor again, then `statx` on the name. All three must be equal. | Else the file changed while it was read. Tried again 3 times, and then an error, `NPKMAKE-STATE-004`. |
-| A stamp whose `mtime` or `ctime` is within 2 seconds of the time it was taken, or later than it, is stored as **recent**, and a recent stamp is never trusted: the file is hashed again next time, and gets an ordinary stamp then. | Two writes in one clock step have the same times. Kernels and file systems have steps from a few milliseconds to 2 seconds. |
+| A stamp whose `mtime` or `ctime` is within 2 seconds of the time it was taken, or later than it, is **recent** and isn't kept: the file is hashed again next time, and gets an ordinary stamp then. | Two writes in one clock step have the same times. Kernels and file systems have steps from a few milliseconds to 2 seconds. |
 | A symbolic link is followed; its target's stamp and digest count. A directory as an input counts by its sorted list of names. | |
-| `--rehash` trusts no stamp. | For a clock that was set back, a restored backup of `.npkmake/`, or a network file system with weak times. A release build uses it. |
+| `--rehash` trusts no stamp of an earlier run, so each file is read at least once. | For a clock that was set back, a restored backup of `.npkmake/`, or a network file system with weak times. A release build uses it. |
+
+**Where they're kept.** `.npkmake/stamps`, beside the state file and apart from it, with one entry for each file, so a header that a thousand targets read is there once, and tools have one too. It's only a shortcut. One that's damaged is set aside with a warning, one that can't be written is no error, and it isn't flushed to the disk, since a file that a crash cut short is noticed by its digest. It has the frame of the state file (§4) with the name `NPKST01\n`; its records are sorted by path, and each is the path's length (`u32`), the path, 32 bytes of SHA-256, and the stamp in 52 bytes: device major and minor (`u32` each), inode (`u64`), mode (`u32`), size (`u64`), `mtime` and `ctime` (each seconds as `i64` and nanoseconds as `u32`). A commit leaves out the entries that no longer fit their files.
+
+**What a stamp can't see.** A program that keeps a file mapped and goes on writing to a page that it has already written to leaves the times alone until the kernel writes the page out. `--rehash` is for that too.
 
 **Fixtures:** same length with the old `mtime` put back; the file replaced by `rename` with another of equal size; a write between the two `statx` calls (a hook in the reader makes it); a rewrite straight after the build; a file system that leaves out a field (a fake `statx`).
 
@@ -69,8 +73,11 @@ A shell line can call anything, and reading it doesn't tell what. So for a shell
 **Several outputs** from one recipe (`a b &: c`, a pattern rule with several targets, `outputs = [...]`) are one node with one trace. One missing output runs the recipe once.
 
 **Discovered inputs.** After the recipe, its depfile is read and the inputs in it are hashed and recorded.
+- The names start from the rule's `cwd`. The rule's own inputs and outputs are left out, since the key has them already, and so is `/dev/null`. A directory counts by its names. A named file that isn't there after the recipe fails the target (`NPKMAKE-RECIPE-005`): a depfile whose names can't be found can't be trusted to name them all.
+- A depfile from an earlier run is no answer. If its stamp is what it was before the recipe, the recipe didn't write it, and the target fails.
+- An input that the depfile names is known only afterwards, so its digest is taken after the recipe read it. If it was written since the recipe began, what the recipe read isn't known. Then no trace is written, a warning says so (`NPKMAKE-RECIPE-006`), and the target runs again next time. It's no doubt when the content is the one that was there before the recipe: the one its own rule recorded, or the one that was compared with the last trace.
 - A named header that's gone next time is `DiscoveredInputChanged`, and never "no rule to make".
-- A named file that has a rule in this build and that the target doesn't depend on is an error in an `Npkfile` (`NPKMAKE-GRAPH-003`, with the edge to add): the recipe may have read it before it was made. In a `Makefile` with `--hash` it's a warning, no trace is written, and so the target runs again next time.
+- A named file that has a rule in this build and that the target doesn't depend on is an error in an `Npkfile` (`NPKMAKE-GRAPH-003`, with the edge to add): the recipe may have read it before it was made. The way there may lead over other rules, over `order_only` and over phony targets. A file counts as the rule's also when the depfile has its absolute name or one with `..`, if that leads to the same file; by way of a symbolic link it isn't recognised. An edge that's taken out of the `Npkfile` later makes the target run, and the error comes then. In a `Makefile` with `--hash` it's a warning, no trace is written, and so the target runs again next time.
 - A target whose rule names a depfile that isn't there after the recipe fails.
 
 ## 4. The state file
@@ -97,15 +104,15 @@ A record is its length (`u32`) and then fields, each a one-byte tag, a `u32` len
 | 4 | Tools | digest, 32 |
 | 5 | Inputs | a list, in the order of the rule |
 | 6 | Outputs | a list, in the order of the rule |
-| 7 | Discovered inputs | a list, sorted by path; left out when the rule has no depfile |
+| 7 | Discovered inputs | a list, sorted by path, each once; left out when the rule has no depfile, and there without members when the depfile named nothing more |
 | 8 | Duration | `u64`, milliseconds the recipe took |
 
-A list is a `u32` count, and for each member a `u32` length, the path's bytes and 32 bytes of SHA-256. Tags 1 to 6 and 8 must be there. A tag that isn't in this table makes the file unusable, as does a byte left over in a field, a record or the file. A phony target has no record. Stamps (§2) get a tag and a new format version when they're built (`WP-21`); until then every file is hashed each time.
+A list is a `u32` count, and for each member a `u32` length, the path's bytes and 32 bytes of SHA-256. Tags 1 to 6 and 8 must be there. A tag that isn't in this table makes the file unusable, as does a byte left over in a field, a record or the file. A phony target has no record. Stamps have a file of their own (§2).
 
 Limits: a field 16 MiB, a record 64 MiB, the file 4 GiB. A length is tested against the bytes that remain before anything is allocated. **Known answer:** the file without records is 64 bytes: the header with zero payload and count, then the digest of those 32 bytes. The package writes it out in hex, and a reader in another language reads it.
 
 - **A file that can't be used** (short, wrong digest, other version, out of order) is set aside with a warning, and everything counts as `NoRecord`. It's never half used.
-- **Commit:** write `.npkmake/state.tmp.<pid>`, `fsync` it, `rename` it over the state file, `fsync` the directory. After a crash there's the old file or the new one, whole. A record is added only after its outputs were hashed, so a crash in the middle of a recipe leaves the old record, and `OutputChanged` finds the half-written file.
+- **Commit:** remove what a stopped commit left, write `.npkmake/state.tmp.<pid>`, `fsync` it, `rename` it over the state file, `fsync` the directory. After a crash there's the old file or the new one, whole. A record is added only after its outputs were hashed, so a crash in the middle of a recipe leaves the old record, and `OutputChanged` finds the half-written file.
 - **When:** at the end of the build, and after a failure or a signal too, for the targets that finished.
 - **Two builds at once:** a commit takes `flock` on `.npkmake/lock`, reads the state again, puts its own records in and writes. Records of other targets stay. If two builds ran the same recipe, one record wins, and because a trace is compared with the files that are there, a record that doesn't fit them only causes a run. The lock is held during the commit alone, so an `npkmake` that a recipe starts in the same directory can't block.
 

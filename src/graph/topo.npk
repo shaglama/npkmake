@@ -24,6 +24,50 @@ pub func:maker_of = int64(BuildFile->:f, string:path) never fails {
     pass (0i64 - 1i64);
 };
 
+// The same for many names at once.
+pub struct:Makers = { Pool:names; List<int64>:rule; };
+
+pub func:makers_init = Makers(BuildFile->:f) never fails {
+    Makers:m = Makers{ names: raw pool_init(), rule: raw list_init::<int64>(f.rules.count + 1i64) };
+    drop list_push(@m.rule, 0i64 - 1i64);
+    for (int64:i in 0i64...f.rules.count) {
+        for (int64:k in 0i64...f.rules[i].outputs.count) {
+            StrId:s = raw pool_add(@m.names, raw l_view(f.rules[i].outputs, k));
+            if (s.i == m.rule.count) { drop list_push(@m.rule, i); }
+        }
+    }
+    pass m;
+};
+
+// The rule that makes `path`, or -1.
+pub func:maker_in = int64(Makers->:m, string:path) never fails {
+    StrId:s = raw pool_find(@m.names, path);
+    pass m.rule[s.i];
+};
+
+// Every rule that has to end before rule `r` starts: one entry for each rule.
+pub func:all_before = List<bool>(BuildFile->:f, Makers->:m, int64:r) never fails {
+    List<bool>:met = raw list_init::<bool>(f.rules.count + 1i64);
+    for (int64:i in 0i64...f.rules.count) { drop list_push(@met, false); }
+    List<int64>:todo = raw list_init::<int64>(16i64);
+    drop list_push(@todo, r);
+    // a rule goes on the list once
+    while (todo.count > 0i64) unbounded {
+        int64:at = raw list_pop(@todo);
+        int64:plain = f.rules[at].inputs.count;
+        for (int64:i in 0i64...(plain + f.rules[at].after.count)) {
+            int64:need = 0i64 - 1i64;
+            if (i < plain) { need = raw maker_in(m, raw l_view(f.rules[at].inputs, i)); }
+            else { need = raw maker_in(m, raw l_view(f.rules[at].after, i - plain)); }
+            if (need < 0i64) { continue; }
+            if (met[need]) { continue; }
+            met[need] = true;
+            drop list_push(@todo, need);
+        }
+    }
+    pass met;
+};
+
 func:plan_bad = Plan(Diag:d, string:msg) never fails {
     pass Plan{ ok: false, diag: d, msg: raw t_copy(msg), order: raw list_init::<int64>(1i64), sources: 0i64 };
 };

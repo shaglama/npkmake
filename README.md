@@ -2,7 +2,7 @@
 
 A build tool written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It rebuilds a target because its content, its command, its environment or its tools changed, and not because of a file's time. If a step gives the same bytes as before, what follows from it doesn't run.
 
-**Status: three stages of six, and the first part of the fourth.** It builds from an `Npkfile` or from a Makefile, one job at a time, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1: by times, with pattern rules, files made on the way, sub-makes and the usual options. **Parallel jobs aren't there yet**, so `-j` is refused; they and the rest are planned. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
+**Status: three stages of six, and two parts of the fourth.** It builds from an `Npkfile` or from a Makefile, one job at a time, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1: by times, with pattern rules, files made on the way, sub-makes and the usual options. **Parallel jobs aren't there yet**, so `-j` is refused; they and the rest are planned. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
 
 ## Build it and test it
 
@@ -17,9 +17,9 @@ export GNU_MAKE=/path/to/make-4.4.1/bin/make
 
 tests/corpus/fetch.sh                             # gets the seven projects whose Makefiles the tests read
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
-scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 500 KB
+scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 700 KB
 tests/run.py                                      # every check up to this stage, a few minutes
-tests/planted.py                                  # plants 173 faults, and the tests must find each
+tests/planted.py                                  # plants 212 faults, and the tests must find each
 ```
 
 `tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
@@ -51,7 +51,7 @@ default ["${OUT}/upper.txt"]
 - `default` names the goals when the command line has none. Without it the first rule is the goal.
 - In a string, `${NAME}` is the value of a `let`, and `\$` is a plain dollar sign.
 - A recipe gets `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` and what the rule's `env` names, and no other variable.
-- `depfile` is read and not used yet: a rule that has one is refused when it's needed.
+- `depfile = "out/a.d"` names a file that the recipe writes and that lists what it read, as `gcc -MD` does. What it names counts from then on like an input. If a rule makes one of those files, name that file in `order_only` too, so that it's there first; npkmake stops with the line to add when it's missing.
 
 A Nitpick program is one block, which becomes three rules, for the compile, the object and the link:
 
@@ -87,7 +87,7 @@ What's different from GNU Make on purpose:
 ## The command line for an `Npkfile`
 
 ```
-npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]
+npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [--rehash] [target ...]
 ```
 
 | Option | |
@@ -96,6 +96,7 @@ npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]
 | `-C DIR` | Goes to this directory first. |
 | `-f FILE`, `--npkfile=FILE` | Reads this file. With `-f` its name ends in `Npkfile` or `.npkfile`. Names in it start from the directory where it lies. |
 | `--explain` | Says for each target why it runs, or that it's up to date. |
+| `--rehash` | Reads each file at least once, also one that looks unchanged by its times. |
 | `-h`, `-v` | Help and version. |
 
 GNU Make's other options are refused with a message for an `Npkfile`, because one that did nothing in silence would mislead.
@@ -109,14 +110,17 @@ GNU Make's other options are refused with a message for an `Npkfile`, because on
 
 ## What it promises
 
-After a build that exits 0, each target has the content that its recipe gives for the present inputs, **if** each recipe reads only what the rule names, writes only its outputs, and depends on nothing else that changes, such as the time or the network. npkmake doesn't watch what a recipe reads, so it can't see when that fails.
+After a build that exits 0, each target has the content that its recipe gives for the present inputs, **if** each recipe reads only what the rule or its depfile names, writes only its outputs, and depends on nothing else that changes, such as the time or the network. npkmake doesn't watch what a recipe reads, so it can't see when that fails.
 
 What was built is recorded in `.npkmake/state`. The file is replaced in one step and flushed to the disk, and one that's damaged is set aside with a warning, after which everything is built again. Two builds at once in one directory keep each other's records.
+
+A file whose size, times, inode and mode are what they were when it was last read isn't read again. These stamps are kept in `.npkmake/stamps`. One is kept only when the file's times were more than 2 seconds old, because a later write could otherwise leave the same ones, so the first build after a change still reads what it made. A clock that was set back, a network file system with weak times, or a program that goes on writing to a file it has mapped can fool a stamp. `--rehash` is for these cases, and for a release build.
+
+If a file that only the depfile names is written while the recipe runs, npkmake can't tell which content the recipe read. It says so, and the target runs again next time.
 
 ## Known limits of this stage
 
 - One job at a time. For an `Npkfile` the output of a job is printed when it ends.
-- Each file is read whole and hashed on each run. That's right and not fast; the shortcut by stamps comes later.
 - Ctrl-C ends npkmake and its job at once. What had finished in that run is built again next time, and a file that was half written is noticed and made again.
 - An output is a file. A directory is refused.
 - `MAKEFLAGS` in the environment is read for a Makefile and not for an `Npkfile`.
@@ -138,6 +142,8 @@ What was built is recorded in `.npkmake/state`. The file is replaced in one step
 | `AT-09` | 326 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
 | `AT-10` | Depfiles that GCC 13.3 and Clang 18.1.3 wrote for 30 odd names, read for an `Npkfile` and as a part of a Makefile, and 36 texts with their names or their errors. |
 | `AT-11` | 498 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. The seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
+| `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls; wrong and misleading depfiles. |
+| `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, and 120 random projects through 9 builds each with random edits between them. |
 | `AT-25` | The thin path's five runs. Around them: each reason to run, each message, the state file read by a second program written from the specification, damaged state files, 1,500 damaged `Npkfile`s, six builds at once, and a kill in the middle of a recipe. What ran is taken from the jobs' own record. |
 | `AT-27` | What a job finds when it starts: signals, group, descriptors, directory, environment; 16 jobs at once and the 17th; a job that leaves something in the background. |
 

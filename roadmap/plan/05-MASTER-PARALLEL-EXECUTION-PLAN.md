@@ -47,7 +47,7 @@
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 122.
 
-**Stage 3, its first part, as it was built.** `WP-16`, `WP-17` and `AT-11` are done, and `gnu` mode runs. `WP-18` is done but for the two orders of doc 03 §1, which parallel jobs need; `.WAIT` does nothing while there's one job. `WP-19` to `WP-23` are open.
+**Stage 3, its first part, as it was built.** `WP-16`, `WP-17` and `AT-11` are done, and `gnu` mode runs. `WP-18` is done but for the two orders of doc 03 §1, which parallel jobs need; `.WAIT` does nothing while there's one job. `WP-19` to `WP-23` were open then.
 
 - **More files than the table names.** `src/sched/make_run.npk` brings a Makefile's files up to date, `src/driver/make_main.npk` goes from the command line to the exit code, and `src/eval/builtin_rules.npk` has the built-in rules. `WP-17` has no file of its own: the path of a cycle is in `topo.npk`, and GNU's dropped edge in `make_run.npk`.
 - **The way down is a list,** in both modes, so 100,000 targets in a line are no trouble. GNU Make 4.4.1 ends there with a fault of its stack.
@@ -59,6 +59,17 @@
 - **The part of `AT-10` that waited for `WP-16`** is closed: a header that's gone and has an empty rule makes its target due, and one without a rule is an error. The part for an `Npkfile` waits for `WP-21`.
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 173.
+
+**Stage 3, its second part, as it was built.** `WP-19` to `WP-21`, `AT-12` and `AT-13` are done, and the part of `AT-10` that waited for `WP-21`: a header that's gone, in an `Npkfile`. Its other part is still open, the depfiles that `npkcee` and `npkasm` wrote themselves. `WP-22` and `WP-23` are open, and `WP-23` needs the pinned Z3.
+
+- **Stamps have a file of their own** (doc 02 §2), `src/sys/stamps.npk` holds them, and the state file's format is what it was. The plan had them in the state file, once for each target that reads a file.
+- **An input written during the recipe.** The plan hashed a depfile's inputs after the recipe and didn't say what holds if one was changed meanwhile. Then the trace would have named content that the recipe never saw. Now it isn't written (doc 02 §3).
+- **Two clocks.** Files get their times from a clock that goes in steps of some milliseconds, and since Linux 6.13 some get the exact time, up to a step ahead. So before the first recipe with a depfile `npkmake` waits until the first clock has passed the exact time, once in a build. Without that a header saved just before the build looked like one written during it.
+- **`AT-12`** stops the commit with `ptrace` before and after each system call that it makes with the lock held, kills it there, and looks at what's left. A stamp's use is shown by a wrong digest in the stamps' file: it's believed, and with `--rehash`, or with one field of the stamp changed, it isn't.
+- **`AT-13`'s model** stands in `tests/hashes.py`, and `WP-32` takes it from there. It says which recipes run, for which reason, and what each file holds. Beside the table it takes random projects with random edits. The plan asks for somebody else to write it than who writes the source. That wasn't so here, and stays to be done.
+- **Both levels run at the same time** in `tests/run.py`.
+- **`NIKOS`** still covers `src/contracts/dag_spec.npk` only, with the two decisions about times that are new there.
+- **Planted faults:** 212.
 
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 

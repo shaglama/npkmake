@@ -1,5 +1,5 @@
-// The serial scheduler of the thin path: one job at a time, in the order of
-// the plan, each file hashed each time it's asked for (doc 05 section 1).
+// The serial scheduler for an `Npkfile`: one job at a time, in the order of the
+// plan (doc 05 section 1).
 mod:scheduler;
 
 use "../base/text.npk".*;
@@ -11,9 +11,11 @@ use "../contracts/session.npk".*;
 use "../cache/key.npk".*;
 use "../cache/state.npk".*;
 use "../graph/topo.npk".*;
+use "../parse/depfile.npk".*;
 use "../sys/file_hash.npk".*;
 use "../sys/launch.npk".*;
 use "../sys/path_tool_hash.npk".*;
+use "../sys/stamps.npk".*;
 use "../sys/sys_ext.npk".*;
 
 pub struct:Outcome = { int32:code; int64:ran; };
@@ -110,13 +112,13 @@ struct:Files = { bool:ok; bool:all_there; List<PathDigest>:list; List<StatStamp>
 enum:Dirs = { Refused; ByNames; Whole; };
 
 // The digests of files, in order. A missing one has an empty digest.
-func:digest_all = Files(List<string>:paths, Dirs:dirs) never fails {
+func:digest_all = Files(Stamps->:known, List<string>:paths, Dirs:dirs) never fails {
     Files:f = Files{ ok: true, all_there: true, list: raw list_init::<PathDigest>(paths.count + 1i64),
                      stamps: raw list_init::<StatStamp>(paths.count + 1i64), bad: "", why: HashState.Done };
     for (int64:i in 0i64...paths.count) {
-        FileDigest:d = raw file_digest(raw l_view(paths, i));
+        FileDigest:d = raw digest_by_stamp(known, raw l_view(paths, i));
         if ((d.state == HashState.Directory) && (dirs == Dirs.ByNames)) { d = raw names_digest(raw l_view(paths, i)); }
-        if ((d.state == HashState.Directory) && (dirs == Dirs.Whole))   { d = raw tree_digest(raw l_view(paths, i)); }
+        if ((d.state == HashState.Directory) && (dirs == Dirs.Whole))   { d = raw tree_digest(known, raw l_view(paths, i)); }
         if (d.state != HashState.Done) {
             f.all_there = false;
             if (f.bad.len == 0i64) { f.bad = raw t_copy(raw l_view(paths, i)); f.why = d.state; }
@@ -175,7 +177,7 @@ func:plain_word = string(string:text) never fails {
     pass (raw t_slice(text, from, to));
 };
 
-func:programs_of = Files(Rule->:r) never fails {
+func:programs_of = Files(Stamps->:known, Rule->:r) never fails {
     List<string>:found = raw list_init::<string>(r.steps.count + 1i64);
     string:dir = string_from_bytes(r.cwd.ptr, r.cwd.len);
     for (int64:i in 0i64...r.steps.count) {
@@ -197,16 +199,156 @@ func:programs_of = Files(Rule->:r) never fails {
         }
         drop l_push(@found, p);
     }
-    pass (raw digest_all(found, Dirs.Refused));
+    pass (raw digest_all(known, found, Dirs.Refused));
+};
+
+// --- what a depfile names (doc 02 section 3) -----------------------------------
+
+// A compiler may write a file of ours by its absolute name or with `..` in it.
+// This is the name that the build file would use, if that leads to the same
+// file, and otherwise the name as it is.
+func:own_name = string(string:name, string:here) never fails {
+    if (here.len == 0i64) { pass (raw t_copy(name)); }
+    string:full = raw t_copy(name);
+    if (!(raw t_starts(name, "/"))) { full = string_concat(string_concat(here, "/"), name); }
+    full = raw p_flat(full);
+    string:base = string_concat(here, "/");
+    if (raw t_eq(here, "/")) { base = "/"; }
+    if (!(raw t_starts(full, base))) { pass (raw t_copy(name)); }
+    string:short = raw t_slice(full, base.len, full.len);
+    if ((short.len == 0i64) || (raw t_eq(short, name))) { pass (raw t_copy(name)); }
+    Stat:a = raw sx_stat(name);
+    Stat:b = raw sx_stat(short);
+    if ((a.found != Found.Yes) || (b.found != Found.Yes)) { pass (raw t_copy(name)); }
+    if (raw stamp_same(a.stamp, b.stamp)) { pass short; }
+    pass (raw t_copy(name));
+};
+
+// The names that count: sorted, without the rule's own inputs, which are in the
+// key already, and its outputs. `/dev/null` has no content to compare.
+func:found_names = List<string>(Rule->:r, List<string>:named, string:here) never fails {
+    List<string>:all = raw list_init::<string>(named.count + 1i64);
+    for (int64:i in 0i64...named.count) {
+        string:n = raw own_name(raw l_view(named, i), here);
+        if (raw t_eq(n, "/dev/null")) { continue; }
+        if (((raw l_find(r.inputs, n)) >= 0i64) || ((raw l_find(r.outputs, n)) >= 0i64)) { continue; }
+        drop l_push(@all, n);
+    }
+    drop l_sort(@all);
+    List<string>:out = raw list_init::<string>(all.count + 1i64);
+    for (int64:i in 0i64...all.count) {
+        if (i > 0i64) { if (raw t_eq(raw l_view(all, i), raw l_view(all, i - 1i64))) { continue; } }
+        drop l_push(@out, raw l_view(all, i));
+    }
+    pass out;
+};
+
+// The first of these files that a rule makes and that rule `at` doesn't wait
+// for, or -1. Its recipe may have read it before it was made.
+func:not_waited_for = int64(BuildFile->:f, Makers->:makers, int64:at, List<string>:names) never fails {
+    List<bool>:before = raw list_init::<bool>(1i64);
+    for (int64:i in 0i64...names.count) {
+        int64:m = raw maker_in(makers, raw l_view(names, i));
+        if (m < 0i64) { continue; }
+        if (f.rules[m].phony) { continue; }      // it makes no file
+        if ((raw l_find(f.rules[at].after, raw l_view(names, i))) >= 0i64) { continue; }
+        if (before.count == 0i64) { before = raw all_before(f, makers, at); }
+        if (!before[m]) { pass i; }
+    }
+    pass (0i64 - 1i64);
+};
+
+func:paths_of = List<string>(List<PathDigest>:l) never fails {
+    List<string>:out = raw list_init::<string>(l.count + 1i64);
+    for (int64:i in 0i64...l.count) { drop l_push(@out, string_from_bytes(l[i].path.ptr, l[i].path.len)); }
+    pass out;
+};
+
+func:listed = bool(List<PathDigest>:l, PathDigest->:d) never fails {
+    for (int64:i in 0i64...l.count) {
+        if (!(raw t_eq(string_from_bytes(l[i].path.ptr, l[i].path.len), string_from_bytes(d.path.ptr, d.path.len)))) { continue; }
+        pass (raw t_eq(string_from_bytes(l[i].digest.ptr, l[i].digest.len), string_from_bytes(d.digest.ptr, d.digest.len)));
+    }
+    pass false;
+};
+
+// Did this file have this content before the recipe began? Known from what its
+// own rule recorded, or because it was looked at then: `seen`.
+func:had_it_before = bool(BuildFile->:f, Makers->:makers, Store->:store, List<PathDigest>:seen, PathDigest->:d) never fails {
+    if (raw listed(seen, d)) { pass true; }
+    int64:m = raw maker_in(makers, string_from_bytes(d.path.ptr, d.path.len));
+    if (m < 0i64) { pass false; }
+    int64:made = raw store_find(store, raw l_view(f.rules[m].outputs, 0i64));
+    if (made < 0i64) { pass false; }
+    pass (raw listed(store.recs[made].outputs, d));
+};
+
+struct:Named = { bool:ok; bool:moved; List<PathDigest>:list; };
+
+// After the recipe: its depfile, and the digest of each file in it. `began` is
+// when the recipe started, and `last` the depfile's stamp then. `moved`: one of
+// the files was written meanwhile, so which content the recipe read isn't known.
+func:look_in_depfile = Named(BuildFile->:f, Makers->:makers, int64:at, Store->:store, List<PathDigest>:seen, string:here, Moment:began, Stat:last) never fails {
+    Named:out = Named{ ok: false, moved: false, list: raw list_init::<PathDigest>(1i64) };
+    string:target = raw t_copy(raw l_view(f.rules[at].outputs, 0i64));
+    string:dep = raw t_copy(string_from_bytes(f.rules[at].depfile.ptr, f.rules[at].depfile.len));
+    Depfile:d = raw depfile_read(dep, @f.rules[at].outputs, string_from_bytes(f.rules[at].cwd.ptr, f.rules[at].cwd.len));
+    if ((last.found == Found.Yes) && d.ok) {
+        // the one of an earlier build is no answer; two writes within 2 seconds may look the same
+        if ((raw stamp_same((raw sx_stat(dep)).stamp, last.stamp)) && (raw stamp_settled(last.stamp, began))) {
+            d.ok = false;
+            d.line = 0i64;
+            d.msg = "the recipe didn't write its depfile";
+        }
+    }
+    if (!d.ok) {
+        string:m = raw t_copy(dep);
+        if (d.line > 0i64) { m = string_concat(string_concat(m, ":"), int_to_string(d.line)); }
+        m = string_concat(string_concat(m, ": "), string_from_bytes(d.msg.ptr, d.msg.len));
+        drop report(Diag.DepfileBad, string_concat(string_concat(m, "; for "), target));
+        pass out;
+    }
+    List<string>:names = raw found_names(@f.rules[at], d.needs, here);
+    int64:bad = raw not_waited_for(f, makers, at, names);
+    if (bad >= 0i64) {
+        string:n = raw t_copy(raw l_view(names, bad));
+        string:m = string_concat(string_concat(target, " reads "), n);
+        m = string_concat(m, ", which a rule makes, and doesn't wait for it: add \"");
+        drop report(Diag.EdgeMissing, string_concat(string_concat(m, n), "\" to its inputs or its order_only"));
+        pass out;
+    }
+    Files:now = raw digest_all(@store.stamps, names, Dirs.ByNames);
+    if (!now.all_there) {
+        string:b = raw t_copy(string_from_bytes(now.bad.ptr, now.bad.len));
+        if (now.why == HashState.Missing) {
+            string:m = string_concat(string_concat(dep, ": names "), b);
+            drop report(Diag.DepfileBad, string_concat(string_concat(m, ", which isn't there; for "), target));
+        } else { drop cant_read(b, now.why); }
+        pass out;
+    }
+    for (int64:i in 0i64...now.list.count) {
+        if (!(raw stamp_touched(now.stamps[i], began))) { continue; }
+        if (raw had_it_before(f, makers, store, seen, @now.list[i])) { continue; }
+        string:m = string_concat(raw l_view(names, i), " was written while the recipe for ");
+        m = string_concat(string_concat("npkmake: warning: NPKMAKE-RECIPE-006: ", m), target);
+        drop say_err(string_concat(m, " ran, so that runs again next time\n"));
+        out.moved = true;
+        break;
+    }
+    out.ok = true;
+    out.list = move(now.list);
+    pass out;
 };
 
 // -1: the target failed. 0: nothing to do. 1: its recipe ran.
-func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always, bool:explain, bool:prereq_ran, bool:phony_prereq) never fails {
+func:build_one = int64(BuildFile->:f, Makers->:makers, int64:which, List<string>:needs, Store->:store, string:here, bool:always, bool:explain, bool:prereq_ran, bool:phony_prereq) never fails {
+    Rule->:r = @f.rules[which];
+    bool:has_dep = (r.depfile.len > 0i64);
     List<string>:env = raw recipe_env(@r.env);
     string:dir = raw t_copy(string_from_bytes(r.cwd.ptr, r.cwd.len));
     string:target = raw t_copy(raw l_view(r.outputs, 0i64));
 
-    Files:inputs = raw digest_all(needs, Dirs.ByNames);
+    Files:inputs = raw digest_all(@store.stamps, needs, Dirs.ByNames);
     if (!inputs.all_there) {
         if (inputs.why == HashState.Missing) {
             string:m = string_concat("no rule makes ", string_from_bytes(inputs.bad.ptr, inputs.bad.len));
@@ -215,7 +357,7 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
         } else { drop cant_read(string_from_bytes(inputs.bad.ptr, inputs.bad.len), inputs.why); }
         pass (0i64 - 1i64);
     }
-    Files:tools = raw programs_of(r);
+    Files:tools = raw programs_of(@store.stamps, r);
     if (tools.why == HashState.Missing) {
         string:m2 = string_concat("no program to run: ", string_from_bytes(tools.bad.ptr, tools.bad.len));
         drop report(Diag.ProgramMissing, string_concat(string_concat(m2, ", for "), target));
@@ -225,7 +367,7 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
         drop cant_read(string_from_bytes(tools.bad.ptr, tools.bad.len), tools.why);
         pass (0i64 - 1i64);
     }
-    Files:named = raw digest_all(r.tools, Dirs.Whole);
+    Files:named = raw digest_all(@store.stamps, r.tools, Dirs.Whole);
     if (!named.all_there) {
         if (named.why == HashState.Missing) {
             drop report(Diag.ProgramMissing, string_concat("no such tool: ", string_from_bytes(named.bad.ptr, named.bad.len)));
@@ -239,7 +381,7 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
     }
     List<string>:outputs = raw list_init::<string>(1i64);
     if (!r.phony) { outputs = raw l_copy(r.outputs); }
-    Files:was = raw digest_all(outputs, Dirs.Refused);
+    Files:was = raw digest_all(@store.stamps, outputs, Dirs.Refused);
     if (!was.ok) {
         drop cant_read(string_from_bytes(was.bad.ptr, was.bad.len), was.why);
         pass (0i64 - 1i64);
@@ -249,17 +391,25 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
     string:d_env = raw environment_digest(env);
     string:d_tools = raw tools_digest(tools.list);
     int64:at = raw store_find(store, target);
-    Facts:f = Facts{ always_make: always, phony: r.phony, phony_prereq: phony_prereq, has_record: (at >= 0i64),
+    Facts:seen = Facts{ always_make: always, phony: r.phony, phony_prereq: phony_prereq, has_record: (at >= 0i64),
                      outputs_exist: was.all_there, outputs_same: false, recipe_same: false, env_same: false,
-                     tools_same: false, inputs_same: false, discovered_same: true, prereq_ran: prereq_ran };
+                     tools_same: false, inputs_same: false, discovered_same: false, prereq_ran: prereq_ran };
+    Files:looked = raw digest_all(@store.stamps, raw list_init::<string>(1i64), Dirs.ByNames);
     if (at >= 0i64) {
-        f.outputs_same = raw same_files(store.recs[at].outputs, was.list);
-        f.recipe_same = raw t_eq(string_from_bytes(store.recs[at].recipe.ptr, store.recs[at].recipe.len), d_recipe);
-        f.env_same = raw t_eq(string_from_bytes(store.recs[at].environment.ptr, store.recs[at].environment.len), d_env);
-        f.tools_same = raw t_eq(string_from_bytes(store.recs[at].tools.ptr, store.recs[at].tools.len), d_tools);
-        f.inputs_same = raw same_files(store.recs[at].inputs, inputs.list);
+        seen.outputs_same = raw same_files(store.recs[at].outputs, was.list);
+        seen.recipe_same = raw t_eq(string_from_bytes(store.recs[at].recipe.ptr, store.recs[at].recipe.len), d_recipe);
+        seen.env_same = raw t_eq(string_from_bytes(store.recs[at].environment.ptr, store.recs[at].environment.len), d_env);
+        seen.tools_same = raw t_eq(string_from_bytes(store.recs[at].tools.ptr, store.recs[at].tools.len), d_tools);
+        seen.inputs_same = raw same_files(store.recs[at].inputs, inputs.list);
+        // One that's gone, or can't be read, is one that changed. So is one that a
+        // rule makes by now and this rule doesn't wait for: the recipe runs and says so.
+        List<string>:last = raw paths_of(store.recs[at].found);
+        seen.discovered_same = (store.recs[at].has_depfile == has_dep);
+        looked = raw digest_all(@store.stamps, last, Dirs.ByNames);
+        if (seen.discovered_same) { seen.discovered_same = raw same_files(store.recs[at].found, looked.list); }
+        if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, makers, which, last)) < 0i64); }
     }
-    RebuildReason:why = raw decide(f);
+    RebuildReason:why = raw decide(seen);
     if (explain) {
         string:x = string_concat(string_concat("npkmake: explain: ", target), ": ");
         x = string_concat(x, raw reason_name(why));
@@ -274,6 +424,19 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
             pass (0i64 - 1i64);
         }
     }
+    Stat:old_dep = Stat{ found: Found.No, stamp: raw stamp_none() };
+    if (has_dep) {
+        string:dep = raw t_copy(string_from_bytes(r.depfile.ptr, r.depfile.len));
+        if (!(raw sx_mkdirs(raw p_dir(dep)))) {
+            drop report(Diag.CannotRun, string_concat("no directory can be made for ", dep));
+            pass (0i64 - 1i64);
+        }
+        old_dep = raw sx_stat(dep);
+        // so that a file which was saved just before the build isn't taken for one
+        // that was written during a recipe
+        if (!store.stepped) { drop sx_next_step(); store.stepped = true; }
+    }
+    Moment:began = raw sx_now();
     int64:t0 = mono_now();
     for (int64:s in 0i64...r.steps.count) {
         string:line = "";
@@ -309,7 +472,7 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
     }
     int64:ms = ((mono_now()) - t0) / 1000000i64;
 
-    Files:made = raw digest_all(outputs, Dirs.Refused);
+    Files:made = raw digest_all(@store.stamps, outputs, Dirs.Refused);
     if (!made.all_there) {
         if (made.why == HashState.Missing) {
             string:m4 = string_concat("the recipe ended well and didn't make ", string_from_bytes(made.bad.ptr, made.bad.len));
@@ -319,8 +482,16 @@ func:build_one = int64(Rule->:r, List<string>:needs, Store->:store, bool:always,
         pass (0i64 - 1i64);
     }
     if (r.phony) { pass 1i64; }      // nothing of it stays, so nothing is remembered
+    Named:found = Named{ ok: true, moved: false, list: raw list_init::<PathDigest>(1i64) };
+    if (has_dep) { found = raw look_in_depfile(f, makers, which, store, looked.list, here, began, old_dep); }
+    if (!found.ok) {
+        if (!r.precious) { drop remove_changed(@was); }
+        pass (0i64 - 1i64);
+    }
+    if (found.moved) { pass 1i64; }
     drop store_put(store, TraceRecord{ target: move(target), recipe: move(d_recipe), environment: move(d_env),
-                                       tools: move(d_tools), inputs: move(inputs.list), outputs: move(made.list), millis: ms });
+                                       tools: move(d_tools), inputs: move(inputs.list), outputs: move(made.list),
+                                       has_depfile: has_dep, found: move(found.list), millis: ms });
     pass 1i64;
 };
 
@@ -329,13 +500,17 @@ pub func:run_plan = Outcome(BuildFile->:f, List<int64>:order, Store->:store, boo
     List<bool>:ran = raw list_init::<bool>(f.rules.count + 1i64);
     for (int64:i in 0i64...f.rules.count) { drop list_push(@ran, false); }
     Outcome:o = Outcome{ code: EXIT_OK, ran: 0i64 };
+    Makers:makers = raw makers_init(f);
+    string:here = "";
+    Result<string>:dir = sys_dir();
+    if (!dir.is_error) { here = raw t_copy(dir.value); }
     for (int64:k in 0i64...order.count) {
         int64:r = order[k];
         bool:before = false;
         bool:phony = false;
         List<string>:needs = raw list_init::<string>(f.rules[r].inputs.count + 1i64);
         for (int64:n in 0i64...f.rules[r].inputs.count) {
-            int64:m = raw maker_of(f, raw l_view(f.rules[r].inputs, n));
+            int64:m = raw maker_in(@makers, raw l_view(f.rules[r].inputs, n));
             if (m >= 0i64) {
                 if (ran[m]) { before = true; }
                 if (f.rules[m].phony) { phony = true; continue; }     // there's no file of that name
@@ -345,7 +520,7 @@ pub func:run_plan = Outcome(BuildFile->:f, List<int64>:order, Store->:store, boo
         bool:gone = false;
         for (int64:n in 0i64...f.rules[r].after.count) {
             string:a = raw l_view(f.rules[r].after, n);
-            if ((raw maker_of(f, a)) >= 0i64) { continue; }
+            if ((raw maker_in(@makers, a)) >= 0i64) { continue; }
             if ((raw sx_stat(a)).found == Found.Yes) { continue; }
             string:m = string_concat(string_concat("no rule makes ", a), ", and it isn't there; needed by ");
             drop report(Diag.NoRule, string_concat(m, raw l_view(f.rules[r].outputs, 0i64)));
@@ -353,7 +528,7 @@ pub func:run_plan = Outcome(BuildFile->:f, List<int64>:order, Store->:store, boo
             break;
         }
         if (gone) { o.code = EXIT_BUILD; break; }
-        int64:got = raw build_one(@f.rules[r], needs, store, always, explain, before, phony);
+        int64:got = raw build_one(f, @makers, r, needs, store, here, always, explain, before, phony);
         if (got < 0i64) { o.code = EXIT_BUILD; break; }
         if (got > 0i64) { ran[r] = true; o.ran = o.ran + 1i64; }
     }

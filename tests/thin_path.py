@@ -116,7 +116,7 @@ def read_state(data):
             tag, k = struct.unpack_from("<BI", data, at)
             fields[tag] = data[at + 5:at + 5 + k]
             at += 5 + k
-        assert at == end and list(fields) == [1, 2, 3, 4, 5, 6, 8]
+        assert at == end and [t for t in fields if t != 7] == [1, 2, 3, 4, 5, 6, 8] and list(fields) == sorted(fields)
         records.append(fields)
     assert at == len(data) - 32
     assert [r[1] for r in records] == sorted(r[1] for r in records)
@@ -313,7 +313,10 @@ REFUSED = [
     (2, "PARSE-003", "to B", 'let A := B'),
     (2, "PARSE-003", "to B", 'let A := "${B}"'),
     (2, "PARSE-003", "second value", 'let A := "a" let A := "b"'),
-    (2, "PARSE-002", "depfile", 'rule "a" : ["in"] { depfile = "a.d" run ["true"] }'),
+    (2, "PARSE-001", "for", 'rule "a" : ["in"] @phony { depfile = "a.d" run ["true"] }'),
+    (2, "PARSE-001", "a depfile has to be below", 'rule "a" : ["in"] { depfile = "../a.d" run ["true"] }'),
+    (2, "PARSE-001", "can't be an input", 'rule "a" : ["in"] { depfile = "in" run ["true"] }'),
+    (1, "RECIPE-004", "no directory can be made for in/a.d", 'rule "a" : [] { depfile = "in/a.d" run ["true"] }'),
     (2, "PARSE-002", "elide", 'npk_binary "a" { entry = "a.npk" elide = true }'),
     (1, "GRAPH-001", "no rule makes gone", 'rule "a" : ["in"] { order_only = ["gone"] run ["true"] }'),
     (2, "GRAPH-002", "on line 1", 'rule "a" : [] { run ["true"] }\nrule "./a" : [] { run ["true"] }'),
@@ -345,7 +348,7 @@ def refusals(new):
         c.want(not c.there("a"), "something was made")
     c.name = "refusals, command line"
     for idle in ("-j3", "-n", "-q", "-t", "-k", "-S", "-i", "-l2", "-O", "-s", "-w", "-p", "-e", "-r", "-R", "-Ix", "-ox", "-Wx", "--eval=x",
-                 "--warn-undefined-variables", "--hash", "--explain-file=x", "--graph=dot", "--trace-file=x", "--rehash", "--fresh-proofs",
+                 "--warn-undefined-variables", "--hash", "--explain-file=x", "--graph=dot", "--trace-file=x", "--fresh-proofs",
                  "--strict-tools", "--jobserver-auth=3,4", "--no-print-directory", "--no-silent"):
         c.run(2, idle, says=["NPKMAKE-CLI-001", "has no effect in this version yet"])
     c.run(2, "--nope", says=["NPKMAKE-CLI-001", "usage:"])

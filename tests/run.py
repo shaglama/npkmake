@@ -8,6 +8,7 @@ that AT-02 is open, because a gate that didn't run hasn't passed.
 Only Python's own library is used. tests/corpus/fetch.sh gets the seven projects
 whose Makefiles are read; none of their commands is run.
 """
+import concurrent.futures
 import filecmp
 import os
 import random
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 import depfiles  # noqa: E402
+import hashes  # noqa: E402
 import makefiles  # noqa: E402
 import makeruns  # noqa: E402
 import npkfiles  # noqa: E402
@@ -32,7 +34,7 @@ import system  # noqa: E402
 import thin_path  # noqa: E402
 import variables  # noqa: E402
 
-SEED_SAYS = b"npkmake seed: 11 stamp cases, 15 reason cases and 462 token steps gave their known answers\n"
+SEED_SAYS = b"npkmake seed: 11 stamp cases, 16 cases of times, 15 reason cases and 462 token steps gave their known answers\n"
 
 # The analyzer reads neither `switch` nor `select`, and wants one return for a
 # function. These passes give it that and leave the program's own checks in.
@@ -52,6 +54,7 @@ UVA_ID = 5   # its number in the analyzer's own database
 ENTRIES = {
     "npkmake_seed.check_all": [
         "npkmake_seed.check_stamps", "npkmake_seed.base", "dag_spec.stamp_same",
+        "npkmake_seed.check_times", "dag_spec.stamp_settled", "dag_spec.stamp_touched", "dag_spec.long_before",
         "npkmake_seed.check_reasons", "npkmake_seed.quiet", "dag_spec.decide", "dag_spec.must_run",
         "npkmake_seed.check_tokens", "dag_spec.tokens_can_start",
         "npkmake_seed.check_grid", "npkmake_seed.event_of", "dag_spec.tokens_valid", "dag_spec.tokens_step"],
@@ -189,6 +192,9 @@ def stage_2(tmp, level, gnu, npkmake):
 
 
 def stage_3(tmp, level, gnu, npkmake):
+    fixtures, stops, rows, builds = hashes.run_all(npkmake, tmp / f"hashes{level}.d", 120)
+    print(f"AT-12  passed at {level}: {fixtures} cases of stamps, state files and depfiles, and the commit stopped at each of {stops} places")
+    print(f"AT-13  passed at {level}: {rows} rows of the model's table, and {builds} builds of random projects, each file and each reason as the model has them")
     root = tmp / f"runs{level}.d"
     differences("AT-11", makeruns.run_all(npkmake, gnu, root / "cases", makeruns.CASES))
     own, bad = makeruns.own(npkmake, root / "own")
@@ -206,6 +212,16 @@ def stage_3(tmp, level, gnu, npkmake):
           f"and all but {len(bad)} of {many} random builds")
 
 
+def at_level(tmp, level, gnu):
+    stage_1(tmp, level, gnu)
+    program = tmp / f"npkmake{level}"
+    build(level, "src/npkmake.npk", program)
+    n = thin_path.run_all(program, tmp / f"work{level}")
+    print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
+    stage_2(tmp, level, gnu, program)
+    stage_3(tmp, level, gnu, program)
+
+
 def main():
     args = sys.argv[1:]
     need(args in ([], ["--no-nikos"]), "usage: tests/run.py [--no-nikos]")
@@ -219,18 +235,14 @@ def main():
         at_01(tmp)
         if not args:
             at_02(tmp, Path(nikos))
-        for level in ("-O0", "-O2"):
-            stage_1(tmp, level, gnu)
-            program = tmp / f"npkmake{level}"
-            build(level, "src/npkmake.npk", program)
-            n = thin_path.run_all(program, tmp / f"work{level}")
-            print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
-            stage_2(tmp, level, gnu, program)
-            stage_3(tmp, level, gnu, program)
+        # both levels at once: each has its own programs and directories
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for j in [pool.submit(at_level, tmp, level, gnu) for level in ("-O0", "-O2")]:
+                j.result()
     if args:
         print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all gates up to the first part of stage 3 passed")
+    print("all gates of the first two parts of stage 3, and those before, passed")
 
 
 if __name__ == "__main__":

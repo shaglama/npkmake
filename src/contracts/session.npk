@@ -4,5 +4,6 @@ mod:session;
 pub struct:Session = {
     bool:always_make;     // -B
     bool:explain;         // --explain
+    bool:rehash;          // --rehash
     List<string>:goals;   // empty: the build file says
 };

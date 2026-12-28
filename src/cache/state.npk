@@ -6,17 +6,24 @@ mod:state;
 use "../../.nitpick/lib/nsys.npk".*;
 use "../base/text.npk".*;
 use "../contracts/diag_catalog.npk".*;
+use "../contracts/dag_spec.npk".*;
 use "../contracts/graph_nodes.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/strpool.npk".*;
+use "../sys/stamps.npk".*;
 use "../sys/sys_ext.npk".*;
 use "./serialize.npk".*;
 
 pub struct:Store = {
     List<TraceRecord>:recs;    // sorted by target
     List<string>:mine;         // the targets that this build recorded
+    Stamps:stamps;
+    bool:stepped;              // the files' clock went on since the build began
 };
 
 func:DIR = string() never fails  { pass ".npkmake"; };
 func:FILE = string() never fails { pass ".npkmake/state"; };
+func:STAMPS = string() never fails { pass ".npkmake/stamps"; };
 
 // Where `target` is, or where it would go: `hit` says which.
 struct:Place = { int64:at; bool:hit; };
@@ -59,6 +66,22 @@ pub func:store_put = NIL(Store->:s, move TraceRecord:r) never fails {
     pass NIL;
 };
 
+func:set_aside = NIL(string:msg) never fails {
+    string:s = string_concat("npkmake: warning: ", raw diag_code(Diag.StateUnusable));
+    drop say_err(string_concat(string_concat(s, ": "), msg));
+    pass NIL;
+};
+
+func:read_stamps = NIL(Stamps->:t, bool:warn) never fails {
+    if ((raw sx_stat(raw STAMPS())).found == Found.No) { pass NIL; }
+    Result<cstring>:cp = to_cstring(raw STAMPS());
+    if (cp.is_error) { pass NIL; }
+    Result<string>:data = read_file(cp.value);
+    if (!data.is_error) { if (raw stamps_decode(data.value, t)) { pass NIL; } }
+    if (warn) { drop set_aside(".npkmake/stamps can't be used and is set aside; every file is read again\n"); }
+    pass NIL;
+};
+
 // What's on the disk. A file that can't be used counts as none, with a warning.
 func:read_disk = List<TraceRecord>(bool:warn) never fails {
     List<TraceRecord>:none = raw list_init::<TraceRecord>(4i64);
@@ -71,15 +94,16 @@ func:read_disk = List<TraceRecord>(bool:warn) never fails {
         Decoded:d = raw state_decode(data.value);
         if (d.ok) { pass move(d.recs); }
     }
-    if (warn) {
-        drop say_err(string_concat("npkmake: warning: ", raw diag_code(Diag.StateUnusable)));
-        drop say_err(": .npkmake/state can't be used and is set aside; every target counts as new\n");
-    }
+    if (warn) { drop set_aside(".npkmake/state can't be used and is set aside; every target counts as new\n"); }
     pass none;
 };
 
-pub func:store_open = Store() never fails {
-    pass Store{ recs: raw read_disk(true), mine: raw list_init::<string>(8i64) };
+pub func:store_open = Store(bool:rehash) never fails {
+    Store:s = Store{ recs: raw read_disk(true), mine: raw list_init::<string>(8i64), stamps: raw stamps_init(), stepped: false };
+    // with --rehash each file is read once in this build; what's on the disk stays
+    // there until a new stamp takes its place
+    if (!rehash) { drop read_stamps(@s.stamps, true); }
+    pass s;
 };
 
 func:copy_list = List<PathDigest>(List<PathDigest>:l) never fails {
@@ -98,37 +122,88 @@ func:copy_record = TraceRecord(TraceRecord->:r) never fails {
         recipe: raw t_copy(string_from_bytes(r.recipe.ptr, r.recipe.len)),
         environment: raw t_copy(string_from_bytes(r.environment.ptr, r.environment.len)),
         tools: raw t_copy(string_from_bytes(r.tools.ptr, r.tools.len)),
-        inputs: raw copy_list(r.inputs), outputs: raw copy_list(r.outputs), millis: r.millis };
+        inputs: raw copy_list(r.inputs), outputs: raw copy_list(r.outputs),
+        has_depfile: r.has_depfile, found: raw copy_list(r.found), millis: r.millis };
 };
 
-func:write_tmp = bool(string:path, string:data) never fails {
+func:write_tmp = bool(string:path, string:data, bool:flush) never fails {
     Result<cstring>:cp = to_cstring(path);
     if (cp.is_error) { pass false; }
     Result<NIL>:w = write_file(cp.value, data);
     if (w.is_error) { pass false; }
+    if (!flush) { pass true; }
     pass (raw sx_fsync(path));
 };
 
-// Under the lock: read what's there now, put this build's records in, write
-// beside it, flush, rename, flush the directory. Nothing to add, nothing
-// written. False when it couldn't be done.
-pub func:store_commit = bool(Store->:s) never fails {
-    if (s.mine.count == 0i64) { pass true; }
-    if (!(raw sx_mkdirs(raw DIR()))) { pass false; }
-    Result<fd>:lk = sx_lock(".npkmake/lock");
-    if (lk.is_error) { pass false; }
+func:tmp_name = string(string:file) never fails {
+    Result<int64>:who = sys(raw SYS_GETPID());
+    string:t = string_concat(file, ".tmp.");
+    if (!who.is_error) { t = string_concat(t, int_to_string(who.value)); }
+    pass t;
+};
+
+// What a build that was stopped in the middle of its commit left. Whoever has
+// the lock is the only one who writes there.
+func:clear_left = NIL() never fails {
+    Listing:l = raw sx_list(raw DIR());
+    for (int64:i in 0i64...l.names.count) {
+        string:n = raw l_view(l.names, i);
+        if (!((raw t_starts(n, "state.tmp.")) || (raw t_starts(n, "stamps.tmp.")))) { continue; }
+        discard(raw sx_unlink(string_concat(string_concat(raw DIR(), "/"), n)));
+    }
+    pass NIL;
+};
+
+func:commit_records = bool(Store->:s) never fails {
     List<TraceRecord>:all = raw read_disk(false);
     for (int64:i in 0i64...s.mine.count) {
         int64:at = raw store_find(s, raw l_view(s.mine, i));
         if (at >= 0i64) { drop put_in(@all, raw copy_record(@s.recs[at])); }
     }
-    Result<int64>:who = sys(raw SYS_GETPID());
-    string:tmp = ".npkmake/state.tmp.";
-    if (!who.is_error) { tmp = string_concat(tmp, int_to_string(who.value)); }
-    bool:ok = raw write_tmp(tmp, raw state_encode(@all));
+    string:tmp = raw tmp_name(raw FILE());
+    bool:ok = raw write_tmp(tmp, raw state_encode(@all), true);
     if (ok) { ok = raw sx_rename(tmp, raw FILE()); }
     if (ok) { ok = raw sx_fsync(raw DIR()); }
     if (!ok) { discard(raw sx_unlink(tmp)); }
-    drop sx_unlock(lk.value);
     pass ok;
+};
+
+// Another build's stamps stay. One that no longer fits its file goes, so names
+// of files that are gone don't gather.
+func:commit_stamps = NIL(Store->:s) never fails {
+    Stamps:all = raw stamps_init();
+    drop read_stamps(@all, false);
+    for (int64:i in 1i64...s.stamps.files.count) {
+        if (!s.stamps.files[i].have) { continue; }
+        drop stamps_put(@all, raw pool_text(@s.stamps.names, StrId{ i: i }), s.stamps.files[i].stamp,
+                        string_from_bytes(s.stamps.files[i].digest.ptr, s.stamps.files[i].digest.len));
+    }
+    for (int64:i in 1i64...all.files.count) {
+        Stat:now = raw sx_stat(raw pool_text(@all.names, StrId{ i: i }));
+        all.files[i].have = ((now.found == Found.Yes) && (raw stamp_same(now.stamp, all.files[i].stamp)));
+    }
+    string:tmp = raw tmp_name(raw STAMPS());
+    // not flushed: a file that a crash cut short is noticed, and costs a reading
+    bool:ok = raw write_tmp(tmp, raw stamps_encode(@all), false);
+    if (ok) { ok = raw sx_rename(tmp, raw STAMPS()); }
+    if (!ok) { discard(raw sx_unlink(tmp)); }
+    pass NIL;
+};
+
+// Under the lock: read what's there now, put this build's records in, write
+// beside it, flush, rename, flush the directory. Nothing to add, nothing
+// written. False when it couldn't be done. That the stamps couldn't be written
+// is no failure: the next build reads the files.
+pub func:store_commit = bool(Store->:s) never fails {
+    bool:none = (s.mine.count == 0i64);
+    if (none && (!s.stamps.changed)) { pass true; }
+    if (!(raw sx_mkdirs(raw DIR()))) { pass none; }
+    Result<fd>:lk = sx_lock(".npkmake/lock");
+    if (lk.is_error) { pass none; }
+    drop clear_left();
+    bool:ok = true;
+    if (!none) { ok = raw commit_records(s); }
+    if (ok && s.stamps.changed) { drop commit_stamps(s); }
+    drop sx_unlock(lk.value);
+    pass (ok || none);
 };
