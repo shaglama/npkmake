@@ -29,21 +29,20 @@ func:bad_depfile = Depfile(int64:line, string:msg) never fails {
 };
 
 func:at_byte = uint8(DepLexer->:x, int64:i) never fails {
-    if (i >= x.src.len) { pass 10u8; }
-    pass x.src.ptr[i];
+    pass (raw byte_or(string_from_bytes(x.src.ptr, x.src.len), i, 10u8));
 };
 
 // The length of a line's end at `i`, or 0.
 func:line_end_at = int64(DepLexer->:x, int64:i) never fails {
     if (i >= x.src.len) { pass 0i64; }
-    if (x.src.ptr[i] == 10u8) { pass 1i64; }
-    if ((x.src.ptr[i] == 13u8) && ((i + 1i64) < x.src.len)) { if (x.src.ptr[i + 1i64] == 10u8) { pass 2i64; } }
+    if ((raw at_byte(x, i)) == 10u8) { pass 1i64; }
+    if (((raw at_byte(x, i)) == 13u8) && ((i + 1i64) < x.src.len)) { if ((raw at_byte(x, i + 1i64)) == 10u8) { pass 2i64; } }
     pass 0i64;
 };
 
 func:blank_at = bool(DepLexer->:x, int64:i) never fails {
     if (i >= x.src.len) { pass true; }
-    uint8:c = x.src.ptr[i];
+    uint8:c = (raw at_byte(x, i));
     pass ((c == 32u8) || (c == 9u8) || ((raw line_end_at(x, i)) > 0i64));
 };
 
@@ -52,7 +51,7 @@ func:next = bool(DepLexer->:x, bool:targets) never fails {
     x.ends = false;
     // white space, and a backslash that ends a line
     while (x.at < x.src.len) decreases x.src.len - x.at {
-        uint8:c = x.src.ptr[x.at];
+        uint8:c = (raw at_byte(x, x.at));
         if ((c == 32u8) || (c == 9u8)) { x.at = x.at + 1i64; continue; }
         if (c != 92u8) { break; }
         int64:n = raw line_end_at(x, x.at + 1i64);
@@ -68,12 +67,12 @@ func:next = bool(DepLexer->:x, bool:targets) never fails {
     defer { drop buf_free(@b); }
     while (x.at < x.src.len) decreases x.src.len - x.at {
         if (raw blank_at(x, x.at)) { break; }
-        uint8:c = x.src.ptr[x.at];
+        uint8:c = (raw at_byte(x, x.at));
         if (c == 36u8) {
             // `$$` is a dollar sign, and one alone is itself
             drop buf_byte(@b, 36u8);
             x.at = x.at + 1i64;
-            if (x.at < x.src.len) { if (x.src.ptr[x.at] == 36u8) { x.at = x.at + 1i64; } }
+            if (x.at < x.src.len) { if ((raw at_byte(x, x.at)) == 36u8) { x.at = x.at + 1i64; } }
             continue;
         }
         if (targets && (c == 58u8)) {
@@ -84,7 +83,7 @@ func:next = bool(DepLexer->:x, bool:targets) never fails {
         }
         if (c != 92u8) { drop buf_byte(@b, c); x.at = x.at + 1i64; continue; }
         int64:n = 0i64;
-        while ((x.at + n) < x.src.len) decreases x.src.len - (x.at + n) { if (x.src.ptr[x.at + n] != 92u8) { break; } n = n + 1i64; }
+        while ((x.at + n) < x.src.len) decreases x.src.len - (x.at + n) { if ((raw at_byte(x, x.at + n)) != 92u8) { break; } n = n + 1i64; }
         int64:to = x.at + n;
         uint8:after = raw at_byte(x, to);
         if ((to < x.src.len) && ((after == 32u8) || (after == 9u8))) {

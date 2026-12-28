@@ -67,6 +67,16 @@ pub func:stat_read = Stat(wild int8->:b) never fails {
     pass Stat{ found: Found.Yes, stamp: s };
 };
 
+// The kernel takes no path of 4,096 bytes and more, and no file system a name of
+// more than 255 bytes, so nothing is there. A name further up is looked at when
+// its turn comes.
+func:too_long = bool(string:path) never fails {
+    if (path.len >= 4096i64) { pass true; }
+    int64:from = 0i64;
+    for (int64:i in 0i64...path.len) { if (path.ptr[i] == 47u8) { from = i + 1i64; } }
+    pass ((path.len - from) > 255i64);
+};
+
 func:stat_at = Stat(int64:dir, string:path, int64:flags) never fails {
     Result<cstring>:cp = to_cstring(path);
     if (cp.is_error) { pass (raw stat_none(Found.Unknown)); }
@@ -74,7 +84,7 @@ func:stat_at = Stat(int64:dir, string:path, int64:flags) never fails {
     defer { dalloc(b); }
     Result<int64>:r = sys(raw NR_STATX(), dir, cp.value.ptr, flags, raw STATX_WANTED(), b);
     if (r.is_error) {
-        if (r.err == NotFound) { pass (raw stat_none(Found.No)); }
+        if ((r.err == NotFound) || (raw too_long(path))) { pass (raw stat_none(Found.No)); }
         // Below a file there's nothing. The kernel's word for that has no name
         // in Nitpick, so what stands above is looked at.
         string:up = raw p_dir(path);
@@ -260,6 +270,33 @@ pub func:sx_mkfifo = NIL(string:path) {
     pass NIL;
 };
 
+// A directory that only its owner may enter. False when there's something of
+// that name already, or it can't be made.
+pub func:sx_own_dir = bool(string:path) never fails { pass (raw one_name(raw NR_MKDIR(), path, 448i64)); };
+pub func:sx_rmdir = bool(string:path) never fails { pass (raw one_name(84i64, path, 0i64)); };
+
+// Sixteen hex digits from the kernel's random numbers, for a name that nobody guesses.
+pub func:sx_random_name = string() {
+    wild int8->:b = calloc(1i64, 8i64);
+    defer { dalloc(b); }
+    discard(relay sys(318i64, b, 8i64, 0i64));     // getrandom
+    string:digits = "0123456789abcdef";
+    Buf:t = raw buf_init();
+    for (int64:i in 0i64...8i64) {
+        int64:x = (b[i] =>! uint8) => int64;
+        drop buf_byte(@t, digits.ptr[x >> 4i64]);
+        drop buf_byte(@t, digits.ptr[x & 15i64]);
+    }
+    pass (raw buf_take(@t));
+};
+
+// Where files of a moment go: `TMPDIR`, or `/tmp`.
+pub func:sx_tmp_dir = string() never fails {
+    EnvVar:t = raw sx_env("TMPDIR");
+    if (t.set && (t.value.len > 0i64)) { pass (raw t_copy(t.value)); }
+    pass "/tmp";
+};
+
 // What a symbolic link says. The kernel holds that to 4,096 bytes.
 pub func:sx_readlink = string(string:path) {
     cstring:cp = relay to_cstring(path);
@@ -344,6 +381,115 @@ pub func:sx_poll = List<int64>(List<int64>:fds, int64:ms) {
     pass out;
 };
 
+// Opens a name, and the descriptor is ours alone: `O_CLOEXEC` is added.
+// 2048 is `O_NONBLOCK`, 2 `O_RDWR`, 64 `O_CREAT`, 128 `O_EXCL`.
+pub func:sx_open = int64(string:path, int64:flags) {
+    cstring:cp = relay to_cstring(path);
+    fd:f = relay open(cp, flags | 524288i64, 384i64);
+    pass (raw num(f));
+};
+pub func:sx_close = NIL(int64:f) never fails {
+    if (f < 0i64) { pass NIL; }
+    Result<NIL>:c = close((f =>! int32) =>! fd);
+    if (c.is_error) { }
+    pass NIL;
+};
+
+// A file without a name in the directory for such files; it's gone when it's
+// closed. 4259842 is `O_TMPFILE | O_RDWR`. Where a file system can't do that,
+// it gets a name and loses it at once.
+pub func:sx_nameless = int64() {
+    string:dir = raw sx_tmp_dir();
+    Result<int64>:t = sx_open(dir, 4259842i64);
+    if (!t.is_error) { pass t.value; }
+    string:name = string_concat(string_concat(dir, "/npkmake-"), relay sx_random_name());
+    int64:f = relay sx_open(name, 194i64);
+    discard(raw sx_unlink(name));
+    pass f;
+};
+pub func:sx_rewind = NIL(int64:f) { discard(relay sys(8i64, f, 0i64, 0i64)); pass NIL; };      // lseek
+
+// One byte, if there's one now. Without: `WouldBlock`; at the end: 0 to 255 is
+// a byte and -1 is none.
+pub func:sx_read_byte = int64(int64:f) {
+    wild int8->:b = calloc(1i64, 1i64);
+    defer { dalloc(b); }
+    int64:n = relay sys(raw NR_READ(), f, b, 1i64);
+    if (n < 1i64) { pass (0i64 - 1i64); }
+    pass (b[0i64] =>! uint8) => int64;
+};
+pub func:sx_write_byte = NIL(int64:f, uint8:v) {
+    wild int8->:b = calloc(1i64, 1i64);
+    defer { dalloc(b); }
+    b[0i64] = v =>! int8;
+    discard(relay sys(1i64, f, b, 1i64));
+    pass NIL;
+};
+
+// All bytes of a descriptor to another, from where it stands.
+pub func:sx_pour = bool(int64:from, int64:to) never fails {
+    wild int8->:b = alloc(65536i64);
+    defer { dalloc(b); }
+    // until the end of the file
+    while (true) unbounded {
+        Result<int64>:r = sys(raw NR_READ(), from, b, 65536i64);
+        if (r.is_error) { if (r.err == Interrupted) { continue; } pass false; }
+        if (r.value == 0i64) { pass true; }
+        Result<NIL>:w = nio_write_all((to =>! int32) =>! fd, b, r.value);
+        if (w.is_error) { pass false; }
+    }
+    pass true;
+};
+pub func:sx_put_mem = bool(int64:to, wild int8->:p, int64:n) never fails {
+    if (n == 0i64) { pass true; }
+    Result<NIL>:w = nio_write_all((to =>! int32) =>! fd, p, n);
+    pass (!w.is_error);
+};
+
+// From here on what's printed goes where errors go, and what comes back is a
+// descriptor for the old place. No job gets that one. 1030 is F_DUPFD_CLOEXEC,
+// and 33 dup2.
+pub func:sx_stdout_aside = int64() {
+    int64:was = relay sys(raw SYS_FCNTL(), 1i64, 1030i64, 10i64);
+    discard(relay sys(33i64, 2i64, 1i64));
+    pass was;
+};
+
+pub func:sx_pid = int64() never fails {
+    Result<int64>:me = sys(raw SYS_GETPID());
+    if (me.is_error) { pass 0i64; }
+    pass me.value;
+};
+
+pub func:sx_put_all = bool(int64:to, string:s) never fails {
+    if (s.len == 0i64) { pass true; }
+    wild int8->:b = alloc(s.len);
+    discard(mcpy(b, s.ptr, s.len));
+    bool:ok = raw sx_put_mem(to, b, s.len);
+    dalloc(b);
+    pass ok;
+};
+
+// The lock that GNU Make 4.4 takes on the file of `--sync-mutex`: `fcntl`'s, on
+// the first byte. `flock` is another lock, and the two don't see each other.
+// It waits for the holder. 7 is F_SETLKW; 1 is F_WRLCK and 2 F_UNLCK.
+pub func:sx_byte_lock = NIL(int64:f, bool:take) never fails {
+    wild int8->:b = calloc(1i64, 32i64);
+    defer { dalloc(b); }
+    wild int16->:h = b =>! wild int16->;
+    h[0i64] = 2i16;
+    if (take) { h[0i64] = 1i16; }
+    wild int64->:q = b =>! wild int64->;
+    q[2i64] = 1i64;
+    // a signal may end the wait early; it's asked for again
+    while (true) unbounded {
+        Result<int64>:r = sys(raw SYS_FCNTL(), f, 7i64, b);
+        if (r.is_error) { if (r.err == Interrupted) { continue; } }
+        break;
+    }
+    pass NIL;
+};
+
 // --- signals and processes -----------------------------------------------------
 
 // A set of signals: bit `n - 1` stands for signal `n`.
@@ -389,6 +535,18 @@ pub func:sx_signal_next = int64(int64:sfd) {
 
 pub func:sx_kill = NIL(int64:who, int64:n) {
     discard(relay sys(raw NR_KILL(), who, n));
+    pass NIL;
+};
+// Ends us by a signal, so that whoever started us sees the true cause.
+pub func:sx_die_of = NIL(int64:n) never fails {
+    Result<NIL>:d = sx_sig_default(n);
+    if (d.is_error) { }
+    Result<int64>:m = sx_sigmask(0i64);
+    if (m.is_error) { }
+    Result<int64>:me = sys(raw SYS_GETPID());
+    if (me.is_error) { pass NIL; }
+    Result<NIL>:k = sx_kill(me.value, n);
+    if (k.is_error) { }
     pass NIL;
 };
 pub func:sx_setpgid = NIL(int64:who, int64:group) {

@@ -8,30 +8,25 @@ use "../eval/vars.npk".*;
 use "../eval/words.npk".*;
 use "../graph/instantiate.npk".*;
 use "../parse/remake.npk".*;
+use "../report/explain_graph.npk".*;
+use "../report/trace_json.npk".*;
 use "../sched/make_run.npk".*;
 use "../sched/scheduler.npk".*;
 use "../sys/sys_ext.npk".*;
 use "../contracts/dag_spec.npk".*;
+use "../contracts/graph_nodes.npk".*;
 use "./cli.npk".*;
+use "./make_jobs.npk".*;
 use "./makeflags.npk".*;
 
 // The first option of the command line that's known and does nothing for a
-// Makefile yet, or "". What an outer make passes on in `MAKEFLAGS` isn't
-// refused: one job at a time is within what `-j` allows.
+// Makefile yet, or "".
 pub func:idle_for_makefiles = string(Options->:o) never fails {
-    if (o.jobs >= 0i64) { pass "-j"; }
-    if (o.load.len > 0i64) { pass "-l"; }
-    if (o.sync.len > 0i64) { pass "-O"; }
     if (o.print_data) { pass "-p"; }
     if (o.hash) { pass "--hash"; }
-    if (o.explain) { pass "--explain for a Makefile"; }
-    if (o.explain_file.len > 0i64) { pass "--explain-file"; }
-    if (o.graph.len > 0i64) { pass "--graph"; }
-    if (o.trace_file.len > 0i64) { pass "--trace-file"; }
     if (o.rehash) { pass "--rehash"; }
     if (o.fresh_proofs) { pass "--fresh-proofs"; }
     if (o.strict_tools) { pass "--strict-tools"; }
-    if ((o.auth.len > 0i64) || (o.mutex.len > 0i64)) { pass "a job server"; }
     pass "";
 };
 
@@ -57,9 +52,9 @@ func:room = string(string:name, string:how) never fails {
     pass string_concat(string_concat(string_concat(s, " directory '"), here.value), "'\n");
 };
 
-func:build = int32(Vars->:v, Options->:o, Start->:s) never fails {
-    Run:r = raw run_init(v, "");
-    if (!(raw read_build(v, @r, s, o))) { pass EXIT_USAGE; }
+// `out`: where a graph goes; with one nothing is built.
+func:build = int32(Vars->:v, Run->:r, Options->:o, Start->:s, int64:out) never fails {
+    if (!(raw read_build(v, r, s, o))) { pass EXIT_USAGE; }
     string:name = string_from_bytes(s.name.ptr, s.name.len);
     List<string>:goals = raw list_init::<string>(4i64);
     for (int64:g in 0i64...o.goals.count) { drop l_push(@goals, raw plain_name(string_from_bytes(o.goals[g].ptr, o.goals[g].len))); }
@@ -75,9 +70,17 @@ func:build = int32(Vars->:v, Options->:o, Start->:s) never fails {
         }
         drop say_goal(v, @r.g, raw l_view(goals, 0i64));
     }
-    bool:well = raw run_goals(v, @r, goals);
-    if (v.failed) { drop report_fault(v); drop clear_passing(v, @r); pass EXIT_USAGE; }
-    drop clear_passing(v, @r);
+    if (o.graph.len > 0i64) {
+        string:first = "(none)";
+        if (s.files.count > 0i64) { first = raw t_copy(raw l_view(s.files, 0i64)); }
+        Picture:p = raw picture_of_makefile(v, r, goals, first);
+        if (v.failed) { pass EXIT_USAGE; }
+        if (!(raw picture_put(@p, string_from_bytes(o.graph.ptr, o.graph.len), out))) { pass EXIT_BUILD; }
+        pass EXIT_OK;
+    }
+    bool:well = raw run_goals(v, r, goals);
+    drop clear_passing(v, r);
+    if (v.failed) { pass EXIT_USAGE; }
     if (!well) { pass EXIT_USAGE; }
     if (r.due) { pass 1i32; }
     pass EXIT_OK;
@@ -86,24 +89,46 @@ func:build = int32(Vars->:v, Options->:o, Start->:s) never fails {
 // `words`: the command line without the program's name. `files`: the Makefiles,
 // or none when there's no build file at all.
 pub func:make_main = int32(string:program, string:command, List<string>:words, List<string>:files) never fails {
-    Start:s = Start{ env: raw list_init::<string>(16i64), program: raw t_copy(command), name: raw base_name(program), files: raw l_copy(files) };
+    Start:s = Start{ env: raw list_init::<string>(16i64), program: raw t_copy(command), name: raw base_name(program), files: raw l_copy(files), enter: "", leave: "" };
     cstring[]:mine = environ();
     for (int64:k in 0i64...mine.len) { drop l_push(@s.env, string_from_bytes(mine[k].ptr, mine[k].len)); }
     Vars:v = raw v_init(raw l_copy(s.env), false);
     Options:o = raw options_init();
     drop options_read(@o, raw makeflags_words(raw expand(@v, "$(GNUMAKEFLAGS)")));
     drop options_read(@o, raw makeflags_words(raw expand(@v, "$(MAKEFLAGS)")));
-    drop options_read(@o, words);
+    drop read_own(@o, words);
     if (o.failed) { drop report(Diag.Option, string_from_bytes(o.msg.ptr, o.msg.len)); pass EXIT_USAGE; }
     if (v.level > 0i64) {
         s.name = string_concat(string_concat(string_from_bytes(s.name.ptr, s.name.len), "["), string_concat(int_to_string(v.level), "]"));
     }
     bool:tell = (o.print_dir == 1i64);
     if ((o.print_dir == 0i64) && ((o.dirs.count > 0i64) || (v.level > 0i64)) && (o.silent != 1i64)) { tell = true; }
+    if (o.graph.len > 0i64) { tell = false; }
     string:name = raw t_copy(string_from_bytes(s.name.ptr, s.name.len));
-    if (tell) { v.room = raw room(name, "Entering"); }
-    int32:code = raw build(@v, @o, @s);
-    if (tell && (v.room.len == 0i64)) { drop say(raw room(name, "Leaving")); }
+    if (tell) { s.enter = raw room(name, "Entering"); s.leave = raw room(name, "Leaving"); }
+    v.room = raw t_copy(string_from_bytes(s.enter.ptr, s.enter.len));
+    Run:r = raw run_init(@v, "");
+    drop jobs_join(@v, @r.crew, @o, name);
+    r.explain = o.explain;
+    r.log.wanted = ((o.explain_file.len > 0i64) || (o.trace_file.len > 0i64));
+    int64:out = 1i64;
+    if (o.graph.len > 0i64) {
+        // what a Makefile says while it's read, or a recipe that remakes it, isn't the graph's
+        Result<int64>:aside = sx_stdout_aside();
+        if (!aside.is_error) { out = aside.value; }
+    }
+    int32:code = raw build(@v, @r, @o, @s, out);
+    if (tell && (v.room.len == 0i64) && (!r.crew.apart)) { drop say(string_from_bytes(s.leave.ptr, s.leave.len)); }
+    drop jobs_end(@r.crew);
+    if (r.log.wanted && (o.graph.len == 0i64)) {
+        if (v.failed) { drop log_note(@r.log, Diag.Syntax, false, string_from_bytes(v.msg.ptr, v.msg.len), ""); }
+        string:first = "(none)";
+        if (files.count > 0i64) { first = raw t_copy(raw l_view(files, 0i64)); }
+        if (!(raw reports_out(@r.log, string_from_bytes(o.explain_file.ptr, o.explain_file.len), string_from_bytes(o.trace_file.ptr, o.trace_file.len), first, true, code))) {
+            if (code == EXIT_OK) { code = EXIT_BUILD; }
+        }
+    }
+    if (r.crew.signal != 0i64) { drop sx_die_of(r.crew.signal); }      // whoever started us sees what it was
     pass code;
 };
 

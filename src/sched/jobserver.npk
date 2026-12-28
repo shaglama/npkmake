@@ -1,0 +1,167 @@
+// The job server (WP-26, doc 03 section 3): a pipe that holds one byte for each
+// job that may run besides the first of every process. We make it, or take the
+// one that a make above us named.
+mod:jobserver;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../driver/makeflags.npk".*;
+use "../sys/sys_ext.npk".*;
+
+pub struct:Jobserver = {
+    bool:open;
+    int64:rd; int64:wr;       // our own open files; one and the same for a FIFO
+    int64:own_wr;             // the one that we have to close, or -1
+    bool:mine;                // we made it, so we count and remove it
+    string:dir; string:path;
+    Tokens:t;
+    List<int64>:bytes;        // the tokens that we hold, as they were read
+    bool:broken;              // it was closed on us
+};
+
+pub func:server_none = Jobserver(int64:slots) never fails {
+    pass Jobserver{ open: false, rd: 0i64 - 1i64, wr: 0i64 - 1i64, own_wr: 0i64 - 1i64, mine: false, dir: "", path: "",
+                    t: Tokens{ slots: slots, held: 0i64, running: 0i64 }, bytes: raw list_init::<int64>(2i64), broken: false };
+};
+
+// A FIFO of our own with `slots - 1` tokens in it, in a directory that only we
+// may enter. Not `on` when that can't be made.
+pub func:server_make = Jobserver(int64:slots) never fails {
+    Jobserver:s = raw server_none(slots);
+    Result<string>:tail = sx_random_name();
+    if (tail.is_error) { pass s; }
+    s.dir = string_concat(string_concat(raw sx_tmp_dir(), "/npkmake-"), tail.value);
+    if (!(raw sx_own_dir(string_from_bytes(s.dir.ptr, s.dir.len)))) { pass s; }
+    s.mine = true;
+    s.path = string_concat(string_from_bytes(s.dir.ptr, s.dir.len), "/jobs");
+    Result<NIL>:m = sx_mkfifo(string_from_bytes(s.path.ptr, s.path.len));
+    if (m.is_error) { drop server_remove(@s); pass s; }
+    // O_RDWR | O_NONBLOCK: the open waits for nobody, and the FIFO never ends
+    Result<int64>:f = sx_open(string_from_bytes(s.path.ptr, s.path.len), 2050i64);
+    if (f.is_error) { drop server_remove(@s); pass s; }
+    s.rd = f.value;
+    s.wr = f.value;
+    s.own_wr = f.value;
+    for (int64:i in 1i64...slots) {
+        Result<NIL>:w = sx_write_byte(s.wr, 43u8);
+        if (w.is_error) { drop sx_close(s.rd); drop server_remove(@s); pass s; }
+    }
+    s.open = true;
+    pass s;
+};
+
+func:server_remove = NIL(Jobserver->:s) never fails {
+    if (s.path.len > 0i64) { discard(raw sx_unlink(string_from_bytes(s.path.ptr, s.path.len))); }
+    if (s.dir.len > 0i64) { discard(raw sx_rmdir(string_from_bytes(s.dir.ptr, s.dir.len))); }
+    s.mine = false;
+    pass NIL;
+};
+
+// Why a server that was named can't be used; empty when it can.
+pub struct:Joined = { bool:ok; string:why; Jobserver:s; };
+
+// The server that `--jobserver-auth=` names.
+pub func:server_join = Joined(string:auth, int64:slots) never fails {
+    Joined:j = Joined{ ok: false, why: "", s: raw server_none(slots) };
+    Server:n = raw server_of(auth);
+    if (n.kind == ServerKind.Unknown) { j.why = string_concat(string_concat("invalid --jobserver-auth string '", auth), "'"); pass j; }
+    if ((n.kind == ServerKind.None) || (n.kind == ServerKind.Closed)) { pass j; }
+    if (n.kind == ServerKind.Fifo) {
+        string:path = raw t_copy(string_from_bytes(n.path.ptr, n.path.len));
+        bool:there = false;
+        Stat:st = raw sx_stat(path);
+        if (st.found == Found.Yes) { there = raw is_fifo(st.stamp); }
+        Result<int64>:f = sx_open(path, 2050i64);
+        string:why = string_concat("cannot open jobserver ", path);
+        if (st.found == Found.No) { why = string_concat(why, ": No such file or directory"); }
+        if (f.is_error) { j.why = move(why); pass j; }
+        if (!there) { drop sx_close(f.value); j.why = move(why); pass j; }
+        j.s.rd = f.value;
+        j.s.wr = f.value;
+        j.s.own_wr = f.value;
+        j.s.open = true;
+        j.ok = true;
+        pass j;
+    }
+    // Two descriptors that we inherited. `O_NONBLOCK` belongs to the open file,
+    // which the whole build shares, so it's never set there: the same pipe is
+    // opened once more, and that open file is ours.
+    if (!((raw sx_fd_open(n.rd)) && (raw sx_fd_open(n.wr)))) { pass j; }
+    if (!((raw is_fifo((raw sx_fstat((n.rd =>! int32) =>! fd)).stamp)) && (raw is_fifo((raw sx_fstat((n.wr =>! int32) =>! fd)).stamp)))) { pass j; }
+    Result<int64>:r = sx_open(string_concat("/proc/self/fd/", int_to_string(n.rd)), 2048i64);
+    if (r.is_error) { pass j; }
+    j.s.rd = r.value;
+    j.s.own_wr = r.value;
+    j.s.wr = n.wr;
+    j.s.open = true;
+    j.ok = true;
+    pass j;
+};
+
+// Writes back what isn't needed any more, the last one that came first.
+func:put_back = NIL(Jobserver->:s, int64:n) never fails {
+    for (int64:i in 0i64...n) {
+        if (s.bytes.count == 0i64) { break; }
+        int64:b = raw list_pop(@s.bytes);
+        // a pipe that's full has had more written to it than was read: not by us
+        while (true) unbounded {
+            Result<NIL>:w = sx_write_byte(s.wr, b =>! uint8);
+            if (w.is_error) { if (w.err == Interrupted) { continue; } }
+            break;
+        }
+    }
+    pass NIL;
+};
+
+func:step = NIL(Jobserver->:s, TokenEvent:e) never fails {
+    TokenStep:x = raw tokens_step(s.t, e);
+    s.t = x.t;
+    drop put_back(s, x.give_back);
+    pass NIL;
+};
+
+// May one more job start with what's in hand? If not, one token is asked for.
+// Nothing here waits: `poll` says that a byte was there, and another process
+// may have been quicker.
+pub func:server_may_start = bool(Jobserver->:s) never fails {
+    if (raw tokens_can_start(s.t)) { pass true; }
+    if ((!s.open) || s.broken) { pass false; }
+    if ((s.t.held + 1i64) >= s.t.slots) { pass false; }
+    Result<int64>:b = sx_read_byte(s.rd);
+    if (b.is_error) {
+        if (b.err == WouldBlock) { drop step(s, TokenEvent.WouldBlock); pass false; }
+        if (b.err != Interrupted) { s.broken = true; }
+        pass false;
+    }
+    if (b.value < 0i64) { s.broken = true; pass false; }
+    drop list_push(@s.bytes, b.value);
+    drop step(s, TokenEvent.TokenRead);
+    pass (raw tokens_can_start(s.t));
+};
+
+pub func:server_started = NIL(Jobserver->:s) never fails { drop step(s, TokenEvent.JobStarted); pass NIL; };
+pub func:server_not_started = NIL(Jobserver->:s) never fails { drop step(s, TokenEvent.StartFailed); pass NIL; };
+pub func:server_ended = NIL(Jobserver->:s) never fails { drop step(s, TokenEvent.JobEnded); pass NIL; };
+// Gives back what no running job needs.
+pub func:server_rest = NIL(Jobserver->:s) never fails { drop step(s, TokenEvent.Stop); pass NIL; };
+
+// The end: how many tokens are missing in a server of ours, which is removed.
+pub func:server_end = int64(Jobserver->:s) never fails {
+    if (!s.open) { pass 0i64; }
+    drop server_rest(s);
+    int64:lost = 0i64;
+    if (s.mine) {
+        int64:there = 0i64;
+        // each turn takes a byte out
+        while (there < s.t.slots) decreases s.t.slots - there {
+            Result<int64>:b = sx_read_byte(s.rd);
+            if (b.is_error) { break; }
+            there = there + 1i64;
+        }
+        lost = (s.t.slots - 1i64) - there;
+        drop server_remove(s);
+    }
+    drop sx_close(s.own_wr);
+    s.open = false;
+    pass lost;
+};

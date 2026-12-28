@@ -152,3 +152,57 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
     p.sources = names.items.count - made;
     pass p;
 };
+
+// --- which of the ready ones goes first ----------------------------------------
+//
+// The one with the smallest rank, and of those the one with the smallest
+// number, which is its place on the way down. A heap: what's below `i` stands at
+// `2i + 1` and `2i + 2`.
+
+#[derive(Copy)]
+struct:Due = { int64:rank; int64:number; int64:what; };
+pub struct:Queue = { List<Due>:heap; };
+
+pub func:queue_init = Queue() never fails { pass Queue{ heap: raw list_init::<Due>(16i64) }; };
+
+func:sooner = bool(Due:a, Due:b) never fails {
+    if (a.rank != b.rank) { pass (a.rank < b.rank); }
+    pass (a.number < b.number);
+};
+
+pub func:queue_add = NIL(Queue->:q, int64:rank, int64:number, int64:what) never fails {
+    drop list_push(@q.heap, Due{ rank: rank, number: number, what: what });
+    int64:i = q.heap.count - 1i64;
+    while (i > 0i64) decreases i {
+        int64:up = (i - 1i64) / 2i64;
+        Due:a = q.heap[i];
+        Due:b = q.heap[up];
+        if (!(raw sooner(a, b))) { break; }
+        q.heap[i] = b;
+        q.heap[up] = a;
+        i = up;
+    }
+    pass NIL;
+};
+
+// The queue has to hold something.
+pub func:queue_take = int64(Queue->:q) never fails {
+    Due:first = q.heap[0i64];
+    Due:last = raw list_pop(@q.heap);
+    int64:n = q.heap.count;
+    if (n > 0i64) {
+        q.heap[0i64] = last;
+        int64:i = 0i64;
+        while (((2i64 * i) + 1i64) < n) decreases n - i {
+            int64:c = (2i64 * i) + 1i64;
+            if ((c + 1i64) < n) { if (raw sooner(q.heap[c + 1i64], q.heap[c])) { c = c + 1i64; } }
+            Due:a = q.heap[i];
+            Due:b = q.heap[c];
+            if (!(raw sooner(b, a))) { break; }
+            q.heap[i] = b;
+            q.heap[c] = a;
+            i = c;
+        }
+    }
+    pass first.what;
+};

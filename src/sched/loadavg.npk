@@ -1,0 +1,45 @@
+// How busy the machine is, for `-l` (WP-24): the first number of
+// `/proc/loadavg`, in hundredths.
+mod:loadavg;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../base/text.npk".*;
+
+pub func:LOAD_FILE = string() never fails { pass "/proc/loadavg"; };
+
+// `3`, `0.5` or `12.375` in hundredths, what's behind them cut off; -1 when no
+// number stands there. More than a million counts as a million.
+pub func:hundredths = int64(string:s) never fails {
+    int64:n = 0i64;
+    int64:i = 0i64;
+    bool:some = false;
+    while (i < s.len) decreases s.len - i {
+        if ((s.ptr[i] < 48u8) || (s.ptr[i] > 57u8)) { break; }
+        if (n < 1000000i64) { n = (n * 10i64) + ((s.ptr[i] => int64) - 48i64); }
+        if (n > 1000000i64) { n = 1000000i64; }
+        some = true;
+        i = i + 1i64;
+    }
+    if (i < s.len) {
+        if (s.ptr[i] == 46u8) { i = i + 1i64; } else { if ((s.ptr[i] != 32u8) && (s.ptr[i] != 10u8)) { pass (0i64 - 1i64); } i = s.len; }
+    }
+    for (int64:k in 0i64...2i64) {
+        n = n * 10i64;
+        if ((i + k) >= s.len) { continue; }
+        uint8:c = s.ptr[i + k];
+        if ((c < 48u8) || (c > 57u8)) { i = s.len; continue; }
+        n = n + ((c => int64) - 48i64);
+        some = true;
+    }
+    if (!some) { pass (0i64 - 1i64); }
+    pass n;
+};
+
+// The load now, or -1 when the file doesn't say.
+pub func:load_now = int64(string:file) never fails {
+    Result<cstring>:cp = to_cstring(file);
+    if (cp.is_error) { pass (0i64 - 1i64); }
+    Result<string>:t = read_file(cp.value);
+    if (t.is_error) { pass (0i64 - 1i64); }
+    pass (raw hundredths(t.value));
+};

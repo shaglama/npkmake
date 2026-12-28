@@ -1,0 +1,294 @@
+// The reports that say why a target ran and what needs what (WP-29): the file of
+// `--explain-file`, and what `--graph` prints. Their shapes are
+// `ExplainReportV1` and `GraphReportV1` in the plan's schema.
+mod:explain_graph;
+
+use "../base/text.npk".*;
+use "../cache/state.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/graph_nodes.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/strpool.npk".*;
+use "../graph/topo.npk".*;
+use "../sys/sys_ext.npk".*;
+
+pub func:VERSION = string() never fails { pass "0.0.7"; };
+
+// --- JSON -------------------------------------------------------------------------
+
+// The length of the UTF-8 character that begins at `i`, or 0 when none does.
+func:char_len = int64(string:s, int64:i) never fails {
+    int64:c = s.ptr[i] => int64;
+    if (c < 128i64) { pass 1i64; }
+    int64:n = 0i64;
+    if ((c >= 194i64) && (c < 224i64)) { n = 2i64; }
+    if ((c >= 224i64) && (c < 240i64)) { n = 3i64; }
+    if ((c >= 240i64) && (c < 245i64)) { n = 4i64; }
+    if ((n == 0i64) || ((i + n) > s.len)) { pass 0i64; }
+    for (int64:k in 1i64...n) { if ((s.ptr[i + k] < 128u8) || (s.ptr[i + k] > 191u8)) { pass 0i64; } }
+    int64:d = s.ptr[i + 1i64] => int64;
+    // too long a form, half of a pair, or beyond the last character
+    if ((c == 224i64) && (d < 160i64)) { pass 0i64; }
+    if ((c == 237i64) && (d > 159i64)) { pass 0i64; }
+    if ((c == 240i64) && (d < 144i64)) { pass 0i64; }
+    if ((c == 244i64) && (d > 143i64)) { pass 0i64; }
+    pass n;
+};
+
+// A text in quotes. A byte that's no UTF-8 can't stand in JSON, so U+FFFD does.
+pub func:json_text = NIL(Buf->:b, string:s) never fails {
+    drop buf_byte(b, 34u8);
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        int64:n = raw char_len(s, i);
+        if (n == 0i64) { drop buf_str(b, "\\ufffd"); i = i + 1i64; continue; }
+        if (n > 1i64) { drop buf_str(b, raw t_slice(s, i, i + n)); i = i + n; continue; }
+        i = i + 1i64;
+        if ((c == 34u8) || (c == 92u8)) { drop buf_byte(b, 92u8); drop buf_byte(b, c); continue; }
+        if (c == 10u8) { drop buf_str(b, "\\n"); continue; }
+        if (c < 32u8) {
+            string:hex = "0123456789abcdef";
+            drop buf_str(b, "\\u00");
+            drop buf_byte(b, hex.ptr[(c => int64) / 16i64]);
+            drop buf_byte(b, hex.ptr[(c => int64) % 16i64]);
+            continue;
+        }
+        drop buf_byte(b, c);
+    }
+    drop buf_byte(b, 34u8);
+    pass NIL;
+};
+
+// `"name":`, with a comma before it unless it's the first.
+pub func:json_name = NIL(Buf->:b, bool:first, string:name) never fails {
+    if (!first) { drop buf_str(b, ","); }
+    drop json_text(b, name);
+    drop buf_byte(b, 58u8);
+    pass NIL;
+};
+pub func:json_number = NIL(Buf->:b, bool:first, string:name, int64:n) never fails { drop json_name(b, first, name); drop buf_str(b, int_to_string(n)); pass NIL; };
+pub func:json_string = NIL(Buf->:b, bool:first, string:name, string:s) never fails { drop json_name(b, first, name); drop json_text(b, s); pass NIL; };
+pub func:json_bool = NIL(Buf->:b, bool:first, string:name, bool:x) never fails {
+    drop json_name(b, first, name);
+    if (x) { drop buf_str(b, "true"); } else { drop buf_str(b, "false"); }
+    pass NIL;
+};
+
+func:json_list = NIL(Buf->:b, bool:first, string:name, List<string>:l) never fails {
+    drop json_name(b, first, name);
+    drop buf_str(b, "[");
+    for (int64:i in 0i64...l.count) { if (i > 0i64) { drop buf_str(b, ","); } drop json_text(b, raw l_view(l, i)); }
+    drop buf_str(b, "]");
+    pass NIL;
+};
+
+// Writes a report where the command line said. It may be a pipe or a device, so
+// it isn't written beside and renamed.
+pub func:write_report = bool(string:path, string:text) never fails {
+    Result<int64>:f = sx_open(path, 577i64);      // O_WRONLY | O_CREAT | O_TRUNC
+    if (!f.is_error) {
+        bool:ok = raw sx_put_all(f.value, text);
+        drop sx_close(f.value);
+        if (ok) { pass true; }
+    }
+    drop report(Diag.ReportWrite, string_concat(path, " can't be written"));
+    pass false;
+};
+
+// --- why ----------------------------------------------------------------------------
+
+pub func:explain_json = string(Log->:l, string:file, bool:makefile, int64:code) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "{");
+    drop json_string(@b, true, "report", "explain");
+    drop json_string(@b, false, "npkmakeVersion", raw VERSION());
+    drop json_string(@b, false, "buildFile", file);
+    if (makefile) { drop json_string(@b, false, "buildFileKind", "Makefile"); drop json_string(@b, false, "evalMode", "Gnu"); }
+    else { drop json_string(@b, false, "buildFileKind", "Npkfile"); drop json_string(@b, false, "evalMode", "Hash"); }
+    drop json_number(@b, false, "exitCode", code);
+    drop json_name(@b, false, "decisions");
+    drop buf_str(@b, "[");
+    for (int64:i in 0i64...l.all.count) {
+        if (i > 0i64) { drop buf_str(@b, ","); }
+        drop buf_str(@b, "\n{");
+        drop json_string(@b, true, "target", string_from_bytes(l.all[i].target.ptr, l.all[i].target.len));
+        drop json_list(@b, false, "outputs", l.all[i].outputs);
+        drop json_string(@b, false, "reason", raw reason_name(l.all[i].reason));
+        if (l.all[i].detail.len > 0i64) { drop json_string(@b, false, "detail", string_from_bytes(l.all[i].detail.ptr, l.all[i].detail.len)); }
+        drop json_bool(@b, false, "toolsKnown", l.all[i].tools_known);
+        drop json_bool(@b, false, "executed", l.all[i].executed);
+        if (l.all[i].executed) { drop json_number(@b, false, "exitCode", l.all[i].exit_code); }
+        drop json_number(@b, false, "durationUs", l.all[i].took_us);
+        drop buf_str(@b, "}");
+    }
+    drop buf_str(@b, "]");
+    drop json_name(@b, false, "diagnostics");
+    drop buf_str(@b, "[");
+    for (int64:i in 0i64...l.said.count) {
+        if (i > 0i64) { drop buf_str(@b, ","); }
+        drop buf_str(@b, "\n{");
+        drop json_string(@b, true, "code", raw diag_code(l.said[i].diag));
+        if (l.said[i].warning) { drop json_string(@b, false, "severity", "Warning"); } else { drop json_string(@b, false, "severity", "Error"); }
+        drop json_string(@b, false, "message", string_from_bytes(l.said[i].msg.ptr, l.said[i].msg.len));
+        if (l.said[i].target.len > 0i64) { drop json_string(@b, false, "target", string_from_bytes(l.said[i].target.ptr, l.said[i].target.len)); }
+        drop buf_str(@b, "}");
+    }
+    drop buf_str(@b, "]}\n");
+    pass (raw buf_take(@b));
+};
+
+// --- what needs what -----------------------------------------------------------------
+
+pub struct:Knot = { bool:phony; bool:recipe; List<string>:names; int64:line; string:file; };
+#[derive(Copy)]
+pub struct:Tie = { int64:from; int64:to; EdgeKind:kind; };
+pub struct:Picture = { string:file; List<string>:goals; List<Knot>:knots; List<Tie>:ties; };
+
+pub func:picture_init = Picture(string:file, List<string>:goals) never fails {
+    pass Picture{ file: raw t_copy(file), goals: raw l_copy(goals), knots: raw list_init::<Knot>(16i64), ties: raw list_init::<Tie>(16i64) };
+};
+
+func:kind_name = string(EdgeKind:k) never fails {
+    pick (k) {
+        (EdgeKind.Normal)     { pass "Normal"; },
+        (EdgeKind.OrderOnly)  { pass "OrderOnly"; },
+        (EdgeKind.Discovered) { pass "Discovered"; }
+    }
+    pass "";
+};
+
+pub func:picture_json = string(Picture->:p) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "{");
+    drop json_string(@b, true, "report", "graph");
+    drop json_string(@b, false, "npkmakeVersion", raw VERSION());
+    drop json_string(@b, false, "buildFile", string_from_bytes(p.file.ptr, p.file.len));
+    drop json_list(@b, false, "goals", p.goals);
+    drop json_name(@b, false, "nodes");
+    drop buf_str(@b, "[");
+    for (int64:i in 0i64...p.knots.count) {
+        if (i > 0i64) { drop buf_str(@b, ","); }
+        drop buf_str(@b, "\n{");
+        drop json_number(@b, true, "id", i);
+        if (p.knots[i].phony) { drop json_string(@b, false, "kind", "Phony"); } else { drop json_string(@b, false, "kind", "File"); }
+        drop json_list(@b, false, "names", p.knots[i].names);
+        drop json_bool(@b, false, "hasRecipe", p.knots[i].recipe);
+        if ((p.knots[i].line > 0i64) && (p.knots[i].file.len > 0i64)) {
+            drop json_name(@b, false, "place");
+            drop buf_str(@b, "{");
+            drop json_string(@b, true, "file", string_from_bytes(p.knots[i].file.ptr, p.knots[i].file.len));
+            drop json_number(@b, false, "line", p.knots[i].line);
+            drop buf_str(@b, "}");
+        }
+        drop buf_str(@b, "}");
+    }
+    drop buf_str(@b, "]");
+    drop json_name(@b, false, "edges");
+    drop buf_str(@b, "[");
+    for (int64:i in 0i64...p.ties.count) {
+        if (i > 0i64) { drop buf_str(@b, ","); }
+        drop buf_str(@b, "\n{");
+        drop json_number(@b, true, "from", p.ties[i].from);
+        drop json_number(@b, false, "to", p.ties[i].to);
+        drop json_string(@b, false, "kind", raw kind_name(p.ties[i].kind));
+        drop buf_str(@b, "}");
+    }
+    drop buf_str(@b, "]}\n");
+    pass (raw buf_take(@b));
+};
+
+// A text in quotes as Graphviz reads it: only the quote and the backslash are special.
+func:dot_text = NIL(Buf->:b, string:s) never fails {
+    for (int64:i in 0i64...s.len) {
+        if ((s.ptr[i] == 34u8) || (s.ptr[i] == 92u8)) { drop buf_byte(b, 92u8); }
+        drop buf_byte(b, s.ptr[i]);
+    }
+    pass NIL;
+};
+
+// An arrow goes from what's needed to what needs it, the way that a build goes.
+pub func:picture_dot = string(Picture->:p) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "digraph npkmake {\n  rankdir=LR;\n  node [shape=box];\n");
+    for (int64:i in 0i64...p.knots.count) {
+        drop buf_str(@b, "  n");
+        drop buf_str(@b, int_to_string(i));
+        drop buf_str(@b, " [label=\"");
+        for (int64:k in 0i64...p.knots[i].names.count) { if (k > 0i64) { drop buf_str(@b, "\\n"); } drop dot_text(@b, raw l_view(p.knots[i].names, k)); }
+        drop buf_str(@b, "\"");
+        if (p.knots[i].phony) { drop buf_str(@b, ", shape=ellipse"); }
+        if (!p.knots[i].recipe) { drop buf_str(@b, ", style=dashed"); }
+        drop buf_str(@b, "];\n");
+    }
+    for (int64:i in 0i64...p.ties.count) {
+        drop buf_str(@b, "  n");
+        drop buf_str(@b, int_to_string(p.ties[i].to));
+        drop buf_str(@b, " -> n");
+        drop buf_str(@b, int_to_string(p.ties[i].from));
+        if (p.ties[i].kind == EdgeKind.OrderOnly) { drop buf_str(@b, " [style=dashed]"); }
+        if (p.ties[i].kind == EdgeKind.Discovered) { drop buf_str(@b, " [style=dotted]"); }
+        drop buf_str(@b, ";\n");
+    }
+    drop buf_str(@b, "}\n");
+    pass (raw buf_take(@b));
+};
+
+// The graph of an `Npkfile`: the rules in the order of the plan, and each file
+// that no rule makes. What a depfile named is known from the last build.
+pub func:picture_of_npkfile = Picture(BuildFile->:f, List<int64>:order, List<string>:goals, Store->:store, string:file) never fails {
+    Picture:p = raw picture_init(file, goals);
+    Makers:makers = raw makers_init(f);
+    List<int64>:id = raw list_init::<int64>(f.rules.count + 1i64);
+    for (int64:i in 0i64...f.rules.count) { drop list_push(@id, 0i64 - 1i64); }
+    for (int64:k in 0i64...order.count) {
+        int64:r = order[k];
+        id[r] = p.knots.count;
+        drop list_push(@p.knots, Knot{ phony: f.rules[r].phony, recipe: (f.rules[r].steps.count > 0i64), names: raw l_copy(f.rules[r].outputs), line: f.rules[r].line, file: raw t_copy(file) });
+    }
+    Pool:files = raw pool_init();
+    List<int64>:of = raw list_init::<int64>(16i64);
+    drop list_push(@of, 0i64);
+    for (int64:k in 0i64...order.count) {
+        int64:r = order[k];
+        List<string>:names = raw l_copy(f.rules[r].inputs);
+        int64:plain = names.count;
+        for (int64:i in 0i64...f.rules[r].after.count) { drop l_push(@names, raw l_view(f.rules[r].after, i)); }
+        int64:said = names.count;
+        int64:at = raw store_find(store, raw l_view(f.rules[r].outputs, 0i64));
+        if (at >= 0i64) {
+            for (int64:i in 0i64...store.recs[at].found.count) { drop l_push(@names, string_from_bytes(store.recs[at].found[i].path.ptr, store.recs[at].found[i].path.len)); }
+        }
+        for (int64:i in 0i64...names.count) {
+            EdgeKind:kind = EdgeKind.Normal;
+            if (i >= plain) { kind = EdgeKind.OrderOnly; }
+            if (i >= said) { kind = EdgeKind.Discovered; }
+            int64:to = 0i64 - 1i64;
+            int64:m = raw maker_in(@makers, raw l_view(names, i));
+            if (m >= 0i64) { to = id[m]; }
+            if (to < 0i64) {
+                StrId:s = raw pool_add(@files, raw l_view(names, i));
+                if (s.i == of.count) {
+                    drop list_push(@of, p.knots.count);
+                    List<string>:one = raw list_init::<string>(1i64);
+                    drop l_push(@one, raw l_view(names, i));
+                    drop list_push(@p.knots, Knot{ phony: false, recipe: false, names: move(one), line: 0i64, file: "" });
+                }
+                to = of[s.i];
+            }
+            drop list_push(@p.ties, Tie{ from: id[r], to: to, kind: kind });
+        }
+    }
+    pass p;
+};
+
+// Prints the graph on the descriptor `out`. False: it couldn't be.
+pub func:picture_put = bool(Picture->:p, string:how, int64:out) never fails {
+    string:text = "";
+    if (raw t_eq(how, "dot")) { text = raw picture_dot(p); } else { text = raw picture_json(p); }
+    if (raw sx_put_all(out, text)) { pass true; }
+    drop report(Diag.ReportWrite, "the graph can't be printed");
+    pass false;
+};

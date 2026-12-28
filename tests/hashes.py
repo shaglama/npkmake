@@ -176,10 +176,41 @@ class Model:
             return "DiscoveredInputChanged"
         return None
 
+    def run_all_that_can(self, goals, env, always=False):
+        """The same with -k: a rule that needs one that failed is left out, and all others end
+        as if it weren't there. So the order doesn't matter, and the codes come as a set.
+        `unsure` gets the rules that read what they don't wait for: they fail in any
+        case, and what they saw before that is chance."""
+        jobs, why, codes, failed, self.unsure = [], [], set(), [], []
+        for r in self.order(goals):
+            if any(self.maker(n) in failed for n in r.inputs + r.after + [r.tool, *r.tools] if self.maker(n)):
+                failed.append(r)
+                continue
+            self.only, self.ran_before = r, {j for j in jobs}
+            code, one, reasons, diag = self.run([r.outputs[0]], env, always)
+            jobs += one
+            why += reasons
+            if code:
+                failed.append(r)
+                codes.add(diag)
+                got = self.compile(r, env) if r.tool == "cc" else None
+                if diag == "GRAPH-003" or (r.tool == "cc" and not got):
+                    self.unsure.append(r)
+        self.only = None
+        return bool(failed), jobs, why, codes
+
+    only = None
+
     def run(self, goals, env, always=False):
         """The exit code, the outputs' names in the order of their jobs, the reasons, and a code in the message."""
-        jobs, why, ran = [], [], set()
-        for r in self.order(goals):
+        if self.only:
+            order, before = [self.only], self.ran_before
+            return self.run_these(order, env, always, set(before))
+        return self.run_these(self.order(goals), env, always, set())
+
+    def run_these(self, order, env, always, ran):
+        jobs, why = [], []
+        for r in order:
             real = [n for n in r.inputs if not (self.maker(n) and self.maker(n).phony)]
             if any(n not in self.files for n in real):
                 return 1, jobs, why, "GRAPH-001"
@@ -248,10 +279,33 @@ class World:
         if not c.there("Npkfile") or c.read("Npkfile") != rules.encode():
             c.write("Npkfile", rules)
         self.log.append(f"build {goals} {flags}")
-        code, jobs, why, diag = self.model.run(goals, self.env, "-B" in flags)
         c.name = f"{c.dir.name}, step {before}: {'; '.join(self.log[-6:])}"
-        c.run(code, "--explain", *flags, *goals, jobs=jobs, env=self.env, says=["NPKMAKE-" + diag] if diag else ())
-        said = [x.split(": ")[2:] for x in c.out.splitlines() if x.startswith("npkmake: explain: ")]
+        if "-k" in flags:
+            code, jobs, why, diags = self.model.run_all_that_can(goals, self.env, "-B" in flags)
+            c.name = f"{c.dir.name}, step {before}: {'; '.join(self.log[-6:])}"
+            c.run(code, "--explain", *flags, *goals, env=self.env)
+            ran = c.read("jobs").decode().split() if c.there("jobs") else []
+            named = [PHONY.get(j, j) for j in jobs]
+            c.want(sorted(ran) == sorted(named), f"the jobs were {ran}, and {named} are due, in some order")
+            place = {j: i for i, j in enumerate(ran)}
+            for r in self.model.order(goals):
+                for m in self.model.before(r):
+                    a, b = (place.get(PHONY.get(x.outputs[0], x.outputs[0])) for x in (m, r))
+                    c.want(a is None or b is None or a < b, f"{r.outputs[0]} began before {m.outputs[0]}: {ran}")
+            said = sorted(x.split(": ")[2:] for x in c.out.splitlines() if x.startswith("npkmake: explain: "))
+            why = sorted(why)
+            for r in self.model.unsure:
+                diags -= {"GRAPH-003", "RECIPE-001"}
+                if r.depfile:
+                    self.model.files.pop(r.depfile, None)
+                    if c.there(r.depfile):
+                        self.model.files[r.depfile] = c.read(r.depfile)
+            for d in diags:
+                c.want("NPKMAKE-" + d in c.out, f"{d} isn't said")
+        else:
+            code, jobs, why, diag = self.model.run(goals, self.env, "-B" in flags)
+            c.run(code, "--explain", *flags, *goals, jobs=jobs, env=self.env, says=["NPKMAKE-" + diag] if diag else ())
+            said = [x.split(": ")[2:] for x in c.out.splitlines() if x.startswith("npkmake: explain: ")]
         c.want(said == [[a, b] for a, b in why], f"the reasons were {said}, and {why} are due")
         c.want("STATE-001" not in c.out, "a file of npkmake's own was set aside")
         there = {}
@@ -394,6 +448,9 @@ def one_random(new, seed):
             edit(w, rng)
         goals = rng.choice([["bin/p"]] * 4 + [["check"], ["o/s1.o"], ["after"], ["o/V.txt", "bin/p"]])
         flags = rng.choice([[]] * 8 + [["-B"], ["--rehash"]])
+        if seed % 2:
+            # a second source of chance, so that the projects stay what they were
+            flags = flags + random.Random(seed * 100 + _).choice([[], ["-k", "-j8"], ["-k", "-j2"], ["-k", "-j8"], ["-k"]])
         run_phony(w, goals, flags)
         # let the stamps settle now and then, so that later runs trust them
         if rng.random() < 0.35:
@@ -416,21 +473,41 @@ def run_phony(w, goals, flags):
         w.model.run = real
 
 
-def table(new):
+def long_lists(new):
+    """A rule whose inputs take 17 MB in the state file: its record is read back like any other."""
+    c = new("long_lists")
+    deep = "/".join(["d" * 250] * 6)
+    (c.dir / deep).mkdir(parents=True)
+    for i in range(11200):
+        (c.dir / deep / str(i)).write_text("")
+    c.write("Npkfile", f'rule "a" : glob("{deep}/*") {{ run ["cp", "/dev/null", "a"] }}\n')
+    c.run(0, "--explain", says="a: NoRecord")
+    c.want((c.dir / ".npkmake/state").stat().st_size > 17_000_000, "the record is shorter than it was meant to be")
+    c.run(0, "--explain", says="a: UpToDate")
+    shutil.rmtree(c.dir)
+    return 1
+
+
+def table_at_once(new):
+    """The same rows with 8 jobs, which may begin in another order."""
+    return table(new, "table_j8", ["-k", "-j8"])
+
+
+def table(new, name="table", flags=()):
     """Doc 04 section 3, row by row. The jobs are written here by hand, and the model has to say the same."""
     files, rules = project(None)
     files["s1.c"] = "#inc h/1.h\nint s1\n"      # reads no header that a rule makes
     rules[1].after = []
-    w = World(new, "table", files, rules)
+    w = World(new, name, files, rules)
     c, n = w.case, 0
     every = ["o/g0.h", "o/s0.o", "o/s1.o", "o/s2.o", "bin/p"]
 
     def row(jobs, *goals):
         nonlocal n
         n += 1
-        w.build(*(goals or ["bin/p"]))
+        w.build(*(goals or ["bin/p"]), flags=flags)
         ran = c.read("jobs").decode().split() if c.there("jobs") else []
-        c.want(ran == jobs, f"the jobs were {ran}, and {jobs} are due")
+        c.want(ran == jobs or (flags and sorted(ran) == sorted(jobs)), f"the jobs were {ran}, and {jobs} are due")
         time.sleep(SETTLE)       # so the next row meets stamps that are trusted
     f = w.model.files
     row(every)
@@ -471,8 +548,8 @@ def table(new):
     row(["o/v.h"], "o/V.txt")                     # one of two outputs: the recipe, once
     for _ in range(2):                            # a phony prerequisite: the target, each time
         n += 1
-        run_phony(w, ["after"], [])
-    return n + a_new_name(new)
+        run_phony(w, ["after"], flags)
+    return n + (0 if flags else a_new_name(new))
 
 
 def a_new_name(new):
@@ -619,6 +696,25 @@ def writes_in_one_step(new):
     return 60
 
 
+def saved_just_before(new):
+    """A header that's written straight before a recipe begins isn't taken for one written
+    during it. No rule names it, so nothing but its time speaks for it."""
+    c = new("just_before")
+    c.write("cc", CC, 0o755)
+    c.write("a.c", "#inc a.h\nint a\n")
+    # it writes at the start of a step of the kernel's clock, so that the recipe begins in the same step
+    c.write("w.py", "import os, time\ndata = open('h', 'rb').read()\nopen('first', 'wb').write(data)\nopen('a.h', 'ab').close()\nos.stat('a.h')\n"
+            "t = time.clock_gettime_ns(5)\nwhile time.clock_gettime_ns(5) == t:\n    pass\n"
+            "f = os.open('a.h', os.O_WRONLY | os.O_TRUNC)\nos.write(f, data)\nos._exit(0)\n")
+    c.write("Npkfile", 'rule "first" : ["h"] { run ["/usr/bin/python3", "-I", "-S", "w.py"] }\n'
+            'rule "a.o" : ["a.c"] { order_only = ["first"] depfile = "a.d" run ["./cc", "-O", "a.c", "a.o", "a.d"] }\ndefault ["a.o"]\n')
+    for i in range(40):
+        c.write("h", f"int {i}\n")
+        c.run(0, jobs=["a.o"])
+        c.want("was written while" not in c.out, "a header from before the recipe counts as written during it")
+    return 40
+
+
 def stamps_damage(new):
     """Stamps that can't be used are set aside, and only cost a reading."""
     c = small(new, "stamps_damage")
@@ -712,6 +808,77 @@ def stopped_commits(new):
         shutil.rmtree(c.dir)
     base.want(seen >= {(False, 0), (False, 1), (True, 0), (True, 1)}, f"the stops met only {seen}")
     return steps - 1
+
+
+class Regs(ctypes.Structure):      # struct user_regs_struct of x86-64
+    _fields_ = [(n, ctypes.c_ulonglong) for n in "r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs".split()]
+
+
+# What a full disk can stop: write, fsync, openat, rename, writev, pwrite64
+DISK = {1: "write", 74: "fsync", 257: "openat", 82: "rename", 20: "writev", 18: "pwrite64"}
+
+
+def fail_at(c, which):
+    """Runs a build in which the call number `which` of DISK behind the lock isn't done and
+    gives ENOSPC. Its name, the exit code and the errors; no name when there were fewer calls."""
+    p = subprocess.Popen([c.program], cwd=c.dir, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                         preexec_fn=lambda: libc.ptrace(0, 0, None, None))
+    held, count, name, inside, hit = False, 0, "", False, False
+    lock, regs = str(c.dir / ".npkmake/lock"), Regs()
+    while True:
+        _, status = os.waitpid(p.pid, 0)
+        if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+            p.returncode = os.waitstatus_to_exitcode(status)
+            err = p.stderr.read()
+            p.stderr.close()
+            return name, p.returncode, err
+        sig = os.WSTOPSIG(status)
+        if sig == signal.SIGTRAP:
+            sig = 0
+            libc.ptrace(12, p.pid, None, ctypes.byref(regs))        # PTRACE_GETREGS
+            if hit:                      # behind the call that wasn't done
+                hit = False
+                regs.rax = (1 << 64) - 28
+                libc.ptrace(13, p.pid, None, ctypes.byref(regs))    # PTRACE_SETREGS
+            elif not held:
+                fds = f"/proc/{p.pid}/fd"
+                held = any(os.path.realpath(f"{fds}/{f}") == lock for f in os.listdir(fds)) and regs.rax != (1 << 64) - 38
+            elif regs.rax == (1 << 64) - 38 and regs.orig_rax in DISK:      # before a call
+                count += 1
+                if count == which:
+                    name, hit = DISK[regs.orig_rax], True
+                    regs.orig_rax = (1 << 64) - 1
+                    libc.ptrace(13, p.pid, None, ctypes.byref(regs))
+        if libc.ptrace(24, p.pid, None, sig) != 0:
+            raise SystemExit("FAILED: AT-22: this machine doesn't allow ptrace, so no call can be made to fail")
+
+
+def full_disk(new):
+    """AT-22: each call of the commit fails once with `no space left`."""
+    base = small(new, "full_base")
+    base.run(0)
+    base.write("a.h", "int changed\n")
+    time.sleep(SETTLE)
+    met = set()
+    for which in range(1, 200):
+        c = new(f"full_{which}")
+        shutil.copytree(base.dir, c.dir, symlinks=True, dirs_exist_ok=True)
+        before = c.read(".npkmake/state")
+        name, code, err = fail_at(c, which)
+        if not name:
+            break
+        after = c.read(".npkmake/state")
+        met.add((name, after != before))
+        c.want([r[1] for r in read_state(after)] == [b"a.o"], f"{name}: the state file isn't whole")
+        c.want(code in (0, 1), f"{name}: exit {code}")
+        c.want(after != before or (code == 1 and err), f"{name}: the record is lost and nobody says so: {code} {err}")
+        c.want(c.read("a.o") == b"-O \nint changed\nint a\n", f"{name}: the product is wrong")
+        c.run(0, jobs=["a.o"] if after == before else [])
+        c.run(0, "-B")
+        c.want(not [f for f in os.listdir(c.dir / ".npkmake") if ".tmp." in f], f"{name}: a temporary file stayed for good")
+        shutil.rmtree(c.dir)
+    base.want({n for n, _ in met} >= {"write", "fsync", "openat", "rename"}, f"only these calls failed: {met}")
+    return which - 1
 
 
 # --- depfiles -------------------------------------------------------------------
@@ -890,16 +1057,16 @@ def strict_tools(new):
     return 7 + len(bad)
 
 
-FIXED = [strict_tools, stamps, writes_in_one_step, stamps_damage, stopped_commits, depfiles_in_rules, state_tag_7]
+FIXED = [long_lists, strict_tools, stamps, writes_in_one_step, saved_just_before, stamps_damage, stopped_commits, full_disk, depfiles_in_rules, state_tag_7]
 
 
 def run_all(program, root, many, rows=True):
-    """The number of fixtures, rows of the table, stops in the commit, and random builds."""
+    """The number of fixtures, rows of the table, stops and failed calls in the commit, and random builds."""
     shutil.rmtree(root, ignore_errors=True)
     new = lambda name: Case(program, root, name)  # noqa: E731
     # most of them wait for stamps to settle, most of the time
     with concurrent.futures.ThreadPoolExecutor(8 * (os.cpu_count() or 1)) as pool:
-        jobs = {f.__name__: pool.submit(f, new) for f in [*FIXED, *[table] * rows]}
+        jobs = {f.__name__: pool.submit(f, new) for f in [*FIXED, *[table, table_at_once] * rows]}
         mixed = [pool.submit(one_random, new, s) for s in range(many)]
         try:
             got = {k: j.result() for k, j in jobs.items()}
@@ -908,5 +1075,5 @@ def run_all(program, root, many, rows=True):
             for j in [*jobs.values(), *mixed]:
                 j.cancel()
             raise
-    stops, rows = got.pop("stopped_commits"), got.pop("table", 0)
+    stops, rows = got.pop("stopped_commits") + got.pop("full_disk"), got.pop("table", 0) + got.pop("table_at_once", 0)
     return sum(got.values()), stops, rows, builds

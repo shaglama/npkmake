@@ -5,6 +5,7 @@ doc 04 section 3. The jobs keep their own record: each test recipe adds its
 name to `jobs` with O_APPEND, so what ran is what the jobs say, and not what
 npkmake prints.
 """
+import fcntl
 import hashlib
 import os
 import random
@@ -38,6 +39,25 @@ rule "mid/plain.txt" : ["in.txt"] {
 """
 
 
+def nobody_writes(p):
+    """A process that another thread just started may hold our open file for a moment,
+    and a program that's open for writing can't be started. A lease for reading is
+    only given when nobody has it open so."""
+    f = os.open(p, os.O_RDONLY)
+    try:
+        for _ in range(2000):
+            try:
+                fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+                fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                return
+            except BlockingIOError:
+                time.sleep(.001)
+            except OSError:      # a file system without leases
+                return
+    finally:
+        os.close(f)
+
+
 class Case:
     def __init__(self, program, root, name):
         self.program, self.dir, self.name = program, root / name, name
@@ -49,6 +69,7 @@ class Case:
         p.write_bytes(text if isinstance(text, bytes) else text.encode())
         if mode:
             p.chmod(mode)
+            nobody_writes(p)
 
     def read(self, path):
         return (self.dir / path).read_bytes()
@@ -347,9 +368,9 @@ def refusals(new):
         c.run(code, says=["NPKMAKE-" + diag, words])
         c.want(not c.there("a"), "something was made")
     c.name = "refusals, command line"
-    for idle in ("-j3", "-n", "-q", "-t", "-k", "-S", "-i", "-l2", "-O", "-s", "-w", "-p", "-e", "-r", "-R", "-Ix", "-ox", "-Wx", "--eval=x",
-                 "--warn-undefined-variables", "--hash", "--explain-file=x", "--graph=dot", "--trace-file=x", "--fresh-proofs",
-                 "--jobserver-auth=3,4", "--no-print-directory", "--no-silent"):
+    for idle in ("-t", "-i", "-w", "-p", "-e", "-r", "-R", "-Ix", "-ox", "-Wx", "--eval=x",
+                 "--warn-undefined-variables", "--hash", "--fresh-proofs",
+                 "--no-print-directory"):
         c.run(2, idle, says=["NPKMAKE-CLI-001", "has no effect in this version yet"])
     c.run(2, "--nope", says=["NPKMAKE-CLI-001", "usage:"])
     c.run(2, "-C", "not-there", says=["NPKMAKE-CLI-001", "no such directory"])

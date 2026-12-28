@@ -1,0 +1,58 @@
+// A signal that wants us to stop (WP-27, doc 03 section 4): it's passed on to
+// the jobs, and what's still there after a while is killed. Which files go is
+// decided by whoever knows what the jobs were for.
+mod:cleanup_pgid;
+
+use "../sys/launch.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./crew.npk".*;
+
+// How long a job may take to end, in milliseconds.
+pub func:GRACE = int64() pure never fails { pass 2000i64; };
+// A make has to wait for its own jobs first, and to give their tokens back.
+pub func:GRACE_OF_MAKE = int64() pure never fails { pass 5000i64; };
+
+func:alive = int64(Crew->:c, bool:make_too) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...c.hands.count) {
+        if (!c.hands[i].alive) { continue; }
+        if (c.hands[i].make && (!make_too)) { continue; }
+        n = n + 1i64;
+    }
+    pass n;
+};
+
+func:signal_all = NIL(Crew->:c, int64:n, bool:make_too) never fails {
+    for (int64:i in 0i64...c.hands.count) {
+        if (!c.hands[i].alive) { continue; }
+        if (c.hands[i].make && (!make_too)) { continue; }
+        drop job_signal(@c.hands[i].job, n);
+    }
+    pass NIL;
+};
+
+// Ends every process that runs. When it comes back none is left, and each
+// place has the end of its own in `last`.
+//
+// A job that leads a group gets the signal that came. One in our own group had
+// a Ctrl-C from the terminal when we had it; SIGTERM comes from somebody who
+// named us alone, so it's passed on.
+pub func:crew_stop = NIL(Crew->:c) never fails {
+    int64:came = c.signal;
+    if (c.groups || (came == 15i64)) { drop signal_all(c, came, true); }
+    int64:from = mono_now();
+    bool:hard = false;       // the short time is over
+    // each turn takes up one job's end, or one of the two times ends
+    while ((raw alive(c, true)) > 0i64) unbounded {
+        int64:gone = ((mono_now()) - from) / 1000000i64;
+        if ((!hard) && (gone >= (raw GRACE()))) { drop signal_all(c, 9i64, false); hard = true; }
+        if (gone >= (raw GRACE_OF_MAKE())) { drop signal_all(c, 9i64, true); }
+        int64:left = (raw GRACE()) - gone;
+        if (hard) { left = (raw GRACE_OF_MAKE()) - gone; }
+        if (left < 0i64) { left = 0i64 - 1i64; }      // everybody was killed, and only the end is left to wait for
+        Event:e = raw crew_wait(c, false, left);
+        if (e.what == Woke.Signal) { drop signal_all(c, 9i64, true); }       // a second one: at once
+    }
+    c.signal = came;
+    pass NIL;
+};

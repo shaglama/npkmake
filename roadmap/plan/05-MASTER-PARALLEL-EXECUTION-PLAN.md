@@ -79,6 +79,18 @@
 - **One solver at a time.** That proof jobs take a slot (doc 03 §3.5) begins with Stage 4.
 - **Planted faults:** 237.
 
+**Stage 4 as it was built.** `WP-24` to `WP-30` and `AT-15` to `AT-20` are done.
+
+- **More files than the table names.** `src/sched/crew.npk` has the places for jobs and the one `poll` that waits for everything, and both schedulers use it, `scheduler.npk` for an `Npkfile` and `make_run.npk` for a Makefile. `src/driver/make_jobs.npk` decides how many jobs there are and whose job server counts.
+- **A Makefile's walk with several jobs.** Where one job would wait, the target goes to sleep with its place on the list and wakes when what it needs is done. The order in which targets start is the one of GNU Make in 87 fixed builds. With several jobs a random build has no one right answer, so 600 of them are compared with the same build with one job, and with GNU Make where they differ.
+- **15 jobs for a Makefile.** `$(shell)` needs a child while the jobs run, so one of the runtime's 16 places is kept. The job server gets the full number.
+- **The lock of `--sync-mutex`** is `fcntl`'s, as in GNU Make, and not `flock` (doc 03 §5).
+- **`-n`, `-q`, `-k` and `-s` for an `Npkfile`** came with this stage. The plan had them in doc 00's table and in no package.
+- **`MAKEFLAGS` in an `Npkfile`'s recipes** names the job server and nothing else, and isn't in the key (doc 02 §3), or `-j2` after `-j4` would run everything again.
+- **`--explain-file` and `--graph`** show the inputs that a depfile named as edges of their own kind. `--graph` for a Makefile still makes the Makefiles that a rule makes, since without them there's no graph to show.
+- **What `AT-20` covers.** Z3 decides the contracts in `dag_spec.npk`, with overflow, and the bounds of the one function through which the depfile and state readers read a byte. That neither of them indexes a text itself is a test of the source. The plan had NIKOS for the two readers. Its interval domain gives each number a range by itself, so it can't tell that an index is below a length that's only known at run time. That different records have different bytes is proved by hand in doc 04 §1. Writing that down showed that the writer didn't keep the reader's limit of 16 MiB for a field: one rule with 300,000 inputs would have cost the whole state file. Both have the same limit now, and it's 1 GiB.
+- **Planted faults:** 310.
+
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 
 | WP ID | Stage / Track | Tier | Owned Paths | Consumed -> Provided | Deliverables & Gate |
@@ -115,7 +127,7 @@
 | `WP-29` | `Stage 4 / Track F` | `TIER-M` | `src/report/explain_graph.npk` | `PORT-07, PORT-08 -> NONE` | `--explain`, `--graph=dot` and `json` (`AT-19`) |
 | `WP-30` | `Stage 4 / Track F` | `TIER-M` | `src/report/trace_json.npk`, `tests/proofs.py` | `PORT-08, PORT-11, WP-29 -> PORT-12` | `--trace-file`; the proofs of doc 04 §1 (`AT-19`, `AT-20`) |
 | `WP-31` | `Stage 0` | `TIER-M` | `src/npkmake.npk` | `PORT-01, PORT-02, WP-00, WP-03, WP-04 -> NONE` | The thin path (§1); later the whole program, `failsafe` and its exit codes (`AT-25`, `AT-21`) |
-| `WP-32` | `Stage 5` | `TIER-H` | `tests/diff_gnumake.py`, `tests/hash_model.py`, `tests/fault_sigint.py`, `tests/malformed.py`, `tests/planted/` | `PORT-11, PORT-12 -> NONE` | Doc 04 §2 to §4 (`AT-22`, `AT-23`) |
+| `WP-32` | `Stage 5` | `TIER-H` | `tests/makeruns.py`, `tests/makejobs.py`, `tests/hashes.py`, `tests/malformed.py`, `tests/planted.py` | `PORT-11, PORT-12 -> NONE` | Doc 04 §2 to §4 (`AT-22`, `AT-23`) |
 | `WP-33` | `Stage 5` | `TIER-H` | `tests/trophies/` | `PORT-09, PORT-11, PORT-12, WP-35 -> NONE` | Doc 04 §5, a gate for each rung (`AT-14`, `AT-17`, `AT-21`, `AT-24`) |
 | `WP-34` | `Stage 1 / Track A` | `TIER-H` | `src/sys/launch.npk` | `PORT-03 -> NONE` | Doc 03 §2: the job's start, its end with `rusage`, the limit of 16 (`AT-27`) |
 | `WP-35` | `Stage 1 / Track F` | `TIER-M` | `tests/corpus/` | `WP-00 -> NONE` | The projects pinned, their commands and tests, and a count of the features that their Makefiles use (`AT-24`, `AT-09`) |

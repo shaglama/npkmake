@@ -20,8 +20,8 @@ Read in the pinned Nitpick's `lib/` and run-time floor. Each line is a fact abou
 | `execve` | 59 | the launcher |
 | `wait4` | 61 | a job's end with `rusage` |
 | `kill` | 62 | a signal to a process group |
-| `fcntl` | 72 | `F_GETFD`, `F_GETFL` |
-| `flock`, `fsync` | 73, 74 | the state file, output of two processes |
+| `fcntl` | 72 | `F_GETFD`, `F_GETFL`; `F_SETLKW` for the output of two processes |
+| `flock`, `fsync` | 73, 74 | the state file |
 | `chdir` | 80 | `-C` |
 | `setpgid`, `getpgid` | 109, 121 | a job's process group |
 | `mknodat` | 259 | the FIFO (`S_IFIFO`) |
@@ -52,7 +52,7 @@ Npkfile, or Makefile with command-line variables
 | Output | not collected unless `-O` | `-Otarget` |
 | Half-made outputs after a failure | kept unless `.DELETE_ON_ERROR` | deleted |
 
-So a `Makefile` does under `npkmake` what it does under GNU Make, faults included, and the better behaviour is one option or an `Npkfile` away. The differences that stay in `gnu` mode are listed here and nowhere else: at most 16 jobs, no archive members, the built-in rules of doc 01 §2.3 only, `/dev/null` as standard input, no `sudo` inside a recipe, a clearer text for a line without its TAB.
+So a `Makefile` does under `npkmake` what it does under GNU Make, faults included, and the better behaviour is one option or an `Npkfile` away. The differences that stay in `gnu` mode are listed here and nowhere else: at most 15 jobs in one process (one of the 16 children is kept for `$(shell)` and what else is asked on the way), no archive members, the built-in rules of doc 01 §2.3 only, `/dev/null` as standard input, no `sudo` inside a recipe, a clearer text for a line without its TAB.
 
 `npkmake` looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. `-f` names a file; a name that ends in `Npkfile` or `.npkfile` is read as one, and any other as a Makefile. `--npkfile=FILE` and `--makefile=FILE` name a file and say what it is, where the name doesn't.
 

@@ -33,6 +33,10 @@ pub enum:RebuildReason = {
     ToolChanged;
     InputChanged;
     DiscoveredInputChanged;
+    // a Makefile's, where times decide
+    PrerequisiteNewer;
+    PrerequisiteMade;
+    DoubleColonWithoutPrerequisites;
 };
 
 // Doc 02 section 2. The device and the inode stay apart: combined into one
@@ -151,7 +155,10 @@ pub func:reason_name = string(RebuildReason:r) never fails {
         (RebuildReason.EnvironmentChanged)     { pass "EnvironmentChanged"; },
         (RebuildReason.ToolChanged)            { pass "ToolChanged"; },
         (RebuildReason.InputChanged)           { pass "InputChanged"; },
-        (RebuildReason.DiscoveredInputChanged) { pass "DiscoveredInputChanged"; }
+        (RebuildReason.DiscoveredInputChanged) { pass "DiscoveredInputChanged"; },
+        (RebuildReason.PrerequisiteNewer)      { pass "PrerequisiteNewer"; },
+        (RebuildReason.PrerequisiteMade)       { pass "PrerequisiteMade"; },
+        (RebuildReason.DoubleColonWithoutPrerequisites) { pass "DoubleColonWithoutPrerequisites"; }
     }
     pass "";
 };
@@ -159,8 +166,7 @@ pub func:reason_name = string(RebuildReason:r) never fails {
 // --- the job server's counts (doc 03 section 3) -------------------------------
 //
 // `slots` is N. A process owns one slot, and each further job needs a token.
-// The thin path starts one job at a time and doesn't use these yet; the seed
-// tests them, and WP-26 builds on them.
+// src/sched/jobserver.npk does what they say with a pipe.
 
 #[derive(Copy)]
 pub struct:Tokens = { int64:slots; int64:held; int64:running; };
@@ -182,35 +188,137 @@ pub func:tokens_can_start = bool(Tokens:t) pure never fails {
     pass (t.running <= t.held);
 };
 
-// One step. `give_back` in the answer is how many tokens the caller writes
-// back now. An event that can't happen in this state changes nothing.
+// One step for each of the six things that can happen. `give_back` in the answer is
+// how many tokens the caller writes back now. An event that can't happen in this
+// state changes nothing.
+//
+// What each says of itself is proved by tests/proofs.py (AT-20), for all numbers:
+// from counts that are valid it goes to counts that are valid; no token is lost or
+// made, since what was held or read is held or goes back; and no more are held than
+// jobs run, if a token is read only when a job wants to start and has none, as
+// `server_may_start` does it. So when nothing runs, none is held.
 #[derive(Copy)]
 pub struct:TokenStep = { Tokens:t; int64:give_back; };
 
-pub func:tokens_step = TokenStep(Tokens:t, TokenEvent:e) pure never fails {
-    int64:held = t.held;
-    int64:running = t.running;
-    int64:back = 0i64;
+// One that there's no room for goes straight back.
+func:token_read = TokenStep(Tokens:t) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+    ensures ((result.t.slots == t.slots) && (result.t.held >= 0i64) && (result.t.held < t.slots))
+    ensures ((result.t.running >= 0i64) && (result.t.running <= (result.t.held + 1i64)))
+    ensures ((result.give_back >= 0i64) && (result.t.held == ((t.held + 1i64) - result.give_back)))
+    ensures ((t.held >= t.running) || (result.t.held <= result.t.running))
+    ensures (result.t.running == t.running)
+{
+    if ((t.held + 1i64) < t.slots) { pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held + 1i64, running: t.running }, give_back: 0i64 }; }
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running }, give_back: 1i64 };
+};
+
+// Another process was quicker.
+func:token_missed = TokenStep(Tokens:t) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+    ensures ((result.t.slots == t.slots) && (result.t.held >= 0i64) && (result.t.held < t.slots))
+    ensures ((result.t.running >= 0i64) && (result.t.running <= (result.t.held + 1i64)))
+    ensures ((result.give_back >= 0i64) && (result.t.held == (t.held - result.give_back)))
+    ensures ((t.held > t.running) || (result.t.held <= result.t.running))
+    ensures ((result.t.running == t.running) && (result.give_back == 0i64))
+{
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running }, give_back: 0i64 };
+};
+
+// A job starts only with our own slot or with a token.
+func:job_started = TokenStep(Tokens:t) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+    ensures ((result.t.slots == t.slots) && (result.t.held >= 0i64) && (result.t.held < t.slots))
+    ensures ((result.t.running >= 0i64) && (result.t.running <= (result.t.held + 1i64)))
+    ensures ((result.give_back >= 0i64) && (result.t.held == (t.held - result.give_back)))
+    ensures ((t.held > t.running) || (result.t.held <= result.t.running))
+    ensures ((result.t.running == t.running) || ((t.running <= t.held) && (result.t.running == (t.running + 1i64))))
+{
+    if (t.running <= t.held) { pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running + 1i64 }, give_back: 0i64 }; }
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running }, give_back: 0i64 };
+};
+
+// The token that it was to have goes back.
+func:start_failed = TokenStep(Tokens:t) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+    ensures ((result.t.slots == t.slots) && (result.t.held >= 0i64) && (result.t.held < t.slots))
+    ensures ((result.t.running >= 0i64) && (result.t.running <= (result.t.held + 1i64)))
+    ensures ((result.give_back >= 0i64) && (result.t.held == (t.held - result.give_back)))
+    ensures ((t.held > t.running) || (result.t.held <= result.t.running))
+    ensures ((result.t.running == t.running) && ((t.held == 0i64) || (result.t.held < t.held) || (t.held < t.running)))
+{
+    if ((t.held > 0i64) && (t.held >= t.running)) { pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held - 1i64, running: t.running }, give_back: 1i64 }; }
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running }, give_back: 0i64 };
+};
+
+// Its token goes back at once.
+func:job_ended = TokenStep(Tokens:t) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+    ensures ((result.t.slots == t.slots) && (result.t.held >= 0i64) && (result.t.held < t.slots))
+    ensures ((result.t.running >= 0i64) && (result.t.running <= (result.t.held + 1i64)))
+    ensures ((result.give_back >= 0i64) && (result.t.held == (t.held - result.give_back)))
+    ensures ((t.held > t.running) || (result.t.held <= result.t.running))
+    ensures ((t.running == 0i64) || (result.t.running == (t.running - 1i64)))
+{
+    if (t.running == 0i64) { pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running }, give_back: 0i64 }; }
+    if (t.held > 0i64) { pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held - 1i64, running: t.running - 1i64 }, give_back: 1i64 }; }
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: t.held, running: t.running - 1i64 }, give_back: 0i64 };
+};
+
+// Keeps what the running jobs need, and no more.
+func:token_stop = TokenStep(Tokens:t) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+    ensures ((result.t.slots == t.slots) && (result.t.held >= 0i64) && (result.t.held < t.slots))
+    ensures ((result.t.running >= 0i64) && (result.t.running <= (result.t.held + 1i64)))
+    ensures ((result.give_back >= 0i64) && (result.t.held == (t.held - result.give_back)))
+    ensures (false || (result.t.held <= result.t.running))
+    ensures ((result.t.running == t.running) && ((t.running == 0i64) || (result.t.held == (t.running - 1i64))))
+{
+    if (t.running == 0i64) { pass TokenStep{ t: Tokens{ slots: t.slots, held: 0i64, running: t.running }, give_back: t.held }; }
+    pass TokenStep{ t: Tokens{ slots: t.slots, held: t.running - 1i64, running: t.running }, give_back: t.held - (t.running - 1i64) };
+};
+
+pub func:tokens_step = TokenStep(Tokens:t, TokenEvent:e) pure
+    requires ((t.slots >= 1i64) && (t.held >= 0i64) && (t.held < t.slots))
+    requires ((t.running >= 0i64) && ((t.running - 1i64) <= t.held))
+    never fails
+{
     pick (e) {
-        (TokenEvent.TokenRead)   {
-            // One that there's no room for goes straight back.
-            if ((held + 1i64) < t.slots) { held = held + 1i64; } else { back = 1i64; }
-        },
-        (TokenEvent.WouldBlock)  { },
-        (TokenEvent.JobStarted)  { if (running <= held) { running = running + 1i64; } },
-        (TokenEvent.StartFailed) { if ((held > 0i64) && (held >= running)) { held = held - 1i64; back = 1i64; } },
-        (TokenEvent.JobEnded)    {
-            if (running > 0i64) {
-                running = running - 1i64;
-                if (held > 0i64) { held = held - 1i64; back = 1i64; }
-            }
-        },
-        (TokenEvent.Stop)        {
-            // Keep what the running jobs need, and no more.
-            int64:need = 0i64;
-            if (running > 1i64) { need = running - 1i64; }
-            if (held > need) { back = held - need; held = need; }
-        }
+        (TokenEvent.TokenRead)   { pass (raw token_read(t)); },
+        (TokenEvent.WouldBlock)  { pass (raw token_missed(t)); },
+        (TokenEvent.JobStarted)  { pass (raw job_started(t)); },
+        (TokenEvent.StartFailed) { pass (raw start_failed(t)); },
+        (TokenEvent.JobEnded)    { pass (raw job_ended(t)); },
+        (TokenEvent.Stop)        { pass (raw token_stop(t)); }
     }
-    pass TokenStep{ t: Tokens{ slots: t.slots, held: held, running: running }, give_back: back };
+    pass (raw token_missed(t));
+};
+
+// --- when a target may start (doc 04 section 1) ----------------------------------
+
+// `left`: how many of the things that it waits for aren't done. It falls by one
+// when one of them is, by nothing else, and the target may start at 0 and not before.
+#[derive(Copy)]
+pub struct:Count = { int64:left; bool:ready; };
+
+pub func:one_done = Count(int64:left) pure never fails
+    ensures ((left < 1i64) || ((result.left == (left - 1i64)) && (result.left >= 0i64)))
+    ensures (result.ready == (result.left == 0i64))
+    ensures ((left >= 1i64) || ((result.left == left) && (result.ready == (left == 0i64))))
+{
+    int64:now = left;
+    if (left > 0i64) { now = left - 1i64; }
+    pass Count{ left: now, ready: (now == 0i64) };
 };

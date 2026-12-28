@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Plants faults in a copy of the source, one at a time. The tests have to find each.
 
-    LLVM_BIN=... GNU_MAKE=... tests/planted.py [FILE ...]
+    LLVM_BIN=... GNU_MAKE=... JSONSCHEMA=... tests/planted.py [FILE or NUMBER ...]
 
-With files, like sched/make_run, only their own.
+With files, like sched/make_run, or numbers, only those. The checks of each file run once
+without a fault too: one that fails then would find everything.
+
+Some faults show only when two things fall into one step of the kernel's clock, a
+thousandth of a second here. So one that's missed is tried up to four times more at the
+end, by itself, when nothing else keeps the machine busy.
 """
 import concurrent.futures
 import os
@@ -22,8 +27,8 @@ FAULTS = [
     ("contracts/dag_spec", "if (a.ino != b.ino)               { pass false; }", ""),
     ("contracts/dag_spec", "if (!f.outputs_same)    { pass RebuildReason.OutputChanged; }", ""),
     ("contracts/dag_spec", "(RebuildReason.EarlyCutoffHit) { pass false; }", "(RebuildReason.EarlyCutoffHit) { pass true; }"),
-    ("contracts/dag_spec", "{ held = held - 1i64; back = 1i64; } },\n        (TokenEvent.JobEnded)", "{ back = 1i64; } },\n        (TokenEvent.JobEnded)"),
-    ("contracts/dag_spec", "if (running > 1i64) { need = running - 1i64; }", ""),
+    ("contracts/dag_spec", "held: t.held - 1i64, running: t.running }, give_back: 1i64", "held: t.held, running: t.running }, give_back: 1i64"),
+    ("contracts/dag_spec", "held: t.running - 1i64, running: t.running }, give_back: t.held - (t.running - 1i64)", "held: t.held, running: t.running }, give_back: 0i64"),
     ("cache/key", "    drop buf_u64(b, s.len);\n", ""),
     ("cache/key", 'drop put(@b, "tools");', 'drop put(@b, "recipe");'),
     ("cache/state", "List<TraceRecord>:all = raw read_disk(false);", "List<TraceRecord>:all = raw list_init::<TraceRecord>(4i64);"),
@@ -39,15 +44,15 @@ FAULTS = [
     ("parse/npkfile", "if ((!r.outside) && (raw p_leaves(o))) {", "if (false) {"),
     ("parse/npkfile", "if (!x.failed) { drop check_outputs(@x, @f); }", ""),
     ("parse/npkfile", "if (e == 36u8)  { d = 36u8; }", ""),
-    ("sched/scheduler", "if (!good) { if (!r.precious) { drop remove_changed(@was); } pass (0i64 - 1i64); }", "if (!good) { pass (0i64 - 1i64); }"),
+    ("sched/scheduler", "if (!f.rules[b.tasks[h].rule].precious) { drop remove_changed(@b.tasks[h].was); }", ""),
     ("sched/scheduler", "bool:same = raw stamp_same(now.stamp, was.stamps[i]);", "bool:same = false;"),
     ("sched/scheduler", "if (!made.all_there) {", "if (!made.ok) {"),
     ("sched/scheduler", "seen.outputs_same = raw same_files(store.recs[at].outputs, was.list);", "seen.outputs_same = true;"),
     ("sched/scheduler", "seen.env_same = raw t_eq(string_from_bytes(store.recs[at].environment.ptr, store.recs[at].environment.len), d_env);", "seen.env_same = true;"),
     ("sched/scheduler", "outputs_exist: was.all_there", "outputs_exist: true"),
-    ("sched/scheduler", "good: (e.exited && (e.code == 0i64))", "good: e.exited"),
-    ("sched/scheduler", "good: (e.exited && (e.code == 0i64))", "good: (e.code == 0i64) || (!e.exited)"),
-    ("sched/scheduler", "if (got < 0i64) { o.code = EXIT_BUILD; break; }", "if (got < 0i64) { o.code = EXIT_BUILD; continue; }"),
+    ("sched/scheduler", "if (e.exited && (e.code == 0i64)) {", "if (e.exited) {"),
+    ("sched/scheduler", "if (e.exited && (e.code == 0i64)) {", "if ((e.code == 0i64) || (!e.exited)) {"),
+    ("sched/scheduler", "if (!b.how.keep_going) { b.stop = true; }", ""),
     ("sys/file_hash", "if (!(raw stamp_same(before.stamp, after.stamp))) {", "if (false) {"),
     ("sys/file_hash", "if (!(raw stamp_same(after.stamp, named.stamp))) {", "if (false) {"),
     ("sys/file_hash", "if (s.have >= 56i64) { room = 128i64; }", "if (s.have > 56i64) { room = 128i64; }"),
@@ -130,8 +135,8 @@ FAULTS = [
     ("cache/key", "        if ((<-steps)[i].shell) {", "        if (false) {"),
     ("cache/key", "    drop put(@b, dir);\n", ""),
     ("graph/topo", "if (at >= (plain + f.rules[r].after.count)) {", "if (at >= plain) {"),
-    ("sched/scheduler", "if (f.rules[m].phony) { phony = true; continue; }", "if (f.rules[m].phony) { continue; }"),
-    ("sched/scheduler", "if (r.phony) { pass 1i64; }", ""),
+    ("sched/scheduler", "{ phony_prereq = true; continue; }", "{ continue; }"),
+    ("sched/scheduler", "if (!(r.phony || found.moved)) {", "if (!found.moved) {"),
     ("sched/scheduler", "if (q.len > 0i64) { drop l_push(@found, q); }", ""),
     ("sched/scheduler", "if ((raw l_find(names, n)) < 0i64) { drop l_push(@names, n); }", ""),
     ("sched/scheduler", "if ((raw sx_stat(a)).found == Found.Yes) { continue; }", "continue;"),
@@ -144,8 +149,8 @@ FAULTS = [
     ("graph/instantiate", "if ((round == 2i64) && p.terminal) { continue; }", ""),
     ("graph/instantiate", "if (again) { continue; }", ""),
     ("graph/instantiate", "if (w.target || w.fresh || w.aged) { pass true; }", ""),
-    ("graph/instantiate", "if (s.said_is_enough && (w.needed || w.goal)) { pass true; }", ""),
-    ("graph/instantiate", "if (s.said_is_enough && (w.needed || w.goal)) { pass true; }", "if (w.needed || w.goal) { pass true; }"),
+    ("graph/instantiate", "if (s.said_is_enough) { pass true; } s.nearly = true;", "s.nearly = true;"),
+    ("graph/instantiate", "if (s.said_is_enough) { pass true; } s.nearly = true;", "pass true;"),
     ("graph/instantiate", "if (raw is_need_of(v, s.for_, name)) { pass true; }", ""),
     ("graph/instantiate", "if (p.gone || ((p.recipe == 0i64) && (!p.of_suffix))) { continue; }", "if (p.gone) { continue; }"),
     ("graph/instantiate", "pass string_concat(dir, s);", "pass s;"),
@@ -163,31 +168,31 @@ FAULTS = [
     ("sched/make_run", "pass (!(r.g.nodes[c].middle && (r.g.nodes[c].stage == Stage.New)));", "pass true;"),
     ("sched/make_run", "if ((r.needs[i].node == 0i64) || r.needs[i].after) { continue; }\n        due =", "if (r.needs[i].node == 0i64) { continue; }\n        due ="),
     ("sched/make_run", "if (due && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }", ""),
-    ("sched/make_run", "(twice && (f.lo == f.hi))", "false"),
+    ("sched/make_run", "bool:due = (gone || (twice && (f.lo == f.hi)) ||", "bool:due = (gone ||"),
     ("sched/make_run", "|| r.g.nodes[n].phony);\n    bool:due", ");\n    bool:due"),
     ("sched/make_run", "if (raw was_cut(r, n, c)) { continue; }\n        drop list_push(@r.needs, Need{ node: c, after: so.after[i]", "drop list_push(@r.needs, Need{ node: c, after: so.after[i]"),
     ("sched/make_run", "if (r.g.nodes[o].age == Age.Missing) { f.age = Age.Missing; pass NIL; }", ""),
     ("sched/make_run", "if (r.just_print && (!r.in_earnest)) { r.g.nodes[n].age = Age.Newest; }", "if (false) { }"),
     ("sched/make_run", "if (was_missing && r.g.nodes[n].passing && (!r.touch) &&", "if (r.g.nodes[n].passing && (!r.touch) &&"),
     ("sched/make_run", "if (f.age == Age.Missing) { f.age = r.g.nodes[n].age;", "if (true) { f.age = r.g.nodes[n].age;"),
-    ("sched/make_run", "if (s == Stage.Failed) { r.open[up].failed = true; }", ""),
+    ("sched/make_run", "if (r.open[up].walk == f.walk) { r.open[up].failed = true; }", ""),
     ("sched/make_run", "if (r.g.nodes[up].has_vars) { r.g.nodes[n].scope = up; }", "if (false) { }"),
-    ("sched/make_run", "drop push_vars(v, r, up[i], true);", "drop push_vars(v, r, up[i], false);"),
+    ("graph/instantiate", "drop push_vars(v, g, up[i], true);", "drop push_vars(v, g, up[i], false);"),
     # commands
     ("sched/make_run", "if (r.just_print && (!must)) { continue; }", "if (r.just_print) { continue; }"),
-    ("sched/make_run", "bool:must = (m.always || todo[i].always);", "bool:must = m.always;"),
-    ("sched/make_run", "if (go_on && r.quiet) { continue; }", ""),
+    ("sched/make_run", "bool:must = (m.always || r.works[h].todo[i].always);", "bool:must = m.always;"),
+    ("sched/make_run", "if (go_on && r.quiet) { pass true; }", ""),
     ("sched/make_run", "if ((raw said_of(@r.g, was.name)).precious) { pass NIL; }", ""),
     ("sched/make_run", "if ((was.age == Age.Real) && (was.sec == now.sec) && (was.nsec == now.nsec)) { pass NIL; }", ""),
-    ("sched/make_run", "if (r.stop && (!r.failed)) { r.stop = false; continue; }", "if (r.stop && (!r.failed)) { break; }"),
-    ("sched/make_run", 'if (raw t_eq(text, ":")) { pass 0i64; }', ""),
+    ("sched/make_run", "            drop close_all(r);\n            r.goals[r.next_goal - 1i64].over = true;\n            continue;", "            break;"),
+    ("sched/make_run", "if (raw t_eq(text, \":\")) { pass Start1{ runs: false, code: 0i64 }; }", ""),
     ("sched/make_run", "if (raw plain_shell(v)) { s = raw t_slice(s, (raw marks_of(s)).at, s.len); }", ""),
     ("driver/make_main", "((o.dirs.count > 0i64) || (v.level > 0i64))", "(o.dirs.count > 0i64)"),
     ("driver/make_main", "if (r.due) { pass 1i32; }", ""),
     ("driver/make_main", 'if (goals.count > 1i64) { bad = ".DEFAULT_GOAL contains more than one target"; }', ""),
     ("parse/remake", "if ((more.keep_going != 0i64) && (o.keep_going == 0i64))", "if (more.keep_going != 0i64)"),
     ("parse/remake", "r.always = (o.always_make && (times == 0i64));", "r.always = o.always_make;"),
-    ("parse/remake", "drop flags_in(v, o, overrides);", ""),
+    ("parse/remake", "drop flags_in(v, c, s, o, overrides);", ""),
     ("parse/remake", 'pass "$(if $(MAKEOVERRIDES), -- $(MAKEOVERRIDES))";', 'pass "";'),
     ("parse/target_vars", "if (x.own_only && inherited) { continue; }\n        drop push_one", "drop push_one"),
     ("parse/target_vars", "if (outer != 0i64) { if (!(raw v_may_set(v, outer, x.origin))) { pass NIL; } }", ""),
@@ -232,16 +237,16 @@ FAULTS = [
     ("sched/scheduler", "if (!now.all_there) {", "if (!now.ok) {"),
     ("sched/scheduler", "if (!(raw stamp_touched(now.stamps[i], began))) { continue; }", "continue;"),
     ("sched/scheduler", "if (!store.stepped) { drop sx_next_step(); store.stepped = true; }", ""),
-    ("sched/scheduler", "if (found.moved) { pass 1i64; }", ""),
-    ("sched/scheduler", "    if (!found.ok) {\n        if (!r.precious) { drop remove_changed(@was); }", "    if (!found.ok) {"),
+    ("sched/scheduler", "if (!(r.phony || found.moved)) {", "if (!r.phony) {"),
+    ("sched/scheduler", "if (!found.ok) { drop give_up(b, f, h, 0i64); pass NIL; }", "if (!found.ok) { drop crew_free(@b.crew, h); drop ended(b, which, false); pass NIL; }"),
     ("sched/scheduler", "seen.discovered_same = (store.recs[at].has_depfile == has_dep);", "seen.discovered_same = true;"),
     ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = raw same_files(store.recs[at].found, looked.list); }", ""),
-    ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, makers, which, last)) < 0i64); }", ""),
+    ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, @b.makers, which, last)) < 0i64); }", ""),
     # tools against the list, and the solver's answers
     ("cache/pin_check", "if (raw t_eq(string_from_bytes(p.digests[n.i].ptr, p.digests[n.i].len), digest)) { pass \"\"; }", "pass \"\";"),
     ("cache/pin_check", "if (n.i < p.digests.count) { pass string_concat(\"a second line for \", name); }", ""),
     ("cache/pin_check", "if ((hi < 0i64) || (lo < 0i64)) { pass \"\"; }", ""),
-    ("sched/scheduler", "if ((raw maker_in(makers, raw p_clean(t))) >= 0i64) { continue; }", ""),
+    ("sched/scheduler", "if ((raw maker_in(@b.makers, raw p_clean(t))) >= 0i64) { continue; }", ""),
     ("sched/scheduler", "if (fault.len == 0i64) { continue; }", "continue;"),
     ("npkmake", "if (store.pins.msg.len > 0i64) {", "if (false) {"),
     ("cache/proof", "    drop put(@b, solver);\n", ""),
@@ -263,6 +268,83 @@ FAULTS = [
     ("cache/proof", "if (c == 34u8)  { to = 34u8; }", ""),
     ("cache/proof", "if (c == 124u8) { to = 124u8; }", ""),
     ("sys/launch", "if (left <= 0i64) { drop job_signal(j, 9i64); pass false; }", "if (left <= 0i64) { pass false; }"),
+    # several jobs at once: who may start, and when
+    ("contracts/dag_spec", "if (left > 0i64) { now = left - 1i64; }", ""),
+    ("sched/scheduler", "raw l_view(f.rules[r].after, i));\n            if (m >= 0i64) { drop edge(b, m, r); }", "raw l_view(f.rules[r].after, i));"),
+    ("sched/scheduler", "int64:m = raw maker_in(@b.makers, raw p_clean(p));\n            if (m >= 0i64)", "int64:m = raw maker_in(@b.makers, raw p_clean(p));\n            if (false)"),
+    ("sched/scheduler", "b.rank[r] = 0i64 - (far + own);", "b.rank[r] = 0i64;"),
+    ("sched/scheduler", "if (b.lost[w]) { drop list_push(@todo, w); } else {", "if (false) { } else {"),
+    ("sched/scheduler", "if (b.how.question) { b.due = true; b.stop = true; pass Begun.Printed; }", ""),
+    ("sched/scheduler", "    if (b.flags.len > 0i64) {", "    if (false) {"),
+    ("sched/scheduler", "drop give_up(b, f, h, 128i64 + n);", "drop crew_free(@b.crew, h);"),
+    ("sched/make_run", "if (raw not_done(s)) { pass false; }", ""),
+    ("sched/make_run", "if (r.needs[which].wait && (!r.one)) {", "if (false) {"),
+    ("sched/make_run", "if (r.asleep > 0i64) { drop break_circle(v, r); continue; }", ""),
+    ("sched/make_run", "if ((s == Stage.New) || (s == Stage.Waiting) || (s == Stage.Open)) { r.g.nodes[w.others[i]].stage = Stage.Running; }", ""),
+    ("sched/make_run", "Sleeper{ used: true, f: f, left: left, number: f.number }", "Sleeper{ used: true, f: f, left: left, number: 0i64 - f.number }"),
+    ("sched/make_run", "if (v.mk.targets[t].is_target && (v.mk.targets[t].deps.first == 0i64)) { r.one = true; }", ""),
+    ("sched/make_run", "if (now) { drop print_kept(v, r, h); r.hand = 0i64 - 1i64; }", ""),
+    ("sched/make_run", "drop note_end(r, h, x.exited);\n        drop drop_half_made(v, r, n, true, \"\");", "drop note_end(r, h, x.exited);"),
+    ("parse/remake", "if (c.server.open && c.server.mine) { o.auth = \"\"; }", ""),
+    # tokens
+    ("sched/jobserver", "sx_write_byte(s.wr, b =>! uint8);", "sx_write_byte(s.wr, 43u8);"),
+    ("sched/jobserver", "for (int64:i in 1i64...slots) {", "for (int64:i in 0i64...slots) {"),
+    ("sched/jobserver", "if (b.err == WouldBlock) { drop step(s, TokenEvent.WouldBlock); pass false; }", ""),
+    ("sched/jobserver", "lost = (s.t.slots - 1i64) - there;", "lost = 0i64;"),
+    ("sched/jobserver", "if (s.dir.len > 0i64) { discard(raw sx_rmdir(string_from_bytes(s.dir.ptr, s.dir.len))); }", ""),
+    ("sched/crew", "if (c.server.open) { drop server_ended(@c.server); }", ""),
+    ("sched/crew", "if (c.server.open) { if (!(raw server_may_start(@c.server))) { pass (0i64 - 1i64); } }", ""),
+    ("sched/crew", "if ((c.busy > 0i64) && (c.load >= 0i64)) {", "if (c.load >= 0i64) {"),
+    ("sched/crew", "s.one_pipe = (keep && c.one_file);", "s.one_pipe = false;"),
+    ("sched/crew", "discard(raw sx_unlink(string_from_bytes(c.lock_path.ptr, c.lock_path.len)));", ""),
+    ("sched/loadavg", "if (!some) { pass (0i64 - 1i64); }", ""),
+    ("sched/loadavg", "if (s.ptr[i] == 46u8) { i = i + 1i64; }", "if (s.ptr[i] == 46u8) { i = s.len; }"),
+    ("driver/make_jobs", "if (o.said_jobs) { drop forced(v, c, o, name, \"submake\"); pass NIL; }", ""),
+    ("driver/make_jobs", "if (!o.said_jobs) { o.jobs = jobs; }", ""),
+    ("driver/make_jobs", "    c.sync = SyncMode.None;\n    if (n > 1i64) {", "    c.sync = SyncMode.None;\n    if (true) {"),
+    ("driver/make_jobs", "        c.sync = SyncMode.Target;\n", ""),
+    # what jobs write, and signals
+    ("sched/output_sync", "if (s.mem.len > (raw SINK_LIMIT())) { drop spill(s); }", ""),
+    ("sched/output_sync", "if (lock >= 0i64) { drop sx_byte_lock(lock, true); }", ""),
+    ("sched/output_sync", "drop stream_print(@k.err, 2i64);", "drop stream_print(@k.err, 1i64);"),
+    ("sched/output_sync", "pass (a.stamp.ino == b.stamp.ino);", "pass false;"),
+    ("sched/cleanup_pgid", "if (c.groups || (came == 15i64)) {", "if (c.groups) {"),
+    ("sched/cleanup_pgid", "if (e.what == Woke.Signal) { drop signal_all(c, 9i64, true); }", ""),
+    ("sched/cleanup_pgid", "{ drop signal_all(c, 9i64, false); hard = true; }", "{ hard = true; }"),
+    ("sys/sys_ext", "if (take) { h[0i64] = 1i16; }", "h[0i64] = 1i16;"),
+    ("sys/sys_ext", "pass (b[0i64] =>! uint8) => int64;", "pass b[0i64] => int64;"),
+    # the reports
+    ("report/explain_graph", "if (n == 0i64) { drop buf_str(b, \"\\\\ufffd\"); i = i + 1i64; continue; }", "if (n == 0i64) { n = 1i64; }"),
+    ("report/explain_graph", "if ((c == 34u8) || (c == 92u8)) {", "if (c == 34u8) {"),
+    ("report/explain_graph", "if (l.all[i].executed) { drop json_number(@b, false, \"exitCode\"", "if (true) { drop json_number(@b, false, \"exitCode\""),
+    ("report/explain_graph", "if (i >= said) { kind = EdgeKind.Discovered; }", ""),
+    ("report/explain_graph", "drop report(Diag.ReportWrite, string_concat(path, \" can't be written\"));", ""),
+    ("report/trace_json", "if (!l.all[i].executed) { continue; }", ""),
+    ("npkmake", "string:trace_file = raw from_here(", "string:trace_file = raw t_copy("),
+    ("driver/make_main", "if (!aside.is_error) { out = aside.value; }", ""),
+    ("sched/make_run", "if (h >= r.crew.hands.count) { pass NIL; }", ""),
+    ("sched/make_run", "if (r.needs[i].after) { kind = EdgeKind.OrderOnly; }", ""),
+    ("graph/instantiate", "if (!s.nearly) { break; } continue;", "break;"),
+    ("graph/instantiate", "if (s.used.count == 0i64) { discard(raw open_scope(v, g, s.node)); }", "if (false) { }"),
+    ("graph/instantiate", "else { drop pattern_push(v, name, false); }", "else { discard(raw open_scope(v, g, s.node)); }"),
+    ("graph/instantiate", "plain = (!(raw t_has_byte(piece, 37u8)));", ""),
+    ("graph/instantiate", "if (q.plain || w.target", "if (w.target"),
+    ("graph/instantiate", "if (so.plain[i]) { continue; }", ""),
+    ("graph/instantiate", "if ((depth == 0i64) && (raw is_space(c))) { break; }", "if (raw is_space(c)) { break; }"),
+    ("graph/instantiate", "if (bar) { after = true; }", ""),
+    ("graph/instantiate", "if (seen[id.i]) { continue; }", "if (seen[id.i]) { break; }"),
+    ("graph/instantiate", "if (!(raw ways_hold(v, g))) { drop take_ways(v, g); }", "if (g.ways_of.count != v.mk.paths.count) { drop take_ways(v, g); }"),
+    ("graph/instantiate", "fits = raw pattern_fits(@p, name);\n", "fits = true;\n"),
+    ("sched/make_run", "if ((p >= 0i64) && (found == 0i64)) {", "if (p >= 0i64) {"),
+    ("sched/make_run", "int64:o = every[every.count - 1i64 - i];", "int64:o = every[i];"),
+    ("parse/makefile", "x.deps = deps; x.shared = many;", "x.deps = deps;"),
+    ("parse/makefile", "if (many) { deps = raw m_join(@v.mk, raw chain_none(), deps); }", ""),
+    ("parse/npkfile", "if (x.depth >= 100i64) {", "if (false) {"),
+    ("parse/npkfile", "    x.depth = x.depth - 1i64;\n", ""),
+    ("sys/sys_ext", "(r.err == NotFound) || (raw too_long(path))", "r.err == NotFound"),
+    ("cache/serialize", "pass 1073741824i64;", "pass 16777216i64;"),
+    ("sys/sys_ext", "pass ((path.len - from) > 255i64);", "pass false;"),
+    ("sys/sys_ext", "if (path.len >= 4096i64) { pass true; }", ""),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -281,23 +363,33 @@ PARSE = [("tests/drive/makefile_.npk", "makefile", "import makefiles as m, remak
 RUNS = [("src/npkmake.npk", "npkmake", "import makeruns as m; bad = m.run_all(program, gnu, work / 'c', m.CASES) + m.own(program, work / 'o')[1] + m.graphs(program, work / 'g'); assert not bad, bad[0]")]
 HASHES = [("src/npkmake.npk", "npkmake", "import hashes; hashes.run_all(program, work / 'h', 40, False)")]
 ANSWERS = [("tests/drive/answers_.npk", "answers", "import answers; answers.run_all(program, work / 'a')")]
-CHECKS = {"cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:], "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3], "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES,
+JOBS = [("tests/drive/jobs_.npk", "jobs", "import jobs; jobs.run_all(program, work)")]
+MAKEJOBS = [("src/npkmake.npk", "npkmake", "import makejobs; got = makejobs.run_all(program, gnu, work / 'j'); assert not got[0][1], got[0][1][0]")]
+NPKJOBS = [("src/npkmake.npk", "npkmake", "import npkjobs; npkjobs.run_all(program, gnu, work / 'n')")]
+REPORTS = [("src/npkmake.npk", "npkmake", "import os, reports; reports.run_all(program, work / 'r', os.environ['JSONSCHEMA'], 10)")]
+CHECKS = {"sched/crew": JOBS + NPKJOBS + MAKEJOBS, "sched/jobserver": JOBS + NPKJOBS + MAKEJOBS, "sched/output_sync": JOBS + NPKJOBS + MAKEJOBS, "sched/cleanup_pgid": JOBS + NPKJOBS + MAKEJOBS,
+          "sched/loadavg": JOBS, "driver/make_jobs": NPKJOBS + MAKEJOBS, "report": REPORTS,
+          "cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:], "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3] + NPKJOBS, "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES + REPORTS,
           "parse/depfile": PARSE + HASHES, "contracts/dag_spec": THIN + HASHES, "graph/topo": THIN + PARSE[2:3] + HASHES,
-          "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS, "driver/make_main": RUNS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
+          "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS + MAKEJOBS + REPORTS, "driver/make_main": RUNS + REPORTS, "parse/remake": PARSE + RUNS + MAKEJOBS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 
 
 def try_one(i):
-    name, old, new = FAULTS[i]
+    """`i` is a fault's number, or a file's name: then nothing is changed, and nothing may be found."""
+    name, old, new = FAULTS[i] if isinstance(i, int) else (i, "", "")
     with tempfile.TemporaryDirectory(prefix="npkmake-planted-") as t:
         copy = Path(t) / "npkmake"
         for part in ("src", "scripts", "tests"):
             shutil.copytree(ROOT / part, copy / part, ignore=shutil.ignore_patterns("__pycache__", "corpus"))
+        (copy / "roadmap/plan").mkdir(parents=True)
+        shutil.copy(ROOT / "roadmap/plan/npkmake-contracts.schema.json", copy / "roadmap/plan")
         (copy / ".nitpick").symlink_to((ROOT / ".nitpick").resolve())
         f = copy / "src" / (name + ".npk")
         text = f.read_text()
-        if text.count(old) != 1:
+        if old and text.count(old) != 1:
             return i, "STALE", f"the text is there {text.count(old)} times"
-        f.write_text(text.replace(old, new))
+        if old:
+            f.write_text(text.replace(old, new))
         for source, program, check in CHECKS.get(name, CHECKS.get(name.split("/")[0], THIN) + RUNS):
             r = subprocess.run([copy / "scripts/build.sh", "-O0", source, "build/" + program], capture_output=True, text=True)
             if r.returncode != 0:
@@ -319,16 +411,35 @@ def try_one(i):
 def main():
     if not GNU:
         raise SystemExit("set GNU_MAKE to the program of GNU Make 4.4.1")
+    if not os.environ.get("JSONSCHEMA"):
+        raise SystemExit("set JSONSCHEMA to a Python that has the package jsonschema")
     if not os.environ.get("LLVM_BIN"):
         raise SystemExit("set LLVM_BIN to the directory with llc, opt and ld.lld")
-    chosen = [i for i in range(len(FAULTS)) if not sys.argv[1:] or FAULTS[i][0] in sys.argv[1:]]
-    found = 0
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        for i, verdict, why in pool.map(try_one, chosen):
+    chosen = [i for i in range(len(FAULTS)) if not sys.argv[1:] or FAULTS[i][0] in sys.argv[1:] or str(i + 1) in sys.argv[1:]]
+    clean = sorted({FAULTS[i][0] for i in chosen})
+    found = wrong = 0
+    again = []
+    with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) * 5 // 8)) as pool:
+        for i, verdict, why in pool.map(try_one, clean + chosen):
+            if not isinstance(i, int):
+                wrong += verdict != "MISSED"
+                print(f"{'clean' if verdict == 'MISSED' else 'WRONG'} {i}: {why}", flush=True)
+                continue
+            if verdict == "MISSED":
+                again.append(i)
             found += verdict == "found"
             print(f"{i + 1:2} {verdict:9} {FAULTS[i][0]}: {why}", flush=True)
+    for i in again:
+        for _ in range(4):
+            _, verdict, why = try_one(i)
+            if verdict != "MISSED":
+                break
+        found += verdict == "found"
+        print(f"{i + 1:2} {verdict:9} {FAULTS[i][0]}, by itself: {why}", flush=True)
     print(f"{found} of {len(chosen)} planted faults found")
-    raise SystemExit(found != len(chosen))
+    if wrong:
+        print(f"the checks of {wrong} files fail without a fault")
+    raise SystemExit(found != len(chosen) or wrong > 0)
 
 
 if __name__ == "__main__":

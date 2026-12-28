@@ -20,6 +20,10 @@ commit = "7014a1a71976349e7aad54a0c324dc41f3858630"
 [z3]
 version = "4.16.0"
 
+# The validator of the reports: a Python package that nobody here wrote.
+[jsonschema]
+version = "4.26.0"
+
 # The reference for the Makefile side. It's run as a program and compared with;
 # its source isn't read by anyone who works on this repository.
 [gnu_make]

@@ -18,7 +18,7 @@ use "../../src/sys/sys_ext.npk".*;
 func:main = int32(cstring[]:argv) {
     int32:launched = raw launch_if_asked(argv);
     if (launched >= 0i32) { exit launched; }
-    Start:s = Start{ env: raw list_init::<string>(16i64), program: "make", name: "make", files: raw list_init::<string>(4i64) };
+    Start:s = Start{ env: raw list_init::<string>(16i64), program: "make", name: "make", files: raw list_init::<string>(4i64), enter: "", leave: "" };
     Options:o = raw options_init();
     o.no_rules = true;
     o.no_vars = true;
@@ -63,6 +63,8 @@ func:failsafe = int32(Error:e) {
         (ShiftRange) { exit 3i32; },
         (LimitViolated) { exit 3i32; },
         (DecreasesViolated) { exit 3i32; },
+        (EnsuresViolated)   { exit 3i32; },
+        (RequiresViolated)   { exit 3i32; },
         (*) { exit 3i32; }
     }
     exit 3i32;

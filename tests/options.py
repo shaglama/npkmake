@@ -56,7 +56,7 @@ OURS = [
     ("--jobserver-auth=-2,-2", "", 0, "server closed"), ("--jobserver-auth=3,-4", "", 0, "server closed"), ("--jobserver-auth=-3,4", "", 0, "server closed"),
     ("--jobserver-auth=3,4 --jobserver-auth=-2,-2", "", 0, "server closed"), ("--jobserver-auth=x", "", 0, "server unknown"), ("--jobserver-auth=3,", "", 0, "server unknown"),
     ("--jobserver-auth=,4", "", 0, "server unknown"), ("--jobserver-auth=fifo:", "", 0, "server unknown"), ("--jobserver-auth=3,4x", "", 0, "server unknown"), ("--jobserver-auth=99999999999,4", "", 0, "server unknown"),
-    ("--jobserver-auth=fifo:/a\\ b", "", 0, "server fifo </a b>"), ("--jobserver-auth=3,4 --sync-mutex=fnm:/t", "", 0, "@@<><><><>"),
+    ("--jobserver-auth=fifo:/a\\ b", "", 0, "server fifo </a b>"), ("--jobserver-auth=3,4 --sync-mutex=fnm:/t", "", 0, "@@< --jobserver-auth=3,4 --sync-mutex=fnm:/t><--jobserver-auth=3,4 --sync-mutex=fnm:/t><><>"),
 ]
 
 

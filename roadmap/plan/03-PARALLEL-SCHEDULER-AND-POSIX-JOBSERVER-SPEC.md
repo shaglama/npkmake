@@ -21,7 +21,7 @@ So a job is `npkmake` itself, started as `npkmake --npkmake-launch`, which then:
 
 The descriptor on 3 isn't used for this: GNU Make hands its pipe down as descriptors 3 and 4, and a job must inherit them as they are. So the parent doesn't know when step 1 is done, and to stop a job it signals the child through its `pidfd` and, if `getpgid` says that the child leads its own group, the group. A launcher that's still blocked gets the signal at step 2.
 
-- **`-j` is at most 16**, less the children that `npkmake` needs for itself. A larger number is lowered with a warning. A plain `-j` without a number means 16 here, and no more. A larger table in Nitpick's runtime would lift this.
+- **`-j` is at most 16** for an `Npkfile` and 15 in one process for a Makefile, where one child is kept for what has to run on the way, such as `$(shell)`. A larger number is lowered with a warning. The job server of a Makefile's build still gets as many tokens as were asked for, so makes below can run the rest. A plain `-j` without a number means as many as can be, and no more. A larger table in Nitpick's runtime would lift this.
 - **`NO_NEW_PRIVS`:** `sudo` and other set-user-ID programs don't work inside a recipe. The user's documents say so, and `make install` with `sudo` in front of `npkmake` works.
 - **Standard input** is `/dev/null` for all jobs. In GNU Make one job at a time has the real one.
 - **The job's end** is `wait4` with `rusage`, before the runtime's slot is given back.
@@ -76,7 +76,7 @@ A solver run (doc 02 §5) is an ordinary node in the graph and takes a slot as a
 | :--- | :--- |
 | 1 | No new job starts. |
 | 2 | `hash` mode: the signal goes to each job's process group. `gnu` mode: jobs share our group as in GNU Make, a Ctrl-C has reached them already, and `SIGTERM` is passed on to each job. |
-| 3 | After 2 seconds, or at a second signal, `SIGKILL` to whatever is left. Without this step one program that ignores `SIGTERM` keeps the build hanging. |
+| 3 | After 2 seconds, or at a second signal, `SIGKILL` to whatever is left. A sub-make gets 5 seconds, because it has its own jobs to end and their tokens to give back. Without this step one program that ignores `SIGTERM` keeps the build hanging. |
 | 4 | Each job is waited for, its output is written, its outputs are dealt with as below, and its token goes back. |
 | 5 | State is committed (doc 02 §4), and `npkmake` puts the signal back to its default and sends it to itself, so that a shell sees the true cause. |
 
@@ -88,6 +88,6 @@ A program that leaves its group (`setsid`) isn't caught, and nothing here claims
 
 - **`-Otarget`** (default in `hash` mode; in `gnu` mode only when asked, as in GNU Make): a job writes into a pipe, and what it wrote is printed in one piece when it ends. If our standard output and error are one file, the job gets one pipe for both, and the order of its lines is kept. If they're two, it gets two, and the order between them isn't known.
 - What's collected is kept in memory up to 8 MiB for a job and after that in an unnamed temporary file. The pipes are read as long as the job runs, so a job never stands still because its output is long.
-- `-Oline`, `-Orecurse` and `-Onone` as in GNU Make. A sub-make's output isn't collected with `-Otarget`. Two processes that write at once are kept apart by `flock` on the file named in `--sync-mutex=fnm:`, as in GNU Make 4.4.
+- `-Oline`, `-Orecurse` and `-Onone` as in GNU Make. A sub-make's output isn't collected with `-Otarget`. Two processes that write at once are kept apart by a lock on the file named in `--sync-mutex=fnm:`, as in GNU Make 4.4: `fcntl`'s `F_SETLKW` on the first byte, and not `flock`, which wouldn't see the other's.
 - A job's output that ends without a newline is printed as it is, and the next piece starts where it starts.
 - **`--trace-file=PATH`** writes a Chrome trace: a JSON array of `{ name, cat, ph: "X", ts, dur, pid, tid, args: { reason, exitCode, utimeUs, stimeUs, maxRssKb } }`, with `ts` and `dur` in microseconds since the start and `tid` the number of the slot. `ChromeTraceV1` in the schema is its shape. `--trace` alone keeps GNU Make's meaning.

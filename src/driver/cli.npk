@@ -29,6 +29,7 @@ pub struct:Options = {
     int64:jobs;                  // -1 unsaid, 0 `-j` without a number
     string:load;                 // "" unsaid; without zeros at its end
     string:sync;                 // "" unsaid; none, line, target or recurse
+    bool:said_jobs; bool:said_load; bool:said_sync;      // by the command line itself, and not by `MAKEFLAGS`
     List<string>:dirs; List<string>:files; List<string>:includes; List<string>:old_files; List<string>:new_files;
     List<string>:evals;
     List<bool>:file_is_npk;      // for each of `files`, when an option said which kind it is
@@ -47,7 +48,7 @@ pub func:options_init = Options() never fails {
     pass Options{
         always_make: false, env_wins: false, help: false, ignore_errors: false, just_print: false, print_data: false,
         question: false, no_rules: false, no_vars: false, touch: false, version: false, warn_undefined: false,
-        keep_going: 0i64, silent: 0i64, print_dir: 0i64, jobs: 0i64 - 1i64, load: "", sync: "",
+        keep_going: 0i64, silent: 0i64, print_dir: 0i64, jobs: 0i64 - 1i64, load: "", sync: "", said_jobs: false, said_load: false, said_sync: false,
         dirs: raw list_init::<string>(1i64), files: raw list_init::<string>(1i64), includes: raw list_init::<string>(1i64),
         old_files: raw list_init::<string>(1i64), new_files: raw list_init::<string>(1i64),
         evals: raw list_init::<string>(1i64), file_is_npk: raw list_init::<bool>(1i64),

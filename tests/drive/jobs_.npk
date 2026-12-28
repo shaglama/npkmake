@@ -1,0 +1,159 @@
+// Runs the job server, the crew and the output alone, for tests/jobs.py.
+mod:jobs_;
+
+use "../../src/base/text.npk".*;
+use "../../src/contracts/dag_spec.npk".*;
+use "../../src/sched/cleanup_pgid.npk".*;
+use "../../src/sched/crew.npk".*;
+use "../../src/sched/jobserver.npk".*;
+use "../../src/sched/loadavg.npk".*;
+use "../../src/sched/output_sync.npk".*;
+use "../../src/sys/launch.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:word = string(cstring[]:argv, int64:i) never fails {
+    if (i >= argv.len) { pass ""; }
+    pass string_concat(string_from_bytes(argv[i].ptr, argv[i].len), "");
+};
+
+func:number = int64(string:s) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.len) { n = (n * 10i64) + ((s.ptr[i] => int64) - 48i64); }
+    pass n;
+};
+
+func:line = NIL(string:name, int64:n) never fails {
+    drop say(string_concat(string_concat(name, " "), string_concat(int_to_string(n), "\n")));
+    pass NIL;
+};
+
+func:counts = NIL(string:name, Jobserver->:s) never fails {
+    string:x = string_concat(string_concat(name, " held "), int_to_string(s.t.held));
+    x = string_concat(string_concat(x, " running "), int_to_string(s.t.running));
+    drop say(string_concat(x, "\n"));
+    pass NIL;
+};
+
+// `run SLOTS AUTH KEEP LOAD GROUPS SCRIPT...`: each script is a job for /bin/sh.
+func:run = int32(cstring[]:argv) never fails {
+    Crew:c = raw crew_init();
+    int64:slots = raw number(raw word(argv, 2i64));
+    string:auth = raw word(argv, 3i64);
+    bool:keep = (raw t_eq(raw word(argv, 4i64), "keep"));
+    string:load = raw word(argv, 5i64);
+    if (!(raw t_eq(load, "-"))) { c.load = raw hundredths(load); }
+    c.groups = (raw t_eq(raw word(argv, 6i64), "groups"));
+    drop crew_size(@c, slots);
+    if (raw t_eq(auth, "make")) { c.server = raw server_make(slots); if (!c.server.open) { drop say("no server\n"); pass 1i32; } }
+    if (!((raw t_eq(auth, "make")) || (raw t_eq(auth, "-")))) {
+        Joined:j = raw server_join(auth, slots);
+        if (!j.ok) { drop say(string_concat(string_concat("not joined: ", string_from_bytes(j.why.ptr, j.why.len)), "\n")); pass 1i32; }
+        c.server = move(j.s);
+    }
+    drop crew_listen(@c);
+    int64:next = 7i64;
+    bool:stop = false;
+    // each turn starts a job or waits for one
+    while (((next < argv.len) && (!stop)) || (c.busy > 0i64)) unbounded {
+        bool:more = ((next < argv.len) && (!stop));
+        if (more) {
+            int64:h = raw crew_place(@c);
+            if (h >= 0i64) {
+                JobSpec:s = JobSpec{ program: "/bin/sh", argv: raw list_init::<string>(4i64), env: raw list_init::<string>(2i64), dir: "",
+                                     group: false, one_pipe: false, own_errors: false, own_output: false };
+                drop l_push(@s.argv, "sh"); drop l_push(@s.argv, "-c"); drop l_push(@s.argv, raw word(argv, next));
+                EnvVar:p = raw sx_env("PATH");
+                drop l_push(@s.env, string_concat("PATH=", p.value));
+                if (c.server.open && (c.server.path.len > 0i64)) { drop l_push(@s.env, string_concat("SERVER=", string_from_bytes(c.server.path.ptr, c.server.path.len))); }
+                next = next + 1i64;
+                c.hands[h].kept = keep;
+                if ((raw crew_start(@c, h, @s, keep)) != StartFault.None) { drop say("not started\n"); drop crew_free(@c, h); }
+                continue;
+            }
+        }
+        Event:e = raw crew_wait(@c, more, 0i64 - 1i64);
+        if (e.what == Woke.Ended) {
+            if (!c.hands[e.hand].last.exited) { drop line("signal", c.hands[e.hand].last.code); }
+            drop crew_free(@c, e.hand);
+        }
+        if (e.what == Woke.Signal) {
+            stop = true;
+            drop crew_stop(@c);
+            for (int64:i in 0i64...c.hands.count) {
+                if (!c.hands[i].busy) { continue; }
+                if (!c.hands[i].last.exited) { drop line("signal", c.hands[i].last.code); }
+                drop crew_free(@c, i);
+            }
+        }
+    }
+    drop counts("end", @c.server);
+    drop line("lost", raw crew_end(@c));
+    if (c.signal > 0i64) { drop sx_die_of(c.signal); }
+    pass 0i32;
+};
+
+// `join SLOTS AUTH`, then a letter on each line of our words: t takes, s starts,
+// f says that a start failed, e ends a job, r gives back what's too many, p waits for
+// a token in the pipe.
+func:steps = int32(cstring[]:argv) never fails {
+    int64:slots = raw number(raw word(argv, 2i64));
+    Joined:j = raw server_join(raw word(argv, 3i64), slots);
+    if (!j.ok) { drop say(string_concat(string_concat("not joined: ", string_from_bytes(j.why.ptr, j.why.len)), "\n")); pass 1i32; }
+    string:todo = raw word(argv, 4i64);
+    for (int64:i in 0i64...todo.len) {
+        uint8:c = todo.ptr[i];
+        if (c == 116u8) { if (raw server_may_start(@j.s)) { drop say("yes "); } else { drop say("no "); } }
+        if (c == 115u8) { drop server_started(@j.s); }
+        if (c == 102u8) { drop server_not_started(@j.s); }
+        if (c == 101u8) { drop server_ended(@j.s); }
+        if (c == 114u8) { drop server_rest(@j.s); }
+        if (c == 112u8) {     // waits until there's something in the pipe
+            List<int64>:fds = raw list_init::<int64>(1i64);
+            drop list_push(@fds, j.s.rd);
+            Result<List<int64>>:p = sx_poll(fds, 5000i64);
+            if (p.is_error) { }
+        }
+        drop counts(raw t_slice(todo, i, i + 1i64), @j.s);
+    }
+    drop line("lost", raw server_end(@j.s));
+    pass 0i32;
+};
+
+func:main = int32(cstring[]:argv) {
+    int32:launched = raw launch_if_asked(argv);
+    if (launched >= 0i32) { exit launched; }
+    string:what = raw word(argv, 1i64);
+    if (raw t_eq(what, "run")) { exit (raw run(argv)); }
+    if (raw t_eq(what, "join")) { exit (raw steps(argv)); }
+    if (raw t_eq(what, "load")) { drop line("load", raw load_now(raw word(argv, 2i64))); exit 0i32; }
+    if (raw t_eq(what, "hundredths")) { drop line("is", raw hundredths(raw word(argv, 2i64))); exit 0i32; }
+    exit 2i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs)     { exit 3i32; },
+        (nproc.EProcSpawn)    { exit 3i32; },
+        (nproc.EProcDeadline) { exit 3i32; },
+        (nproc.EProcWait)     { exit 3i32; },
+        (DeadlineExceeded)    { exit 3i32; },
+        (BadPath)             { exit 3i32; },
+        (OutOfBounds)         { exit 3i32; },
+        (Unreachable)         { exit 3i32; },
+        (HeapOom)             { exit 3i32; },
+        (HeapBadRequest)      { exit 3i32; },
+        (WildLeak)            { exit 3i32; },
+        (StackExhausted)      { exit 3i32; },
+        (MachineFault)        { exit 3i32; },
+        (DivByZero)           { exit 3i32; },
+        (DivOverflow)         { exit 3i32; },
+        (IntOverflow)         { exit 3i32; },
+        (ShiftRange)          { exit 3i32; },
+        (LimitViolated)       { exit 3i32; },
+        (DecreasesViolated)   { exit 3i32; },
+        (EnsuresViolated)     { exit 3i32; },
+        (RequiresViolated)     { exit 3i32; },
+        (*)                   { exit 3i32; }
+    }
+    exit 3i32;
+};

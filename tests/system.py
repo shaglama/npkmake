@@ -4,6 +4,7 @@ tests/drive/system.npk does what it's told and prints what came of it. What's
 due is written here: by Linux's manual, by NIST's vectors, by Python's hashlib
 and by doc 03 section 2.
 """
+import fcntl
 import hashlib
 import os
 import random
@@ -67,8 +68,45 @@ execve-missing yes
 chdir-file no
 chdir yes
 chdir-there yes
+stat-longest-name yes
+stat-longer-name yes
+stat-longer-name-between yes
+stat-longer-path yes
+stat-longest-path yes
+stat-huge-path yes
 statx-whole yes
 """ + "statx-without yes\n" * 6
+
+
+# The same for what several jobs at once need. After `locked` and `unlocked` it
+# waits for a byte, so that another process can try for the lock.
+MORE = """own-dir yes
+own-dir-mode 448
+own-dir-again no
+rmdir yes
+rmdir-missing no
+random-name 16
+random-name-twice no
+tmp-dir /tmp
+open-missing yes
+put yes
+put-nothing yes
+put-closed no
+open-only-new yes
+read-at-end -1
+rewind ok
+read-byte 104
+pour yes
+pour-closed no
+rewind-nameless ok
+read-poured 101
+read-closed yes
+read-empty yes
+write-byte ok
+read-high-byte 200
+read-no-writer -1
+write-closed error
+"""
 
 
 class Driver:
@@ -119,6 +157,36 @@ def calls(d):
     few = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (3, 3))  # noqa: E731
     same(d.ask("signalfd", preexec_fn=few), b"signalfd no\n", "signalfd without a descriptor left")
     return len(CALLS.splitlines()) + 2
+
+
+def more_calls(d):
+    w = d.root / "more"
+    w.mkdir()
+    p = subprocess.Popen([d.program, "more-calls"], cwd=w, env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    said = b""
+    for word, free in ((b"locked \n", False), (b"unlocked \n", True)):
+        while not said.endswith(b"\n" + word):
+            x = os.read(p.stdout.fileno(), 4096)
+            need(x, f"it ended before {word!r}: {said!r}")
+            said += x
+        with open(w / "new", "r+b") as f:
+            try:
+                fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0)
+                got = True
+            except OSError:
+                got = False
+        same(got, free, f"the lock when it says {word!r}")
+        p.stdin.write(b"g")
+        p.stdin.flush()
+    out, err = p.communicate(timeout=20)
+    same((said + out).decode(), MORE + f"locked \nunlocked \npid {p.pid}\non-stdout\n", "what several jobs need")
+    same(err, b"on-stderr \naside-kept yes\n", "what's printed once the output is put aside")
+    same((w / "new").read_bytes(), b"hello", "the file that was written")
+    same(d.ask("more-calls", cwd=w, env={"TMPDIR": "/dev/shm"}).split(b"\n")[7], b"tmp-dir /dev/shm", "TMPDIR")
+    for n in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        ignored = lambda n=n: (signal.signal(n, signal.SIG_IGN), signal.pthread_sigmask(signal.SIG_BLOCK, [n]))  # noqa: E731
+        d.ask("die", "x" * n, code=-n, preexec_fn=ignored)
+    return len(MORE.splitlines()) + 9
 
 
 def listing(directory):
@@ -355,5 +423,5 @@ def limit(d):
 
 def run_all(program, root, big):
     d = Driver(program, root)
-    a = calls(d) + digests(d, big) + trees(d) + lookup(d)
+    a = calls(d) + more_calls(d) + digests(d, big) + trees(d) + lookup(d)
     return a, started(d) + limit(d)

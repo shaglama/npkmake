@@ -1,5 +1,5 @@
-// npkmake: a build tool that runs what changed. It builds from an
-// `Npkfile` or a Makefile, one job at a time (doc 05 section 1).
+// npkmake: a build tool that runs what changed. It builds from an `Npkfile` or a
+// Makefile.
 mod:npkmake;
 
 use "./base/text.npk".*;
@@ -9,30 +9,27 @@ use "./contracts/session.npk".*;
 use "./cache/pin_check.npk".*;
 use "./cache/state.npk".*;
 use "./driver/cli.npk".*;
+use "./driver/make_jobs.npk".*;
 use "./driver/make_main.npk".*;
 use "./eval/words.npk".*;
+use "./contracts/graph_nodes.npk".*;
 use "./graph/topo.npk".*;
 use "./parse/npkfile.npk".*;
+use "./report/explain_graph.npk".*;
+use "./report/trace_json.npk".*;
 use "./sched/scheduler.npk".*;
 use "./sys/launch.npk".*;
 use "./sys/sys_ext.npk".*;
 
 func:usage = string() never fails {
-    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\nFor an Npkfile:\n  --explain   say for each target why it runs, or that it's up to date\n  --rehash    read every file again, also one that looks unchanged\n  --strict-tools\n              stop at a tool that npkmake.tools doesn't have with its SHA-256\nFor a Makefile, as with GNU Make:\n  -n -q -t    print, ask or touch instead of running\n  -k -S -i    after an error go on, stop, or take no notice\n  -s -w       say less, or say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
+    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\n  -j[N]       run up to N recipes at once, at most 16, or 15 for a Makefile; without N that many\n  -l[N]       begin no other recipe while the machine's load is N or more\n  -O[KIND]    print what a recipe wrote in one piece: target, line, recurse or none\n  -k -S       after an error go on with what doesn't need it, or stop\n  -n -q -s    print what would run, only ask whether anything would, or say less\n  --explain   say for each target why it runs, or that it's up to date\n  --explain-file=FILE, --trace-file=FILE\n              write the same as JSON, or when each recipe ran, for a trace viewer\n  --graph=dot, --graph=json\n              print what needs what, and run nothing\nFor an Npkfile:\n  --rehash    read every file again, also one that looks unchanged\n  --strict-tools\n              stop at a tool that npkmake.tools doesn't have with its SHA-256\nFor a Makefile, as with GNU Make:\n  -t -i       touch the targets instead, or take no notice of errors\n  -w          say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
 };
 
 // The first option that's known and does nothing yet, or "". One that did
 // nothing in silence would be worse than one that's refused.
 func:without_effect = string(Options->:o) never fails {
-    if (o.just_print) { pass "-n"; }
-    if (o.question) { pass "-q"; }
     if (o.touch) { pass "-t"; }
-    if (o.keep_going != 0i64) { pass "-k and -S"; }
     if (o.ignore_errors) { pass "-i"; }
-    if (o.jobs >= 0i64) { pass "-j"; }
-    if (o.load.len > 0i64) { pass "-l"; }
-    if (o.sync.len > 0i64) { pass "-O"; }
-    if (o.silent != 0i64) { pass "-s"; }
     if (o.print_dir != 0i64) { pass "-w"; }
     if (o.print_data) { pass "-p"; }
     if (o.env_wins) { pass "-e"; }
@@ -43,12 +40,17 @@ func:without_effect = string(Options->:o) never fails {
     if (o.warn_undefined) { pass "--warn-undefined-variables"; }
     if (o.assigns.count > 0i64) { pass "NAME=VALUE"; }
     if (o.hash) { pass "--hash"; }
-    if (o.explain_file.len > 0i64) { pass "--explain-file"; }
-    if (o.graph.len > 0i64) { pass "--graph"; }
-    if (o.trace_file.len > 0i64) { pass "--trace-file"; }
     if (o.fresh_proofs) { pass "--fresh-proofs"; }
-    if ((o.auth.len > 0i64) || (o.mutex.len > 0i64)) { pass "a job server"; }
     pass "";
+};
+
+// A path from the command line, for after we've gone to another directory.
+func:from_here = string(string:path) never fails {
+    if (path.len == 0i64) { pass ""; }
+    if (path.ptr[0i64] == 47u8) { pass (raw t_copy(path)); }
+    Result<string>:here = sys_dir();
+    if (here.is_error) { pass (raw t_copy(path)); }
+    pass string_concat(string_concat(here.value, "/"), path);
 };
 
 func:ends_with = bool(string:s, string:e) never fails {
@@ -93,7 +95,7 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
     if (o.help)    { drop say(raw usage()); exit EXIT_OK; }
-    if (o.version) { drop say("npkmake 0.0.6\n"); exit EXIT_OK; }
+    if (o.version) { drop say(string_concat(string_concat("npkmake ", raw VERSION()), "\n")); exit EXIT_OK; }
     string:program = "npkmake";
     if (argv.len > 0i64) { program = raw t_copy(string_from_bytes(argv[0i64].ptr, argv[0i64].len)); }
     string:command = raw command_of(program);
@@ -112,6 +114,14 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
     if (!npkfile) { exit (raw make_main(program, command, words, makefiles)); }
+    Options:all = raw with_makeflags(words);
+    if (all.touch) { drop report(Diag.Option, "-t from MAKEFLAGS has no effect in this version yet"); exit EXIT_USAGE; }
+    string:explain_file = raw from_here(string_from_bytes(o.explain_file.ptr, o.explain_file.len));
+    string:trace_file = raw from_here(string_from_bytes(o.trace_file.ptr, o.trace_file.len));
+    Log:early = raw log_init();       // what's wrong before a build begins
+    early.wanted = true;
+    string:said_file = "Npkfile";
+    if (o.files.count == 1i64) { said_file = raw t_copy(raw l_view(o.files, 0i64)); }
     string:file = "Npkfile";
     if (o.files.count > 1i64) { drop report(Diag.Option, "more than one -f"); exit EXIT_USAGE; }
     if (o.files.count == 1i64) {
@@ -137,7 +147,8 @@ func:main = int32(cstring[]:argv) {
     if (!p.ok) {
         string:m = string_concat(string_concat(file, ":"), int_to_string(p.line));
         m = string_concat(m, ": ");
-        drop report(p.diag, string_concat(m, string_from_bytes(p.msg.ptr, p.msg.len)));
+        drop log_report(@early, p.diag, string_concat(m, string_from_bytes(p.msg.ptr, p.msg.len)), "");
+        discard(raw reports_out(@early, explain_file, trace_file, said_file, false, EXIT_USAGE));
         exit EXIT_USAGE;
     }
 
@@ -157,12 +168,19 @@ func:main = int32(cstring[]:argv) {
 
     Plan:plan = raw plan_make(@p.file, goals);
     if (!plan.ok) {
-        drop report(plan.diag, string_from_bytes(plan.msg.ptr, plan.msg.len));
-        if (plan.diag == Diag.NoRule) { exit EXIT_BUILD; }
-        exit EXIT_USAGE;
+        int32:bad = EXIT_USAGE;
+        if (plan.diag == Diag.NoRule) { bad = EXIT_BUILD; }
+        drop log_report(@early, plan.diag, string_from_bytes(plan.msg.ptr, plan.msg.len), "");
+        discard(raw reports_out(@early, explain_file, trace_file, said_file, false, bad));
+        exit bad;
     }
 
     Store:store = raw store_open(s.rehash);
+    if (o.graph.len > 0i64) {
+        Picture:pic = raw picture_of_npkfile(@p.file, plan.order, goals, @store, said_file);
+        if (raw picture_put(@pic, string_from_bytes(o.graph.ptr, o.graph.len), 1i64)) { exit EXIT_OK; }
+        exit EXIT_BUILD;
+    }
     if (o.strict_tools) {
         store.pins = raw pins_read();
         if (store.pins.msg.len > 0i64) {
@@ -172,13 +190,27 @@ func:main = int32(cstring[]:argv) {
             exit EXIT_USAGE;
         }
     }
-    Outcome:done = raw run_plan(@p.file, plan.order, @store, s.always_make, s.explain);
-    // What finished is kept, also after a failure.
-    bool:kept = raw store_commit(@store);
+    Build:b = raw build_init(@p.file);
+    b.how = How{ always: s.always_make, explain: s.explain, keep_going: (all.keep_going == 1i64), silent: (all.silent == 1i64),
+                 just_print: (all.just_print && (!all.question)), question: all.question };
+    b.flags = raw jobs_of_npkfile(@b.crew, @all);
+    b.log.wanted = ((explain_file.len > 0i64) || (trace_file.len > 0i64));
+    Outcome:done = raw run_plan(@b, @p.file, plan.order, goals, @store);
+    // What finished is kept, also after a failure or a signal.
+    bool:kept = true;
+    if (!(all.just_print || all.question)) { kept = raw store_commit(@store); }
     if (!kept) { drop report(Diag.StateWrite, ".npkmake/state can't be written"); }
-    if (done.code != EXIT_OK) { exit done.code; }
-    if (!kept) { exit EXIT_BUILD; }
-    if (done.ran == 0i64) { drop say("npkmake: nothing to do\n"); }
+    drop jobs_end(@b.crew);
+    int32:code = done.code;
+    if ((code == EXIT_OK) && (!kept)) { code = EXIT_BUILD; }
+    if (b.log.wanted) {
+        if (!kept) { drop log_note(@b.log, Diag.StateWrite, false, ".npkmake/state can't be written", ""); }
+        bool:put = raw reports_out(@b.log, explain_file, trace_file, said_file, false, code);
+        if ((code == EXIT_OK) && (!put)) { code = EXIT_BUILD; }
+    }
+    if (b.crew.signal != 0i64) { drop sx_die_of(b.crew.signal); }      // whoever started us sees what it was
+    if (code != EXIT_OK) { exit code; }
+    if ((done.ran == 0i64) && (!b.how.silent) && (!b.how.question)) { drop say("npkmake: nothing to do\n"); }
     exit EXIT_OK;
 };
 
@@ -205,6 +237,8 @@ func:failsafe = int32(Error:e) {
         (ShiftRange)          { exit EXIT_DEFECT; },
         (LimitViolated)       { exit EXIT_DEFECT; },
         (DecreasesViolated)   { exit EXIT_DEFECT; },
+        (EnsuresViolated)     { exit EXIT_DEFECT; },
+        (RequiresViolated)     { exit EXIT_DEFECT; },
         (*)                   { exit EXIT_DEFECT; }
     }
     exit EXIT_DEFECT;

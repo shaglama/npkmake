@@ -79,6 +79,7 @@ pub struct:MkTarget = {
     bool:twice;       // of a `::` rule
     bool:phony;
     Chain:deps;
+    bool:shared;      // other targets of the same rule have this chain too
     int64:recipe;
     StrId:stem;       // of a static pattern rule
     bool:has_stem;
@@ -150,7 +151,7 @@ pub func:makes_init = Makes() never fails {
 };
 
 pub func:target_none = MkTarget(StrId:name) never fails {
-    pass MkTarget{ name: name, is_target: false, twice: false, phony: false, deps: raw chain_none(), recipe: 0i64, stem: raw str_none(),
+    pass MkTarget{ name: name, is_target: false, twice: false, phony: false, deps: raw chain_none(), shared: false, recipe: 0i64, stem: raw str_none(),
                    has_stem: false, group: 0i64, vars: raw chain_none(), next_twice: 0i64 };
 };
 
@@ -179,6 +180,15 @@ pub func:m_dep = Chain(Makes->:m, Chain:c, StrId:name, bool:after, bool:second) 
     if (c.first == 0i64) { pass Chain{ first: i, last: i }; }
     m.deps[c.last].next = i;
     pass Chain{ first: c.first, last: i };
+};
+
+// The chain `b` itself behind `a`, which nobody else goes on adding to. A target
+// that 10,000 rules name would else have its names copied as often.
+pub func:m_link = Chain(Makes->:m, Chain:a, Chain:b) never fails {
+    if (a.first == 0i64) { pass b; }
+    if (b.first == 0i64) { pass a; }
+    m.deps[a.last].next = b.first;
+    pass Chain{ first: a.first, last: b.last };
 };
 
 // A copy of the chain `b` behind `a`.

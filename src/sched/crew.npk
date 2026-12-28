@@ -1,0 +1,257 @@
+// The processes that run at the same time, for both kinds of build file: how
+// many there may be, what they write, and the one place where we wait. What a
+// job is for is the caller's affair.
+mod:crew;
+
+use "../base/text.npk".*;
+use "../sys/launch.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./jobserver.npk".*;
+use "./loadavg.npk".*;
+use "./output_sync.npk".*;
+
+// One place for a job. It stays taken for all commands of a recipe.
+pub struct:Hand = {
+    bool:busy;
+    bool:alive;            // a process runs there now
+    bool:kept;             // what it writes is kept for later
+    bool:make;             // it's a make, which has jobs of its own to end
+    Job:job;
+    Sink:sink;
+    Ended:last;              // of the last process
+    int64:began;           // when the recipe began, in microseconds since the build did
+    int64:utime_us; int64:stime_us; int64:maxrss_kb;      // of all its processes so far
+};
+
+pub struct:Crew = {
+    List<Hand>:hands;
+    int64:busy;
+    Jobserver:server;
+    int64:load;            // `-l` in hundredths, or -1
+    SyncMode:sync;
+    int64:lock;            // the file of `--sync-mutex`, or -1
+    string:lock_path;      // it's ours, and goes at the end
+    string:mutex;          // how `--sync-mutex` names it
+    bool:warned;           // of a number of jobs that's too great
+    bool:one_file;         // our output and our errors are one file
+    bool:groups;           // each job leads a process group
+    string:enter; string:leave;      // stand around what's printed in one piece
+    bool:apart;            // that's how it is, and not once around all
+    int64:signals;         // tells of a signal that wants us to stop, or -1
+    int64:old_mask;
+    int64:signal;          // the one that came, or 0
+    int64:zero;            // when the build began, by the clock that only goes on
+};
+
+// The most jobs that a build has at once.
+pub func:MOST = int64() never fails { pass JOB_LIMIT; };
+
+func:hand_none = Hand() never fails {
+    pass Hand{ busy: false, alive: false, kept: false, make: false,
+               job: Job{ child: 0i64, pidfd: 0i64 - 1i64, slot: 0i64, out: 0i64 - 1i64, err: 0i64 - 1i64, said: raw buf_none(), said_err: raw buf_none() },
+               sink: raw sink_init(), last: Ended{ child: 0i64, exited: false, code: 0i64, utime_us: 0i64, stime_us: 0i64, maxrss_kb: 0i64 },
+               began: 0i64, utime_us: 0i64, stime_us: 0i64, maxrss_kb: 0i64 };
+};
+
+pub func:crew_init = Crew() never fails {
+    Crew:c = Crew{ hands: raw list_init::<Hand>(16i64), busy: 0i64, server: raw server_none(1i64), load: 0i64 - 1i64,
+                   sync: SyncMode.None, lock: 0i64 - 1i64, lock_path: "", mutex: "", warned: false, one_file: raw one_file(), groups: false, enter: "", leave: "", apart: false,
+                   signals: 0i64 - 1i64, old_mask: 0i64, signal: 0i64, zero: mono_now() };
+    drop list_push(@c.hands, raw hand_none());
+    pass c;
+};
+
+// How many places there are. A place that's taken away has to be free.
+pub func:crew_size = NIL(Crew->:c, int64:n) never fails {
+    while (c.hands.count < n) decreases n - c.hands.count { drop list_push(@c.hands, raw hand_none()); }
+    while (c.hands.count > n) decreases c.hands.count - n { discard(raw list_pop(@c.hands)); }
+    pass NIL;
+};
+
+pub func:crew_clock = int64(Crew->:c) never fails { pass ((mono_now()) - c.zero) / 1000i64; };
+
+// SIGHUP, SIGINT, SIGQUIT and SIGTERM, which are read in `crew_wait` from here
+// on. A job gets an empty mask from the launcher.
+pub func:crew_listen = NIL(Crew->:c) never fails {
+    if (c.signals >= 0i64) { pass NIL; }
+    int64:set = (((raw sig_bit(1i64)) | (raw sig_bit(2i64))) | (raw sig_bit(3i64))) | (raw sig_bit(15i64));
+    Result<int64>:m = sx_sigmask(set);
+    if (m.is_error) { pass NIL; }
+    c.old_mask = m.value;
+    Result<int64>:f = sx_signalfd(set);
+    if (f.is_error) { Result<int64>:u = sx_sigmask(m.value); if (u.is_error) { } pass NIL; }
+    c.signals = f.value;
+    pass NIL;
+};
+
+// The file of `--sync-mutex=fnm:PATH`, or a new one: then its name comes back.
+pub func:crew_lock = string(Crew->:c, string:mutex) never fails {
+    if (raw t_starts(mutex, "fnm:")) {
+        Result<int64>:f = sx_open(raw t_slice(mutex, 4i64, mutex.len), 2i64);
+        if (!f.is_error) { c.lock = f.value; }
+        pass (raw t_copy(mutex));
+    }
+    Result<string>:tail = sx_random_name();
+    if (tail.is_error) { pass ""; }
+    string:path = string_concat(string_concat(raw sx_tmp_dir(), "/npkmake-lock-"), tail.value);
+    Result<int64>:n = sx_open(path, 194i64);      // O_RDWR | O_CREAT | O_EXCL
+    if (n.is_error) { pass ""; }
+    c.lock = n.value;
+    c.lock_path = raw t_copy(path);
+    pass string_concat("fnm:", path);
+};
+
+// All is over: the job server goes, and how many tokens it lacks comes back.
+pub func:crew_end = int64(Crew->:c) never fails {
+    int64:lost = raw server_end(@c.server);
+    drop sx_close(c.lock);
+    c.lock = 0i64 - 1i64;
+    if (c.lock_path.len > 0i64) { discard(raw sx_unlink(string_from_bytes(c.lock_path.ptr, c.lock_path.len))); c.lock_path = ""; }
+    pass lost;
+};
+
+// A place for one more job, or -1 when it has to wait: all places are taken, no
+// token is to be had, or the machine is too busy. One job may always run.
+pub func:crew_place = int64(Crew->:c) never fails {
+    if (c.busy >= c.hands.count) { pass (0i64 - 1i64); }
+    if ((c.busy > 0i64) && (c.load >= 0i64)) {
+        if ((raw load_now(raw LOAD_FILE())) >= c.load) { pass (0i64 - 1i64); }
+    }
+    if (c.server.open) { if (!(raw server_may_start(@c.server))) { pass (0i64 - 1i64); } }
+    int64:at = 0i64;
+    while (at < c.hands.count) decreases c.hands.count - at { if (!c.hands[at].busy) { break; } at = at + 1i64; }
+    if (c.server.open) { drop server_started(@c.server); }
+    c.hands[at].busy = true;
+    c.hands[at].make = false;
+    c.hands[at].kept = false;
+    int64:now = raw crew_clock(c);
+    c.hands[at].began = now;
+    c.hands[at].utime_us = 0i64;
+    c.hands[at].stime_us = 0i64;
+    c.hands[at].maxrss_kb = 0i64;
+    c.busy = c.busy + 1i64;
+    pass at;
+};
+
+// The job at this place is done with, and its token goes back.
+pub func:crew_free = NIL(Crew->:c, int64:h) never fails {
+    drop crew_print(c, h);
+    c.hands[h].busy = false;
+    c.busy = c.busy - 1i64;
+    if (c.server.open) { drop server_ended(@c.server); }
+    pass NIL;
+};
+
+// Prints what was kept for this place.
+pub func:crew_print = NIL(Crew->:c, int64:h) never fails {
+    drop sink_print(@c.hands[h].sink, c.lock, string_from_bytes(c.enter.ptr, c.enter.len), string_from_bytes(c.leave.ptr, c.leave.len));
+    pass NIL;
+};
+
+// Our own words about a job: among what it wrote, or at once.
+pub func:crew_say = NIL(Crew->:c, int64:h, bool:errors, string:s) never fails {
+    if (c.hands[h].kept) { drop sink_say(@c.hands[h].sink, errors && (!c.one_file), s); pass NIL; }
+    if (errors) { drop say_err(s); } else { drop say(s); }
+    pass NIL;
+};
+
+// Starts a process there. With `keep` its output goes to the place's sink, and
+// else where ours goes.
+pub func:crew_start = StartFault(Crew->:c, int64:h, JobSpec->:s, bool:keep) never fails {
+    s.group = c.groups;
+    s.own_output = (!keep);
+    s.own_errors = (!keep);
+    s.one_pipe = (keep && c.one_file);
+    Started:st = raw job_start(s);
+    if (st.fault != StartFault.None) { pass st.fault; }
+    c.hands[h].job = move(st.job);
+    c.hands[h].alive = true;
+    pass StartFault.None;
+};
+
+func:take_in = NIL(Hand->:h) never fails {
+    drop sink_take(@h.sink, false, @h.job.said);
+    drop sink_take(@h.sink, true, @h.job.said_err);
+    pass NIL;
+};
+
+// Its process has ended: what's left in the pipes is taken, and its place in
+// the runtime's table goes back.
+func:close_up = NIL(Hand->:h) never fails {
+    Ended:e = raw job_finish(@h.job, false);
+    drop take_in(h);
+    drop job_free(@h.job);
+    h.alive = false;
+    h.last = e;
+    h.utime_us = h.utime_us + e.utime_us;
+    h.stime_us = h.stime_us + e.stime_us;
+    if (e.maxrss_kb > h.maxrss_kb) { h.maxrss_kb = e.maxrss_kb; }
+    pass NIL;
+};
+
+#[derive(Copy)]
+pub enum:Woke = { Ended; Room; Signal; Nothing; };
+#[derive(Copy)]
+pub struct:Event = { Woke:what; int64:hand; };
+
+// Waits for whatever comes first: the end of a process, whose place is told; a
+// signal; and with `more` the chance that a further job may start. `ms` limits
+// the wait, or is -1. Pipes are emptied on the way, so no job stands still
+// because it writes much.
+pub func:crew_wait = Event(Crew->:c, bool:more, int64:ms) never fails {
+    int64:from = mono_now();
+    // each turn waits for a job, its pipes, a token, a signal or the time that's left
+    while (true) unbounded {
+        List<int64>:fds = raw list_init::<int64>(40i64);
+        List<int64>:whose = raw list_init::<int64>(40i64);      // the place whose process ends there; -1 the signals, -2 a token, -3 a pipe
+        if (c.signals >= 0i64) { drop list_push(@fds, c.signals); drop list_push(@whose, 0i64 - 1i64); }
+        for (int64:i in 0i64...c.hands.count) {
+            if (!c.hands[i].alive) { continue; }
+            drop list_push(@fds, c.hands[i].job.pidfd);
+            drop list_push(@whose, i);
+            if (c.hands[i].job.out >= 0i64) { drop list_push(@fds, c.hands[i].job.out); drop list_push(@whose, 0i64 - 3i64); }
+            if (c.hands[i].job.err >= 0i64) { drop list_push(@fds, c.hands[i].job.err); drop list_push(@whose, 0i64 - 3i64); }
+        }
+        int64:left = 0i64 - 1i64;
+        bool:room = (more && (c.busy < c.hands.count));
+        if (room && c.server.open && (!c.server.broken)) { drop list_push(@fds, c.server.rd); drop list_push(@whose, 0i64 - 2i64); }
+        if (room && (c.load >= 0i64)) {
+            // the load is looked at again after a while, and a token that's there is no news meanwhile
+            left = 500i64;
+            if (c.server.open && (!c.server.broken)) { discard(raw list_pop(@fds)); discard(raw list_pop(@whose)); }
+        }
+        if (ms >= 0i64) {
+            int64:rest = ms - (((mono_now()) - from) / 1000000i64);
+            if (rest < 0i64) { rest = 0i64; }
+            if ((left < 0i64) || (rest < left)) { left = rest; }
+        }
+        Result<List<int64>>:p = sx_poll(fds, left);
+        if (p.is_error) { if (p.err == Interrupted) { continue; } pass Event{ what: Woke.Nothing, hand: 0i64 }; }
+        for (int64:i in 0i64...c.hands.count) {
+            if (!c.hands[i].alive) { continue; }
+            drop job_read(@c.hands[i].job);
+            drop take_in(@c.hands[i]);
+        }
+        bool:token = false;
+        bool:some = false;
+        for (int64:k in 0i64...fds.count) {
+            if (p.value[k] == 0i64) { continue; }
+            some = true;
+            int64:w = whose[k];
+            if (w == (0i64 - 1i64)) {
+                Result<int64>:n = sx_signal_next(c.signals);
+                if (n.is_error) { continue; }
+                c.signal = n.value;
+                pass Event{ what: Woke.Signal, hand: 0i64 };
+            }
+            if (w >= 0i64) { drop close_up(@c.hands[w]); pass Event{ what: Woke.Ended, hand: w }; }
+            if (w == (0i64 - 2i64)) { token = true; }
+        }
+        if (token) { pass Event{ what: Woke.Room, hand: 0i64 }; }
+        if ((!some) && (left >= 0i64)) {
+            if (ms >= 0i64) { if ((((mono_now()) - from) / 1000000i64) >= ms) { pass Event{ what: Woke.Nothing, hand: 0i64 }; } }
+            if (room && (c.load >= 0i64)) { pass Event{ what: Woke.Room, hand: 0i64 }; }
+        }
+    }
+    pass Event{ what: Woke.Nothing, hand: 0i64 };
+};

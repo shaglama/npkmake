@@ -8,6 +8,7 @@ use "../contracts/ast_rules.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../contracts/handles.npk".*;
 use "../driver/cli.npk".*;
+use "../driver/make_jobs.npk".*;
 use "../driver/makeflags.npk".*;
 use "../eval/assign.npk".*;
 use "../eval/builtin_rules.npk".*;
@@ -16,6 +17,7 @@ use "../eval/presets.npk".*;
 use "../eval/vars.npk".*;
 use "../eval/words.npk".*;
 use "../graph/instantiate.npk".*;
+use "../sched/crew.npk".*;
 use "../sched/make_run.npk".*;
 use "../sys/sys_ext.npk".*;
 use "./cond_include.npk".*;
@@ -29,6 +31,7 @@ pub struct:Start = {
     string:program;            // what `$(MAKE)` says
     string:name;               // what messages begin with
     List<string>:files;        // -f, or the one that was found
+    string:enter; string:leave;      // the lines around a directory's output, or ""
 };
 
 // A Makefile that's always due would be made again without end, so GNU Make
@@ -75,40 +78,45 @@ func:remake = Settled(Vars->:v, Run->:r, Options->:o, int64:times) never fails {
         drop l_push(@names, n);
         drop list_push(@may, x.may_miss);
     }
-    bool:again = false;
+    // Makefiles are made like other files, several at a time if that's allowed
+    r.goals = raw list_init::<Goal>(names.count + 1i64);
+    r.next_goal = 0i64;
+    List<Stat>:before = raw list_init::<Stat>(names.count + 1i64);
+    List<int64>:which = raw list_init::<int64>(names.count + 1i64);
+    int64:gone = 0i64 - 1i64;
     for (int64:i in 0i64...names.count) {
         string:n = raw t_copy(raw l_view(names, i));
-        Stat:before = raw sx_stat(n);
-        r.about = raw t_copy(n);
+        Stat:st = raw sx_stat(n);
         if (raw always_due(v, n)) {
-            if ((before.found != Found.Yes) && (!may[i])) { drop tell_missing(v, r); pass Settled.Broken; }
+            if ((st.found != Found.Yes) && (!may[i])) { gone = i; break; }
             continue;
         }
-        r.may_miss = may[i];
-        Ran:m = raw bring(v, r, n);
-        if (v.failed) { pass Settled.Broken; }
-        if (m == Ran.Failed) {
-            r.stop = false;
-            r.failed = false;
-            if (may[i]) { continue; }
-            pass Settled.Broken;
-        }
-        Stat:now = raw sx_stat(n);
-        if (now.found != Found.Yes) { continue; }
-        if (before.found != Found.Yes) { again = true; continue; }
-        if (!(raw stamp_same(before.stamp, now.stamp))) { again = true; }
+        drop goal_add(v, r, n, true, may[i]);
+        drop list_push(@before, st);
+        drop list_push(@which, i);
     }
-    r.about = "";
-    r.may_miss = false;
+    drop bring_all(v, r);
+    if (v.failed || (r.crew.signal != 0i64)) { pass Settled.Broken; }
+    bool:again = false;
+    for (int64:g in 0i64...r.goals.count) {
+        if ((r.goals[g].ended == Ran.Failed) || (!r.goals[g].begun)) { if (may[which[g]]) { continue; } pass Settled.Broken; }
+        Stat:now = raw sx_stat(raw l_view(names, which[g]));
+        if (now.found != Found.Yes) { continue; }
+        if (before[g].found != Found.Yes) { again = true; continue; }
+        if (!(raw stamp_same(before[g].stamp, now.stamp))) { again = true; }
+    }
+    if (gone >= 0i64) {
+        r.goals = raw list_init::<Goal>(1i64);
+        r.goal = 0i64;
+        drop goal_add(v, r, raw l_view(names, gone), true, false);
+        drop tell_missing(v, r);
+        pass Settled.Broken;
+    }
+    r.goals = raw list_init::<Goal>(1i64);
+    r.goal = 0i64;
     if (again) { drop clear_passing(v, r); pass Settled.Again; }
     drop options_on(r, o);
     pass Settled.Done;
-};
-
-pub func:report_fault = NIL(Vars->:v) never fails {
-    string:m = string_concat(string_concat(raw l_view(v.files, v.bad_file), ":"), int_to_string(v.bad_line));
-    drop line_err(v, string_concat(string_concat(m, ": *** "), string_concat(string_from_bytes(v.msg.ptr, v.msg.len), ".  Stop.")));
-    pass NIL;
 };
 
 func:OVERRIDES = string() never fails { pass "$(if $(MAKEOVERRIDES), -- $(MAKEOVERRIDES))"; };
@@ -125,7 +133,7 @@ func:flags_out = NIL(Vars->:v, Options->:o, bool:overrides) never fails {
 };
 
 // The Makefile may have added options: they hold from here on.
-func:flags_in = NIL(Vars->:v, Options->:o, bool:overrides) never fails {
+func:flags_in = NIL(Vars->:v, Crew->:c, Start->:st, Options->:o, bool:overrides) never fails {
     int64:i = raw v_find(v, "MAKEFLAGS");
     if (i == 0i64) { pass NIL; }
     Pass:p = v.all[i].pass_on;
@@ -148,12 +156,13 @@ func:flags_in = NIL(Vars->:v, Options->:o, bool:overrides) never fails {
     if ((more.keep_going != 0i64) && (o.keep_going == 0i64)) { o.keep_going = more.keep_going; }
     if ((more.silent != 0i64) && (o.silent == 0i64)) { o.silent = more.silent; }
     if ((more.print_dir != 0i64) && (o.print_dir == 0i64)) { o.print_dir = more.print_dir; }
+    drop jobs_of_file(v, c, o, @more, string_from_bytes(st.name.ptr, st.name.len));
     drop flags_out(v, o, overrides);
     v.all[i].pass_on = p;
     pass NIL;
 };
 
-func:read_once = NIL(Vars->:v, Start->:s, Options->:o, int64:times) never fails {
+func:read_once = NIL(Vars->:v, Crew->:c, Start->:s, Options->:o, int64:times) never fails {
     v.env_wins = o.env_wins;
     v.warn_undefined = o.warn_undefined;
     drop v_presets(v, string_from_bytes(s.program.ptr, s.program.len), o.no_vars);
@@ -181,7 +190,17 @@ func:read_once = NIL(Vars->:v, Start->:s, Options->:o, int64:times) never fails 
         }
     }
     if (v.failed) { pass NIL; }
-    drop flags_in(v, o, overrides);
+    drop flags_in(v, c, s, o, overrides);
+    drop jobs_start(v, c, o, string_from_bytes(s.enter.ptr, s.enter.len), string_from_bytes(s.leave.ptr, s.leave.len));
+    int64:at = raw v_find(v, "MAKEFLAGS");
+    if (at != 0i64) {
+        Pass:p = v.all[at].pass_on;
+        drop flags_out(v, o, overrides);
+        v.all[at].pass_on = p;
+    }
+    // a server of our own isn't there yet when the file is read again
+    if (c.server.open && c.server.mine) { o.auth = ""; }
+    if (c.lock_path.len > 0i64) { o.mutex = ""; }
     if (!o.no_rules) { drop builtin_kinds(v); drop builtin_rules(v); }
     drop suffix_rules(v);
     pass NIL;
@@ -197,16 +216,17 @@ pub func:read_build = bool(Vars->:v, Run->:r, Start->:s, Options->:o) never fail
             string:room = raw t_copy(string_from_bytes(v.room.ptr, v.room.len));
             <-v = raw v_init(raw l_copy(s.env), o.env_wins);
             v.room = move(room);
+            if (r.crew.apart) { v.room = raw t_copy(string_from_bytes(s.enter.ptr, s.enter.len)); }
         }
-        drop read_once(v, s, o, times);
+        drop read_once(v, @r.crew, s, o, times);
         if (v.failed) { drop report_fault(v); pass false; }
         drop autos_ready(v);
-        <-r = raw run_init(v, string_from_bytes(s.name.ptr, s.name.len));
+        drop run_again(v, r, string_from_bytes(s.name.ptr, s.name.len));
         for (int64:g in 0i64...o.goals.count) { drop say_goal(v, @r.g, raw plain_name(string_from_bytes(o.goals[g].ptr, o.goals[g].len))); }
         for (int64:g in 0i64...o.old_files.count) { drop say_age(v, @r.g, raw plain_name(string_from_bytes(o.old_files[g].ptr, o.old_files[g].len)), true); }
         for (int64:g in 0i64...o.new_files.count) { drop say_age(v, @r.g, raw plain_name(string_from_bytes(o.new_files[g].ptr, o.new_files[g].len)), false); }
         Settled:e = raw remake(v, r, o, times);
-        if (v.failed) { drop report_fault(v); pass false; }
+        if (v.failed && (!r.told_fault)) { drop report_fault(v); }
         if (e == Settled.Broken) { drop clear_passing(v, r); pass false; }
         if (e == Settled.Done) { pass true; }
         times = times + 1i64;

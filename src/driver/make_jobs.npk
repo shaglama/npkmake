@@ -1,0 +1,206 @@
+// How many jobs a Makefile's build has, and with whom it shares them (WP-26,
+// doc 03 section 3). What the command line says counts more than what an outer
+// make passed on, and that more than what the Makefile says.
+mod:make_jobs;
+
+use "../base/text.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/vars.npk".*;
+use "../sched/crew.npk".*;
+use "../sched/jobserver.npk".*;
+use "../sched/loadavg.npk".*;
+use "../sched/output_sync.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./cli.npk".*;
+use "./makeflags.npk".*;
+
+// The command line's options, on top of those from `MAKEFLAGS` that `o` holds.
+pub func:read_own = NIL(Options->:o, List<string>:words) never fails {
+    int64:jobs = o.jobs;
+    string:load = raw t_copy(string_from_bytes(o.load.ptr, o.load.len));
+    string:sync = raw t_copy(string_from_bytes(o.sync.ptr, o.sync.len));
+    o.jobs = 0i64 - 1i64;
+    o.load = "-";
+    o.sync = "";
+    drop options_read(o, words);
+    o.said_jobs = (o.jobs >= 0i64);
+    o.said_load = (!(raw t_eq(string_from_bytes(o.load.ptr, o.load.len), "-")));
+    o.said_sync = (o.sync.len > 0i64);
+    if (!o.said_jobs) { o.jobs = jobs; }
+    if (!o.said_load) { o.load = move(load); }
+    if (!o.said_sync) { o.sync = move(sync); }
+    pass NIL;
+};
+
+func:tell = NIL(Vars->:v, string:name, string:s) never fails {
+    drop v_room(v);
+    drop say_err(string_concat(string_concat(name, ": "), string_concat(s, "\n")));
+    pass NIL;
+};
+
+// One process has no more jobs than this at once: the runtime knows 16 children
+// at most, and `$(shell)` needs one while the others run.
+pub func:MAKE_MOST = int64() never fails { pass (raw MOST()) - 1i64; };
+
+func:places = int64(Options->:o) never fails {
+    if (o.jobs < 0i64) { pass 1i64; }
+    if ((o.jobs == 0i64) || (o.jobs > (raw MAKE_MOST()))) { pass (raw MAKE_MOST()); }
+    pass o.jobs;
+};
+
+func:forced = NIL(Vars->:v, Crew->:c, Options->:o, string:name, string:where_) never fails {
+    string:s = string_concat(string_concat("warning: -j", int_to_string(o.jobs)), " forced in ");
+    drop tell(v, name, string_concat(string_concat(s, where_), ": resetting jobserver mode."));
+    o.auth = "";
+    discard(raw server_end(@c.server));
+    pass NIL;
+};
+
+// Before the Makefile is read: the job server of the make that started us.
+pub func:jobs_join = NIL(Vars->:v, Crew->:c, Options->:o, string:name) never fails {
+    if (o.auth.len == 0i64) { pass NIL; }
+    if (o.said_jobs) { drop forced(v, c, o, name, "submake"); pass NIL; }
+    if (o.jobs < 0i64) { o.jobs = 0i64; }
+    Joined:j = raw server_join(string_from_bytes(o.auth.ptr, o.auth.len), raw places(o));
+    if (j.ok) { c.server = move(j.s); pass NIL; }
+    if (j.why.len > 0i64) { drop tell(v, name, string_from_bytes(j.why.ptr, j.why.len)); }
+    drop tell(v, name, "warning: jobserver unavailable: using -j1.  Add '+' to parent make rule.");
+    o.auth = "";
+    o.jobs = 1i64;
+    pass NIL;
+};
+
+// The Makefile's own `-j`, `-l` and `-O`, which it put into `MAKEFLAGS`.
+pub func:jobs_of_file = NIL(Vars->:v, Crew->:c, Options->:o, Options->:more, string:name) never fails {
+    if ((!o.said_jobs) && (more.jobs >= 0i64) && (more.jobs != o.jobs)) {
+        o.jobs = more.jobs;
+        if (c.server.open && (!c.server.mine)) { drop forced(v, c, o, name, "makefile"); }
+    }
+    if (!o.said_load) { if (more.load.len > 0i64) { o.load = raw t_copy(string_from_bytes(more.load.ptr, more.load.len)); } }
+    if (!o.said_sync) { if (more.sync.len > 0i64) { o.sync = raw t_copy(string_from_bytes(more.sync.ptr, more.sync.len)); } }
+    pass NIL;
+};
+
+// Once the Makefile is read: the crew gets its size, and a job server of our
+// own if there's none. `enter` and `leave` are what stands around the output of
+// a directory. What a recipe's make has to know comes back in `o` itself, and
+// is taken out of it again by the caller.
+pub func:jobs_start = NIL(Vars->:v, Crew->:c, Options->:o, string:enter, string:leave) never fails {
+    int64:n = raw places(o);
+    if ((o.jobs > (raw MOST())) && o.said_jobs && (!c.warned)) {
+        c.warned = true;
+        string:s = string_concat(string_concat("a warning: this process runs ", int_to_string(n)), " jobs at once and not ");
+        drop v_room(v);
+        drop report(Diag.JobsCut, string_concat(s, int_to_string(o.jobs)));
+    }
+    if (c.server.open && c.server.mine && (c.server.t.slots != o.jobs)) { discard(raw server_end(@c.server)); }      // read again, and it says another number
+    if ((!c.server.open) && (o.jobs > 1i64)) {
+        Jobserver:s = raw server_make(o.jobs);
+        c.server = move(s);
+        if (!c.server.open) { drop v_room(v); drop report(Diag.NoServer, "a warning: no job server could be made, so each make below has its own number of jobs"); }
+    }
+    drop crew_size(c, n);
+    c.load = 0i64 - 1i64;
+    if (o.load.len > 0i64) { c.load = raw hundredths(string_from_bytes(o.load.ptr, o.load.len)); }
+    c.sync = SyncMode.None;
+    if (n > 1i64) { c.sync = raw sync_mode(string_from_bytes(o.sync.ptr, o.sync.len)); }
+    c.enter = "";
+    c.leave = "";
+    if (c.sync != SyncMode.None) {
+        if (c.lock < 0i64) { c.mutex = raw crew_lock(c, string_from_bytes(o.mutex.ptr, o.mutex.len)); }
+        o.mutex = raw t_copy(string_from_bytes(c.mutex.ptr, c.mutex.len));
+    }
+    c.apart = ((c.sync == SyncMode.Line) || (c.sync == SyncMode.Target));
+    if (c.apart) {
+        // from here on each piece has its own pair of lines
+        if ((enter.len > 0i64) && (v.room.len == 0i64)) { drop say(leave); }
+        v.room = "";
+        c.enter = raw t_copy(enter);
+        c.leave = raw t_copy(leave);
+    }
+    if (c.server.open && c.server.mine) { o.auth = string_concat("fifo:", string_from_bytes(c.server.path.ptr, c.server.path.len)); }
+    pass NIL;
+};
+
+// The end of a build: a make below that didn't give its tokens back is told of.
+pub func:jobs_end = NIL(Crew->:c) never fails {
+    int64:lost = raw crew_end(c);
+    if (lost > 0i64) { drop report(Diag.TokensLost, string_concat(int_to_string(lost), " of the job server's tokens didn't come back: a make that ran here lost them")); }
+    pass NIL;
+};
+
+// --- for an `Npkfile` -------------------------------------------------------------------
+
+// The command line on top of `MAKEFLAGS`, of which only what asks for jobs or
+// says how to go about them counts here.
+pub func:with_makeflags = Options(List<string>:words) never fails {
+    Options:o = raw options_init();
+    Options:up = raw options_init();
+    EnvVar:e = raw sx_env("MAKEFLAGS");
+    if (e.set) { drop options_read(@up, raw makeflags_words(string_from_bytes(e.value.ptr, e.value.len))); }
+    if (!up.failed) {
+        o.jobs = up.jobs;
+        o.load = raw t_copy(string_from_bytes(up.load.ptr, up.load.len));
+        o.sync = raw t_copy(string_from_bytes(up.sync.ptr, up.sync.len));
+        o.auth = raw t_copy(string_from_bytes(up.auth.ptr, up.auth.len));
+        o.mutex = raw t_copy(string_from_bytes(up.mutex.ptr, up.mutex.len));
+        o.keep_going = up.keep_going;
+        o.silent = up.silent;
+        o.just_print = up.just_print;
+        o.question = up.question;
+        o.touch = up.touch;
+    }
+    drop read_own(@o, words);
+    pass o;
+};
+
+func:warn = NIL(string:s) never fails { drop say_err(string_concat(string_concat("npkmake: a warning: ", s), "\n")); pass NIL; };
+
+// The crew of an `Npkfile`, and what its recipes get as `MAKEFLAGS`: the job
+// server, so that a make or a compiler that they start takes part. "" when
+// there's one job at a time.
+pub func:jobs_of_npkfile = string(Crew->:c, Options->:o) never fails {
+    if (o.auth.len > 0i64) {
+        if (o.said_jobs) { drop warn("-j is given, so the job server of the make that started this one isn't used"); o.auth = ""; }
+        else {
+            if (o.jobs < 0i64) { o.jobs = 0i64; }
+            int64:slots = o.jobs;
+            if ((slots == 0i64) || (slots > (raw MOST()))) { slots = raw MOST(); }
+            Joined:j = raw server_join(string_from_bytes(o.auth.ptr, o.auth.len), slots);
+            if (j.ok) { c.server = move(j.s); }
+            else {
+                string:m = "the job server of the make that started this one can't be used, so there's one job at a time; a + before its line may help";
+                if (j.why.len > 0i64) { m = string_concat(string_concat(m, ": "), string_from_bytes(j.why.ptr, j.why.len)); }
+                drop warn(m);
+                o.auth = "";
+                o.jobs = 1i64;
+            }
+        }
+    }
+    int64:n = o.jobs;
+    if (n < 0i64) { n = 1i64; }
+    if (n == 0i64) { n = raw MOST(); }
+    if (n > (raw MOST())) {
+        n = raw MOST();
+        if (o.said_jobs) { drop report(Diag.JobsCut, string_concat("a warning: there are 16 jobs at once and not ", int_to_string(o.jobs))); }
+    }
+    if ((!c.server.open) && (n > 1i64)) {
+        Jobserver:s = raw server_make(n);
+        c.server = move(s);
+        if (!c.server.open) { drop report(Diag.NoServer, "a warning: no job server could be made, so a make below has its own number of jobs"); }
+        else { o.auth = string_concat("fifo:", string_from_bytes(c.server.path.ptr, c.server.path.len)); o.jobs = n; }
+    }
+    drop crew_size(c, n);
+    if (o.load.len > 0i64) { c.load = raw hundredths(string_from_bytes(o.load.ptr, o.load.len)); }
+    if (n > 1i64) {
+        c.sync = SyncMode.Target;
+        if (o.sync.len > 0i64) { c.sync = raw sync_mode(string_from_bytes(o.sync.ptr, o.sync.len)); }
+        if (o.mutex.len > 0i64) { discard(raw crew_lock(c, string_from_bytes(o.mutex.ptr, o.mutex.len))); }
+    }
+    if (!c.server.open) { pass ""; }
+    Options:out = raw options_init();
+    out.jobs = o.jobs;
+    out.auth = raw t_copy(string_from_bytes(o.auth.ptr, o.auth.len));
+    pass (raw makeflags_text(@out, ""));
+};

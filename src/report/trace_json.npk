@@ -1,0 +1,48 @@
+// The file of `--trace-file` (WP-30, doc 03 section 5): one entry for each recipe
+// that ran, in the format that Chrome's and Perfetto's viewers read. Its shape is
+// `ChromeTraceV1` in the plan's schema.
+mod:trace_json;
+
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/graph_nodes.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./explain_graph.npk".*;
+
+pub func:trace_json = string(Log->:l) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "[");
+    bool:first = true;
+    for (int64:i in 0i64...l.all.count) {
+        if (!l.all[i].executed) { continue; }
+        if (!first) { drop buf_str(@b, ","); }
+        first = false;
+        drop buf_str(@b, "\n{");
+        drop json_string(@b, true, "name", string_from_bytes(l.all[i].target.ptr, l.all[i].target.len));
+        drop json_string(@b, false, "cat", "recipe");
+        drop json_string(@b, false, "ph", "X");
+        drop json_number(@b, false, "ts", l.all[i].began_us);
+        drop json_number(@b, false, "dur", l.all[i].took_us);
+        drop json_number(@b, false, "pid", raw sx_pid());
+        drop json_number(@b, false, "tid", l.all[i].place);
+        drop json_name(@b, false, "args");
+        drop buf_str(@b, "{");
+        drop json_string(@b, true, "reason", raw reason_name(l.all[i].reason));
+        drop json_number(@b, false, "exitCode", l.all[i].exit_code);
+        drop json_number(@b, false, "utimeUs", l.all[i].utime_us);
+        drop json_number(@b, false, "stimeUs", l.all[i].stime_us);
+        drop json_number(@b, false, "maxRssKb", l.all[i].maxrss_kb);
+        drop buf_str(@b, "}}");
+    }
+    drop buf_str(@b, "]\n");
+    pass (raw buf_take(@b));
+};
+
+// Writes the files that were asked for, each at its own path or none at "".
+// False: one of them couldn't be written.
+pub func:reports_out = bool(Log->:l, string:explain, string:trace, string:file, bool:makefile, int32:code) never fails {
+    bool:ok = true;
+    if (explain.len > 0i64) { ok = raw write_report(explain, raw explain_json(l, file, makefile, code => int64)); }
+    if (trace.len > 0i64) { if (!(raw write_report(trace, raw trace_json(l)))) { ok = false; } }
+    pass ok;
+};

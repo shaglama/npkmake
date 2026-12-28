@@ -1,5 +1,10 @@
-// What's remembered about a target that was built (doc 02 section 4).
+// What's remembered about a target that was built (doc 02 section 4), and what
+// this build decided and did, for the reports.
 mod:graph_nodes;
+
+use "../base/text.npk".*;
+use "./dag_spec.npk".*;
+use "./diag_catalog.npk".*;
 
 pub struct:PathDigest = { string:path; string:digest; };   // the digest is 32 bytes, not hex
 
@@ -13,4 +18,48 @@ pub struct:TraceRecord = {
     bool:has_depfile;            // the rule names one, so `found` was looked for
     List<PathDigest>:found;      // what the depfile named besides, sorted by path
     int64:millis;
+};
+
+// One target in this build: why it ran or didn't, and how that went.
+pub struct:Decision = {
+    string:target;
+    List<string>:outputs;
+    RebuildReason:reason;
+    string:detail;               // what differs, or ""
+    bool:tools_known;
+    bool:executed;
+    int64:exit_code;             // of its last command; a signal N is 128 + N
+    int64:place;                 // which of the jobs that ran at once, from 1
+    int64:began_us; int64:took_us;
+    int64:utime_us; int64:stime_us; int64:maxrss_kb;
+};
+
+// What was reported in this build, as the reports have it.
+pub struct:Reported = { Diag:diag; bool:warning; string:msg; string:target; };
+
+// All that the reports are written from. Decisions are kept only when one is `wanted`.
+pub struct:Log = { bool:wanted; List<Decision>:all; List<Reported>:said; };
+
+pub func:log_init = Log() never fails {
+    pass Log{ wanted: false, all: raw list_init::<Decision>(1i64), said: raw list_init::<Reported>(1i64) };
+};
+
+// For the reports alone: whoever calls has said it in other words.
+pub func:log_note = NIL(Log->:l, Diag:d, bool:warning, string:msg, string:target) never fails {
+    if (l.wanted) { drop list_push(@l.said, Reported{ diag: d, warning: warning, msg: raw t_copy(msg), target: raw t_copy(target) }); }
+    pass NIL;
+};
+
+pub func:log_report = NIL(Log->:l, Diag:d, string:msg, string:target) never fails {
+    drop report(d, msg);
+    drop log_note(l, d, false, msg, target);
+    pass NIL;
+};
+
+// A decision that nothing came of so far. Its number comes back, or -1.
+pub func:log_add = int64(Log->:l, string:target, List<string>:outputs, RebuildReason:why, string:detail, bool:tools_known) never fails {
+    if (!l.wanted) { pass (0i64 - 1i64); }
+    drop list_push(@l.all, Decision{ target: raw t_copy(target), outputs: raw l_copy(outputs), reason: why, detail: raw t_copy(detail), tools_known: tools_known,
+                                     executed: false, exit_code: 0i64, place: 0i64, began_us: 0i64, took_us: 0i64, utime_us: 0i64, stime_us: 0i64, maxrss_kb: 0i64 });
+    pass l.all.count - 1i64;
 };

@@ -152,20 +152,18 @@ pub func:token_case = int32(int64:slots, int64:held, int64:running, int64:i) nev
     pass 0i32;
 };
 
-// Every event in every valid state for 1 to 6 slots.
+// Every event in every valid state for 1 to 6 slots. One loop and not four, one in
+// the other: the analyzer goes over an inner one again for each turn of an outer.
 pub func:check_grid = int32() never fails {
     int64:tried = 0i64;
-    for (int64:slots in 1i64..6i64) {
-        for (int64:held in 0i64...slots) {
-            for (int64:running in 0i64..(held + 1i64)) {
-                if (!(raw tokens_valid(Tokens{ slots: slots, held: held, running: running }))) { pass 40i32; }
-                for (int64:i in 0i64...6i64) {
-                    int32:bad = raw token_case(slots, held, running, i);
-                    if (bad != 0i32) { pass bad; }
-                    tried = tried + 1i64;
-                }
-            }
-        }
+    for (int64:k in 0i64...1512i64) {
+        int64:slots = (k / 252i64) + 1i64;
+        int64:held = (k / 42i64) % 6i64;
+        int64:running = (k / 6i64) % 7i64;
+        if (!(raw tokens_valid(Tokens{ slots: slots, held: held, running: running }))) { continue; }
+        int32:bad = raw token_case(slots, held, running, k % 6i64);
+        if (bad != 0i32) { pass bad; }
+        tried = tried + 1i64;
     }
     if (tried != 462i64) { pass 49i32; }
     pass 0i32;
@@ -217,6 +215,10 @@ func:failsafe = int32(Error:e) {
         (StackExhausted) { exit 3i32; },
         (MachineFault)   { exit 3i32; },
         (IntOverflow)    { exit 3i32; },
+        (DivByZero)      { exit 3i32; },
+        (DivOverflow)    { exit 3i32; },
+        (EnsuresViolated) { exit 3i32; },
+        (RequiresViolated) { exit 3i32; },
         (*)              { exit 3i32; }
     }
     exit 3i32;

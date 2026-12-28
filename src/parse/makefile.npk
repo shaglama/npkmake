@@ -103,6 +103,12 @@ func:add_name = NIL(List<Name>->:out, string:word, bool:after) never fails {
 // The names in a text. A backslash protects white space, and with `bars` a `|`,
 // which begins the names that only have to be there first.
 pub func:names_in = List<Name>(string:s, bool:bars) never fails {
+    bool:bar = false;
+    pass (raw names_and_bar(s, bars, @bar));
+};
+
+// The same, and `bar` says whether there was such a `|`.
+pub func:names_and_bar = List<Name>(string:s, bool:bars, bool->:bar) never fails {
     List<Name>:out = raw list_init::<Name>(4i64);
     string:marks = " \t";
     if (bars) { marks = " \t|"; }
@@ -128,6 +134,7 @@ pub func:names_in = List<Name>(string:s, bool:bars) never fails {
         }
         drop add_name(@out, raw unprotect(raw t_slice(s, from, i), marks, i < s.len), after);
     }
+    <-bar = after;
     pass out;
 };
 
@@ -327,8 +334,6 @@ func:record = NIL(Vars->:v, RuleReader->:r) never fails {
                 stem = raw t_copy(name);
                 deps = raw chain_none();
             }
-        } else {
-            if (i > 0i64) { deps = raw m_join(@v.mk, raw chain_none(), r.deps); }     // each target has a chain of its own
         }
         int64:t = raw m_target(@v.mk, name);
         if (v.mk.targets[t].is_target && (v.mk.targets[t].twice != r.twice)) {
@@ -356,8 +361,20 @@ func:record = NIL(Vars->:v, RuleReader->:r) never fails {
         x.is_target = true;
         x.twice = r.twice;
         // the names of the rule with the recipe come first
-        if (recipe != 0i64) { x.deps = raw m_join(@v.mk, deps, x.deps); x.recipe = recipe; }
-        else { if (x.deps.first == 0i64) { x.deps = deps; } else { x.deps = raw m_join(@v.mk, x.deps, deps); } }
+        // The targets of a rule have one chain together, as long as none has more to add:
+        // 1,000 objects that need 1,000 headers each are no million of names.
+        bool:many = ((r.targets.count > 1i64) && (r.pattern.len == 0i64));
+        if (x.deps.first == 0i64) { x.deps = deps; x.shared = many; }
+        else {
+            if (recipe != 0i64) {
+                if (many) { deps = raw m_join(@v.mk, raw chain_none(), deps); }
+                x.deps = raw m_link(@v.mk, deps, x.deps);
+            } else {
+                if (x.shared) { x.deps = raw m_join(@v.mk, raw chain_none(), x.deps); x.shared = false; }
+                x.deps = raw m_join(@v.mk, x.deps, deps);
+            }
+        }
+        if (recipe != 0i64) { x.recipe = recipe; }
         if (r.pattern.len > 0i64) { x.stem = raw m_str(@v.mk, stem); x.has_stem = true; }
         v.mk.targets[t] = x;
         drop special(v, t, name, r.deps);
@@ -416,7 +433,7 @@ func:rule_line = NIL(Vars->:v, RuleReader->:r, string:line, string:raw_) never f
 
     // The targets are expanded word by word until a colon shows up. What's
     // behind it isn't touched yet, since it may set a variable.
-    string:left = "";
+    Buf:front = raw buf_init();     // a line can have 100,000 words
     string:done = "";          // behind the colon, and expanded
     string:rest = "";          // behind the colon, and not
     bool:colon = false;
@@ -428,16 +445,17 @@ func:rule_line = NIL(Vars->:v, RuleReader->:r, string:line, string:raw_) never f
         if ((e < 0i64) || (e > end_)) { e = end_; }
         else { if ((s.ptr[e] == 58u8) || (e == to)) { e = e + 1i64; } }
         string:word = raw expand(v, raw t_slice(s, at, e));
-        if (v.failed) { pass NIL; }
+        if (v.failed) { drop buf_free(@front); pass NIL; }
         at = e;
         int64:c = raw find_mark(word, 0i64, ":;");
-        if (c < 0i64) { left = string_concat(left, word); continue; }
-        left = string_concat(left, raw t_slice(word, 0i64, c));
+        if (c < 0i64) { drop buf_str(@front, word); continue; }
+        drop buf_str(@front, raw t_slice(word, 0i64, c));
         if (word.ptr[c] == 59u8) { break; }
         colon = true;
         done = raw t_slice(word, c + 1i64, word.len);
         rest = raw t_slice(s, at, s.len);
     }
+    string:left = raw buf_take(@front);
     if (!colon) {
         if ((raw trim(left)).len > 0i64) { drop v_fail_here(v, raw no_separator(s, raw recipe_prefix(v))); }
         pass NIL;

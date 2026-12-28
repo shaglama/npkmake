@@ -13,8 +13,8 @@ use "../sys/sys_ext.npk".*;
 
 func:HEAD_LEN = int64() never fails   { pass 32i64; };
 func:SUM_LEN = int64() never fails    { pass 32i64; };
-func:FIELD_MAX = int64() never fails  { pass 16777216i64; };
-func:RECORD_MAX = int64() never fails { pass 67108864i64; };
+func:FIELD_MAX = int64() never fails  { pass 1073741824i64; };
+func:RECORD_MAX = int64() never fails { pass 2147483648i64; };
 
 func:put_field = NIL(Buf->:out, uint8:tag, string:body) never fails {
     drop buf_byte(out, tag);
@@ -64,11 +64,30 @@ func:wrapped = string(string:magic, string:body, int64:n) never fails {
     pass (raw buf_take(@f));
 };
 
-// The whole file. The records must be sorted by target.
+// How many bytes the list takes.
+func:list_len = int64(List<PathDigest>:l) never fails {
+    int64:n = 4i64;
+    for (int64:i in 0i64...l.count) { n = ((n + 4i64) + l[i].path.len) + l[i].digest.len; }
+    pass n;
+};
+
+// Would the reader take it? One that it refused would cost all the others too.
+func:fits = bool(TraceRecord->:r) never fails {
+    int64:a = raw list_len(r.inputs);
+    int64:b = raw list_len(r.outputs);
+    int64:c = raw list_len(r.found);
+    if ((a > (raw FIELD_MAX())) || (b > (raw FIELD_MAX())) || (c > (raw FIELD_MAX()))) { pass false; }
+    pass ((((a + b) + c) + r.target.len) < ((raw RECORD_MAX()) - 1000i64));     // the digests and the frame take less than that
+};
+
+// The whole file. The records must be sorted by target. One that's too long is
+// left out, and its target runs again next time.
 pub func:state_encode = string(List<TraceRecord>->:recs) never fails {
     Buf:body = raw buf_init();
-    int64:n = recs.count;
-    for (int64:i in 0i64...n) {
+    int64:n = 0i64;
+    for (int64:i in 0i64...recs.count) {
+        if (!(raw fits(@(<-recs)[i]))) { continue; }
+        n = n + 1i64;
         string:rb = raw record_bytes(@(<-recs)[i]);
         drop buf_u32(@body, rb.len);
         drop buf_str(@body, rb);
@@ -90,7 +109,7 @@ func:rd_uint = int64(Scan->:r, int64:n) never fails {
     int64:i = n;
     while (i > 0i64) decreases i {
         i = i - 1i64;
-        uint8:c = r.s.ptr[r.at + i];
+        uint8:c = raw byte_or(string_from_bytes(r.s.ptr, r.s.len), r.at + i, 255u8);
         // a number that needs the top byte is over every limit there is
         if ((i == 7i64) && (c != 0u8)) { r.ok = false; pass 0i64; }
         v = (v << 8i64) | (c => int64);

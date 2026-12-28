@@ -41,6 +41,7 @@ struct:Lexer = {
     string:msg;
     List<string>:names;
     List<Value>:values;
+    int64:depth;       // lists that are open inside each other
 };
 
 func:give_up = NIL(Lexer->:x, Diag:d, int64:line, string:msg) never fails {
@@ -302,6 +303,9 @@ func:flag_of = bool(Lexer->:x, string:what) never fails {
 func:str_list = List<string>(Lexer->:x) never fails {
     List<string>:l = raw list_init::<string>(4i64);
     drop want_mark(x, "[", "before a list");
+    // each list in a list takes a piece of the stack
+    if (x.depth >= 100i64) { drop give_up(x, Diag.Syntax, x.tok_line, "lists stand more than 100 deep in each other"); }
+    x.depth = x.depth + 1i64;
     while (!x.failed) decreases x.src.len - x.at {
         if (raw mark(x, "]")) { break; }
         int64:line = x.tok_line;
@@ -314,6 +318,7 @@ func:str_list = List<string>(Lexer->:x) never fails {
         break;
     }
     drop want_mark(x, "]", "after a list");
+    x.depth = x.depth - 1i64;
     pass l;
 };
 
@@ -633,7 +638,7 @@ func:check_outputs = NIL(Lexer->:x, BuildFile->:f) never fails {
 };
 
 pub func:npkfile_parse = Parsed(string:text) never fails {
-    Lexer:x = Lexer{ src: raw t_copy(text), at: 0i64, line: 1i64, kind: Tok.End, text: "", tok_line: 1i64,
+    Lexer:x = Lexer{ depth: 0i64, src: raw t_copy(text), at: 0i64, line: 1i64, kind: Tok.End, text: "", tok_line: 1i64,
                      failed: false, diag: Diag.Syntax, bad_line: 0i64, msg: "",
                      names: raw list_init::<string>(8i64), values: raw list_init::<Value>(8i64) };
     BuildFile:f = BuildFile{ rules: raw list_init::<Rule>(8i64), goals: raw list_init::<string>(2i64) };

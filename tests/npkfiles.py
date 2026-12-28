@@ -171,6 +171,8 @@ BAD = [
     ('npk_binary "h" { compiler = "t/c" }', "PARSE-001", 1, "needs an entry"),
     ('npk_binary "h" { entry = "e" }', "PARSE-001", 1, "needs a runtime"),
     ('npk_binary "h" {\n entry = "e" opt = "-O3" }', "PARSE-001", 2, "opt is"),
+    ('rule "a" :\n' + "[" * 101 + "]" * 101 + ' { }', "PARSE-001", 2, "more than 100 deep"),
+    ('rule "a" :\n' + "[" * 100000, "PARSE-001", 2, "more than 100 deep"),
     ('npk_binary "h" {\n entry = "e"\n elide = true }', "PARSE-002", 3, "a manifest"),
     ('npk_binary "h" { speed = "x" }', "PARSE-001", 1, "no attribute speed"),
     ('npk_binary "/h" { entry = "e" compiler = "t/c" }', "PARSE-001", 1, "below the Npkfile"),

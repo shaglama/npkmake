@@ -1,0 +1,99 @@
+// What jobs write, kept until it can be printed in one piece (WP-25, doc 03
+// section 5): in memory up to 8 MiB for a job, and behind that in a file
+// without a name.
+mod:output_sync;
+
+use "../base/text.npk".*;
+use "../sys/sys_ext.npk".*;
+
+#[derive(Copy)]
+pub enum:SyncMode = { None; Line; Target; Recurse; };
+
+pub func:SINK_LIMIT = int64() never fails { pass 8388608i64; };
+
+pub func:sync_mode = SyncMode(string:name) never fails {
+    if (raw t_eq(name, "line"))    { pass SyncMode.Line; }
+    if (raw t_eq(name, "target"))  { pass SyncMode.Target; }
+    if (raw t_eq(name, "recurse")) { pass SyncMode.Recurse; }
+    pass SyncMode.None;
+};
+
+// One stream: what's in the file comes before what's in memory.
+struct:Stream = { Buf:mem; int64:file; };
+pub struct:Sink = { Stream:out; Stream:err; };
+
+func:stream_init = Stream() never fails { pass Stream{ mem: raw buf_none(), file: 0i64 - 1i64 }; };
+pub func:sink_init = Sink() never fails { pass Sink{ out: raw stream_init(), err: raw stream_init() }; };
+
+func:spill = NIL(Stream->:s) never fails {
+    if (s.file < 0i64) {
+        Result<int64>:f = sx_nameless();
+        if (f.is_error) { pass NIL; }      // no room for a file: then memory has to do
+        s.file = f.value;
+    }
+    if (raw sx_put_mem(s.file, s.mem.ptr, s.mem.len)) { s.mem.len = 0i64; }
+    pass NIL;
+};
+
+func:stream_add = NIL(Stream->:s, wild int8->:p, int64:n) never fails {
+    if (n == 0i64) { pass NIL; }
+    if (s.mem.cap == 0i64) { s.mem = raw buf_init(); }
+    drop buf_mem(@s.mem, p, n);
+    if (s.mem.len > (raw SINK_LIMIT())) { drop spill(s); }
+    pass NIL;
+};
+
+// Takes what a buffer holds, and leaves it empty.
+pub func:sink_take = NIL(Sink->:k, bool:errors, Buf->:b) never fails {
+    if (errors) { drop stream_add(@k.err, b.ptr, b.len); } else { drop stream_add(@k.out, b.ptr, b.len); }
+    b.len = 0i64;
+    pass NIL;
+};
+
+pub func:sink_say = NIL(Sink->:k, bool:errors, string:s) never fails {
+    if (s.len == 0i64) { pass NIL; }
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    drop buf_str(@b, s);
+    drop sink_take(k, errors, @b);
+    pass NIL;
+};
+
+func:stream_empty = bool(Stream->:s) never fails { pass ((s.file < 0i64) && (s.mem.len == 0i64)); };
+pub func:sink_empty = bool(Sink->:k) never fails { pass ((raw stream_empty(@k.out)) && (raw stream_empty(@k.err))); };
+
+func:stream_print = NIL(Stream->:s, int64:to) never fails {
+    if (s.file >= 0i64) {
+        Result<NIL>:r = sx_rewind(s.file);
+        if (!r.is_error) { discard(raw sx_pour(s.file, to)); }
+        drop sx_close(s.file);
+        s.file = 0i64 - 1i64;
+    }
+    if (s.mem.len > 0i64) { discard(raw sx_put_mem(to, s.mem.ptr, s.mem.len)); }
+    if (s.mem.cap > 0i64) { drop buf_free(@s.mem); s.mem = raw buf_none(); }
+    pass NIL;
+};
+
+// Prints all of it, first the output and then the errors, and empties the sink.
+// `lock` is the open file of `--sync-mutex`, or -1. `before` and `after` stand
+// around it: the lines that say which directory we're in.
+pub func:sink_print = NIL(Sink->:k, int64:lock, string:before, string:after) never fails {
+    if (raw sink_empty(k)) { pass NIL; }
+    if (lock >= 0i64) { drop sx_byte_lock(lock, true); }
+    drop say(before);
+    drop stream_print(@k.out, 1i64);
+    drop stream_print(@k.err, 2i64);
+    drop say(after);
+    if (lock >= 0i64) { drop sx_byte_lock(lock, false); }
+    pass NIL;
+};
+
+// Do our output and our errors go to one file? Then a job gets one pipe for
+// both, and the order of its lines is kept.
+pub func:one_file = bool() never fails {
+    Stat:a = raw sx_fstat((1i32) =>! fd);
+    Stat:b = raw sx_fstat((2i32) =>! fd);
+    if ((a.found != Found.Yes) || (b.found != Found.Yes)) { pass false; }
+    if ((a.stamp.dev_major != b.stamp.dev_major) || (a.stamp.dev_minor != b.stamp.dev_minor)) { pass false; }
+    pass (a.stamp.ino == b.stamp.ino);
+};

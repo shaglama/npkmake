@@ -45,6 +45,12 @@ func:one_fd = List<int64>(int64:f) never fails {
     pass l;
 };
 
+func:repeated = string(string:one, int64:times) never fails {
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...times) { drop buf_str(@b, one); }
+    pass (raw buf_take(@b));
+};
+
 // Each call once with a success and once with an error.
 func:calls = NIL() never fails {
     Result<FdPair>:p = capture_pipe();
@@ -134,6 +140,14 @@ func:calls = NIL() never fails {
     drop line("chdir", raw yes(raw sx_chdir("a")));
     drop line("chdir-there", raw yes((raw sx_stat("b/c")).found == Found.Yes));
 
+    // nothing has a name or a path that's too long, and a path of any length is answered
+    drop line("stat-longest-name", raw yes((raw sx_stat(raw repeated("n", 255i64))).found == Found.No));
+    drop line("stat-longer-name", raw yes((raw sx_stat(raw repeated("n", 256i64))).found == Found.No));
+    drop line("stat-longer-name-between", raw yes((raw sx_stat(string_concat(raw repeated("n", 256i64), "/x"))).found == Found.No));
+    drop line("stat-longer-path", raw yes((raw sx_stat(raw repeated("./", 2048i64))).found == Found.No));
+    drop line("stat-longest-path", raw yes((raw sx_stat(raw repeated("./", 2047i64))).found == Found.Yes));
+    drop line("stat-huge-path", raw yes((raw sx_stat(raw repeated("n/", 1000000i64))).found == Found.No));
+
     // a kernel that left a field out: the stamp doesn't exist
     wild int8->:sb = calloc(1i64, 256i64);
     wild uint32->:words = sb =>! wild uint32->;
@@ -183,12 +197,89 @@ func:fault = string(StartFault:f) never fails {
     pass "";
 };
 
+// The calls that several jobs at once need, in the same way.
+func:more_calls = NIL() never fails {
+    drop line("own-dir", raw yes(raw sx_own_dir("own")));
+    Stat:st = raw sx_stat("own");
+    drop line("own-dir-mode", int_to_string((st.stamp.mode & 4095u32) => int64));
+    drop line("own-dir-again", raw yes(raw sx_own_dir("own")));
+    drop line("rmdir", raw yes(raw sx_rmdir("own")));
+    drop line("rmdir-missing", raw yes(raw sx_rmdir("own")));
+    Result<string>:one = sx_random_name();
+    Result<string>:two = sx_random_name();
+    if (!one.is_error) { if (!two.is_error) {
+        drop line("random-name", int_to_string(one.value.len));
+        drop line("random-name-twice", raw yes(raw t_eq(one.value, two.value)));
+    } }
+    drop line("tmp-dir", raw sx_tmp_dir());
+
+    Result<int64>:none = sx_open("missing", 0i64);
+    drop line("open-missing", raw yes(none.is_error));
+    Result<int64>:f = sx_open("new", 194i64);
+    if (f.is_error) { drop line("open", "error"); pass NIL; }
+    drop line("put", raw yes(raw sx_put_all(f.value, "hello")));
+    drop line("put-nothing", raw yes(raw sx_put_all(f.value, "")));
+    drop line("put-closed", raw yes(raw sx_put_all(999i64, "hello")));
+    Result<int64>:over = sx_open("new", 194i64);
+    drop line("open-only-new", raw yes(over.is_error));
+    Result<int64>:end_ = sx_read_byte(f.value);
+    if (!end_.is_error) { drop line("read-at-end", int_to_string(end_.value)); }
+    Result<NIL>:back = sx_rewind(f.value);
+    drop line("rewind", raw nil_name(@back));
+    Result<int64>:h = sx_read_byte(f.value);
+    if (!h.is_error) { drop line("read-byte", int_to_string(h.value)); }
+    Result<int64>:n = sx_nameless();
+    if (n.is_error) { drop line("nameless", "error"); pass NIL; }
+    drop line("pour", raw yes(raw sx_pour(f.value, n.value)));
+    drop line("pour-closed", raw yes(raw sx_pour(999i64, n.value)));
+    Result<NIL>:b2 = sx_rewind(n.value);
+    drop line("rewind-nameless", raw nil_name(@b2));
+    Result<int64>:e = sx_read_byte(n.value);
+    if (!e.is_error) { drop line("read-poured", int_to_string(e.value)); }
+    drop sx_close(n.value);
+    Result<int64>:shut = sx_read_byte(n.value);
+    drop line("read-closed", raw yes(shut.is_error));
+
+    // a pipe that doesn't wait: empty, then a byte, then nobody who writes
+    Result<FdPair>:p = capture_pipe();
+    if (p.is_error) { drop line("pipe", "error"); pass NIL; }
+    Result<int64>:empty = sx_read_byte(p.value.ours);
+    if (empty.is_error) { drop line("read-empty", raw yes(empty.err == WouldBlock)); }
+    Result<NIL>:w = sx_write_byte(p.value.child, 200u8);
+    drop line("write-byte", raw nil_name(@w));
+    Result<int64>:got = sx_read_byte(p.value.ours);
+    if (!got.is_error) { drop line("read-high-byte", int_to_string(got.value)); }
+    drop sx_close(p.value.child);
+    Result<int64>:over2 = sx_read_byte(p.value.ours);
+    if (!over2.is_error) { drop line("read-no-writer", int_to_string(over2.value)); }
+    Result<NIL>:w2 = sx_write_byte(999i64, 1u8);
+    drop line("write-closed", raw nil_name(@w2));
+    drop sx_close(p.value.ours);
+
+    // the lock is the process's, so whoever asks for it is another one
+    drop sx_byte_lock(f.value, true);
+    drop line("locked", "");
+    Result<int64>:go = sx_read_byte(0i64);
+    if (go.is_error) { drop line("stdin", "error"); }
+    drop sx_byte_lock(f.value, false);
+    drop line("unlocked", "");
+    Result<int64>:go2 = sx_read_byte(0i64);
+    if (go2.is_error) { drop line("stdin", "error"); }
+    drop line("pid", int_to_string(raw sx_pid()));
+    Result<int64>:aside = sx_stdout_aside();
+    if (aside.is_error) { drop line("aside", "error"); pass NIL; }
+    drop line("on-stderr", "");
+    drop line("aside-kept", raw yes(raw sx_put_all(aside.value, "on-stdout\n")));
+    pass NIL;
+};
+
 func:main = int32(cstring[]:argv) {
     int32:launched = raw launch_if_asked(argv);
     if (launched >= 0i32) { exit launched; }
     if (argv.len < 2i64) { exit 2i32; }
     string:what = string_from_bytes(argv[1i64].ptr, argv[1i64].len);
     if (raw t_eq(what, "calls")) { drop calls(); exit 0i32; }
+    if (raw t_eq(what, "more-calls")) { drop more_calls(); exit 0i32; }
     if (raw t_eq(what, "signalfd")) {
         Result<int64>:sf = sx_signalfd(1i64);
         drop line("signalfd", raw yes(!sf.is_error));
@@ -196,6 +287,7 @@ func:main = int32(cstring[]:argv) {
     }
     if (argv.len < 3i64) { exit 2i32; }
     string:a = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+    if (raw t_eq(what, "die")) { drop sx_die_of(a.len); exit 9i32; }      // of the signal with the number of its letters
     if (raw t_eq(what, "file"))  { drop shown(raw file_digest(a)); exit 0i32; }
     if (raw t_eq(what, "tree"))  { Stamps:none = raw stamps_init(); drop shown(raw tree_digest(@none, a)); exit 0i32; }
     if (raw t_eq(what, "names")) { drop shown(raw names_digest(a)); exit 0i32; }
@@ -268,6 +360,8 @@ func:failsafe = int32(Error:e) {
         (ShiftRange) { exit 3i32; },
         (LimitViolated) { exit 3i32; },
         (DecreasesViolated) { exit 3i32; },
+        (EnsuresViolated)   { exit 3i32; },
+        (RequiresViolated)   { exit 3i32; },
         (*) { exit 3i32; }
     }
     exit 3i32;

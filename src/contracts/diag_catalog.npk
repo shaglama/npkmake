@@ -2,6 +2,8 @@
 // tests/thin_path.py has a case for each code that this version can print.
 mod:diag_catalog;
 
+use "../sys/sys_ext.npk".*;
+
 pub fixed int32:EXIT_OK     = 0i32;
 pub fixed int32:EXIT_BUILD  = 1i32;   // a recipe failed, or a file is missing
 pub fixed int32:EXIT_USAGE  = 2i32;   // wrong syntax, a cycle, a wrong option
@@ -30,6 +32,10 @@ pub enum:Diag = {
     StateWrite;      // STATE-002
     FileUnsteady;    // STATE-004
     FileUnreadable;  // STATE-005
+    JobsCut;         // JOBS-001  a warning
+    TokensLost;      // JOBS-002  a warning
+    NoServer;        // JOBS-003  a warning
+    ReportWrite;     // REPORT-001
 };
 
 pub func:diag_code = string(Diag:d) never fails {
@@ -55,7 +61,19 @@ pub func:diag_code = string(Diag:d) never fails {
         (Diag.StateUnusable)  { pass "NPKMAKE-STATE-001"; },
         (Diag.StateWrite)     { pass "NPKMAKE-STATE-002"; },
         (Diag.FileUnsteady)   { pass "NPKMAKE-STATE-004"; },
-        (Diag.FileUnreadable) { pass "NPKMAKE-STATE-005"; }
+        (Diag.FileUnreadable) { pass "NPKMAKE-STATE-005"; },
+        (Diag.JobsCut)        { pass "NPKMAKE-JOBS-001"; },
+        (Diag.TokensLost)     { pass "NPKMAKE-JOBS-002"; },
+        (Diag.NoServer)       { pass "NPKMAKE-JOBS-003"; },
+        (Diag.ReportWrite)    { pass "NPKMAKE-REPORT-001"; }
     }
     pass "";
+};
+
+pub func:report = NIL(Diag:d, string:msg) never fails {
+    string:s = string_concat("npkmake: ", raw diag_code(d));
+    s = string_concat(s, ": ");
+    s = string_concat(s, msg);
+    drop say_err(string_concat(s, "\n"));
+    pass NIL;
 };

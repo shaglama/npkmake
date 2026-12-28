@@ -111,9 +111,11 @@ func:options_text = string(Options->:o, bool:evals) never fails {
     if (o.jobs > 0i64) { drop worded(@b, "-j", int_to_string(o.jobs)); }
     if (o.load.len > 0i64) { drop worded(@b, "-l", string_from_bytes(o.load.ptr, o.load.len)); }
     if (o.sync.len > 0i64) { drop worded(@b, "-O", string_from_bytes(o.sync.ptr, o.sync.len)); }
+    if (o.auth.len > 0i64) { drop worded(@b, "--jobserver-auth=", string_from_bytes(o.auth.ptr, o.auth.len)); }
     if (o.print_dir == 2i64) { drop worded(@b, "--no-print-directory", ""); }
-    if (o.silent == 2i64) { drop worded(@b, "--no-silent", ""); }
     if (o.warn_undefined) { drop worded(@b, "--warn-undefined-variables", ""); }
+    if (o.mutex.len > 0i64) { drop worded(@b, "--sync-mutex=", string_from_bytes(o.mutex.ptr, o.mutex.len)); }
+    if (o.silent == 2i64) { drop worded(@b, "--no-silent", ""); }
     if (evals) {
         for (int64:k in 0i64...o.evals.count) { drop worded(@b, "--eval=", string_from_bytes(o.evals[k].ptr, o.evals[k].len)); }
     }

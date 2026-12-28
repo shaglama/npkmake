@@ -109,7 +109,7 @@ A record is its length (`u32`) and then fields, each a one-byte tag, a `u32` len
 
 A list is a `u32` count, and for each member a `u32` length, the path's bytes and 32 bytes of SHA-256. Tags 1 to 6 and 8 must be there. A tag that isn't in this table makes the file unusable, as does a byte left over in a field, a record or the file. A phony target has no record. Stamps have a file of their own (§2).
 
-Limits: a field 16 MiB, a record 64 MiB, the file 4 GiB. A length is tested against the bytes that remain before anything is allocated. **Known answer:** the file without records is 64 bytes: the header with zero payload and count, then the digest of those 32 bytes. The package writes it out in hex, and a reader in another language reads it.
+Limits: a field 1 GiB, a record 2 GiB. A record that's longer isn't written, and its target runs again next time. (The plan had 16 MiB for a field, which a rule with 300,000 inputs goes over.) A length is tested against the bytes that remain before anything is allocated. **Known answer:** the file without records is 64 bytes: the header with zero payload and count, then the digest of those 32 bytes. The package writes it out in hex, and a reader in another language reads it.
 
 - **A file that can't be used** (short, wrong digest, other version, out of order) is set aside with a warning, and everything counts as `NoRecord`. It's never half used.
 - **Commit:** remove what a stopped commit left, write `.npkmake/state.tmp.<pid>`, `fsync` it, `rename` it over the state file, `fsync` the directory. After a crash there's the old file or the new one, whole. A record is added only after its outputs were hashed, so a crash in the middle of a recipe leaves the old record, and `OutputChanged` finds the half-written file.

@@ -189,6 +189,46 @@ CASES = [
     ("all: b a\na b &: c\n\techo '$@' '$?'; touch a b\nc:\n", {'a': 3, 'b': 5, 'c': 4}, [], {}),
     ('a b &:\n\ttouch a\n', {}, ['a', 'b'], {}),
     (".SECONDEXPANSION:\nV=c\nx: $$(V) $$@.y | $$(<)\n\techo '$^' '$|'\nc x.y:\nV=d\nd:\n\techo d\n", {}, [], {}),
+    # a second expansion in a pattern rule: with whose variables, how often, and what counts as a file between
+    ('all: a.x\n%.x: src.q ; echo x $@\nsrc.%: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: src.q ; echo x $@\nsrc.%: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(info q)src.q ; echo x $@\nsrc.%: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: %.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$*.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(info $$*)%.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\na.x: V=1\nV=g\n%.x: $$(info p $$@)b.y ; echo x $@\n%.y: $$(info n $$@ $$* $$(V))c.z; echo $@ $(V)\nc.z:;\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nn=0\nall: a.x\n%.x: $$(eval n=$$(n)1)src.$$(n) ; echo x $@\nsrc.%: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(eval n=5)src.$$(n) ; echo x $@\nsrc.%: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nn=5\nall: a.x\n%.x: $$(eval m=5)src.$$(n) ; echo x $@\nsrc.%: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\na.x: V=1\nV=g\n%.x: $$(info x $$@ $$(V))%.y ; echo x $@\n%.y: $$(info y $$@ $$(V))%.z ; echo $@\n%.z: $$(info z $$@ $$(V))c ; echo $@\nc:;\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\na.x: V=1\na.y: V=2\nV=g\n%.x: $$(info x $$@ $$(V))%.y ; echo x $@\n%.y: $$(info y $$@ $$(V))%.z ; echo $@\n%.z: $$(info z $$@ $$(V))c ; echo $@\nc:;\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.y: V=3\n%.z: V=4\nV=g\n%.x: $$(info x $$@ $$(V))%.y ; echo x $@\n%.y: $$(info y $$@ $$(V))%.z ; echo $@\n%.z: $$(info z $$@ $$(V))c ; echo $@\nc:;\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(info 1)no ; echo x $@\n%.x: $$(info 2)%.y ; echo x $@\n%.y: $$(info 3)no ; echo y $@\n%.x: $$(info 4)said ; echo x $@\nsaid:\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(info 1)no ; echo x $@\n%.x: $$(info 2)more ; echo x $@\nq: more\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(addprefix d/,%.y) ; echo x $@\nd/%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(addprefix d/,b.y %.y) ; echo x $@\nd/%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(addsuffix .y,a b)%.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(addsuffix .y,a b) %.y c.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: b.y %.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: $$(subst b,b,b.y) %.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\n%.x: b.y | %.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\nP = %.y\n%.x: $$(P) ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nall: a.x\nP = %.y\n%.x: $(P) ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('all: a.x b.y\n%.x: b.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('all: a.x\n%.x: %.y ; echo x $@\n%.y: q.z ; echo $@\n%.z: ; echo $@\n', {}, ['-r'], {}),
+    ('all: a.x\n%.x: q.z ; echo x $@\n%.y: ; echo $@\n%.z: %.y ; echo $@\n', {}, ['-r'], {}),
+    ('all: a.x\n.INTERMEDIATE: b.y\n%.x: b.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDARY:\nall: a.x\n%.x: b.y ; echo x $@\n%.y: ; echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = glob\nall: a.x b.x ; @echo all\na.x: V = va\nb.x: V = vb\n%.x: $$(info x $$* $$@ $$(V))%.y ; @echo $@ $< $(V)\n%.y: $$(info y $$* $$@ $$(V))src ; @echo $@ $< $(V)\nsrc: ; @:\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = glob\nall: a.x b.x ; @echo all\na.x: V = va\nb.x: V = vb\n%.x: $$(info x $$* $$@ $$(V))%.y ; @echo $@ $< $(V); touch $@\n%.y: $$(info y $$* $$@ $$(V))%.z ; @echo $@ $< $(V)\n%.z: $$(info z $$* $$@ $$(V))src ; @echo $@ $< $(V)\nsrc: ; @:\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = glob\nall: a.x b.x ; @echo all\na.x: V = va\nb.x: V = vb\n%.x: $$(info n $$* $$(V))none.$$(V) ; @echo no\n%.x: $$(info m $$* $$(V))src.$$(V) ; @echo $@ $< $(V)\nsrc.va src.vb: ; @echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = glob\nall: a.x b.x ; @echo all\na.x: V = va\nb.x: V = vb\n%.x: $$(info n $$* $$(V))said.$$(V) ; @echo $@ $<\nq: said.va said.vb\nsaid.%: ; @echo made $@ $(V)\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = glob\nall: a.x b.x ; @echo all\na.x: V = va\nb.x: V = vb\nf = $(or $(M_$1),$(eval M_$1 := $(V))$(M_$1))\n%.x: d.$$(call f,$$*) ; @echo $@ $<\nd.%: e.$$(call f,$$*) ; @echo $@ $<\ne.%: ; @echo $@ $(V)\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = glob\nall: a.x b.x ; @echo all\na.x: V = va\nb.x: V = vb\n%.x: $$(info n $$* $$(V))nothing ; @echo $@\n', {}, ['-r'], {}),
+    ('.SECONDEXPANSION:\nV = global\nW := x\nonce = $(or $(M_$(1)),$(eval M_$(1) := $(V)-$(W))$(info once $(1) in $@ $(V) $(W))$(M_$(1)))\nall: lib bib\n.PHONY: lib bib\nlib: V = libv\nlib: W += libw\nlib: .l/lib ; @echo $@ $(V) $(W)\nbib: V = bibv\nbib: .l/bib\n.l/%: $$(info s $$* V=$$(V) W=$$(W))$$(call once,$$*) ; @echo making $@ $(V) $(W)\nlibv-x bibv-x global-x libw: ; @echo $@ $(V)\n', {}, ['-r'], {}),
+    ('all: a.x\n%.x: b.y ; echo x $@; touch $@\n%.y: ; echo $@; touch $@\n', {'a.x': 50}, ['-r'], {}),
+    ('all: a.x\n%.x: %.y ; echo x $@; touch $@\n%.y: ; echo $@; touch $@\n', {'a.x': 50}, ['-r'], {}),
+    ('all: a.x\n%.x: b.y ; echo x $@; touch $@\n%.y: ; echo $@; touch $@\n', {}, ['-r'], {}),
     (".SECONDEXPANSION:\n%.o: $$*.c $$(addsuffix /q,$$(@D))\n\techo '$^'\n", {'d/a.c': 1, 'd/q': 1}, ['d/a.o'], {}),
     (".SECONDEXPANSION:\n%.o: %.c $$(<) $$(wildcard $$*.h)\n\techo '$^'\n", {'d/a.c': 1, 'd/a.h': 1}, ['d/a.o'], {}),
     ('x: V=1\nx: y\n\techo $(V)\ny:\n\techo y$(V)\n', {}, [], {}),
@@ -461,6 +501,34 @@ CASES = [
     ("a b&: c\n\techo '$@' '$^' '$+' '$?'\nb: d\na: e\n", {'c': 1, 'd': 1, 'e': 1}, ['b'], {}),
     ("a b&: c\n\techo '$@' '$^' '$+' '$?'\nb: d\na: e\n", {'c': 10, 'd': 1, 'e': 10, 'a': 5, 'b': 5}, [], {}),
     ("a b&: c\n\techo '$@' '$^' '$+' '$?'\nb: d\na: e\nd: ; echo d\ne: ; echo e\nc: ; echo c\n", {}, [], {}),
+    # what the others need is taken from the last to the first, and in groups of patterns too
+    ("all: b\na b c d &: x y ; @echo '$@' '$^'\na: z\nb: w\nc: v\nd: u\nx y z w v u: ; @echo '$@'\n", {}, [], {}),
+    ("all: b\na b c a &: x y ; @echo '$@' '$^'\nc: w\na: v\nx y z w v u: ; @echo '$@'\n", {}, [], {}),
+    ("all: q.k2\n%.k1 %.k2 %.k3 %.k4: x y ; @echo '$@' '$^'\nq.k1: z\nq.k2: w\nq.k3: v\nq.k4: u\n"
+     "x y z w v u: ; @echo '$@'\n", {}, [], {}),
+    ("all: q.k2\n%.k1 %.k2: %.x ; @echo '$@' '$^'\n%.x: ; @echo '$@'\nq.k1: q.z | q.y\nq.z q.y: ; @echo '$@'\n",
+     {}, [], {}),
+    ("all: q.k2\n%.k1 %.k2: x ; @echo '$@' '$^'\nq.k1: nothere\nx: ; @echo '$@'\n", {}, [], {}),
+    ('.DELETE_ON_ERROR:\nall: b\na b c d &:\n\ttouch a b c d; false\n', {}, [], {}),
+    # where the names begin that only have to be there first, also when a variable has the mark
+    (".SECONDEXPANSION:\nall: a.x\n%.x: $$(info p)%.yy | b.yy ; @echo $@ '$^' '$|'\n%.yy: ; @echo $@\n", {}, [], {}),
+    (".SECONDEXPANSION:\nB=|\nall: a.x\n%.x: $$(info p)%.yy $$B b.yy ; @echo $@ '$^' '$|'\n%.yy: ; @echo $@\n", {}, [], {}),
+    (".SECONDEXPANSION:\nall: a.x\n%.x: $$(info p)%.yy| b.yy c.yy ; @echo $@ '$^' '$|'\n%.yy: ; @echo $@\n", {}, [], {}),
+    (".SECONDEXPANSION:\nB=c.yy | d.yy\nall: a.x\n%.x: $$(info p)%.yy $$B b.yy ; @echo $@ '$^' '$|'\n%.yy: ; @echo $@\n", {}, [], {}),
+    # search paths that name a directory often, and one that a recipe changes
+    ("$(shell mkdir -p d1 d2; echo > d1/f.q; echo > d2/f.q; echo > d2/g.q; echo > d2/h.w)\nvpath %.q d1:d1:d2:d1\nvpath %.w d2\n"
+     "all: f.q g.q h.w ; @echo $^\n", {}, [], {}),
+    ("$(shell mkdir -p d1 d2; echo > d1/f.q; echo > d2/g.q)\nvpath %.q d1\nall: one two ; @echo $@\n"
+     "one: f.q ; @echo $@ $^ $(eval vpath)$(eval vpath %.q d2)\ntwo: g.q ; @echo $@ $^\n", {}, [], {}),
+    ("$(shell mkdir -p d1 d2; echo > d1/f.q; echo > d2/g.q)\nVPATH = d1 d1 : d1:d2 d2\nall: f.q g.q ; @echo $@ $^\n", {}, [], {}),
+    ("$(shell mkdir -p d1 d2; echo > d1/f.q; echo > d2/f.q; echo > d2/g.q)\nvpath g% d1\nvpath f% d2\nvpath % d1\nvpath % d2\n"
+     "all: f.q g.q ; @echo $@ $^\n", {}, [], {}),
+    # the targets of one rule share its prerequisites until one of them gets more
+    ("all: a b\na b: x y ; @echo '$@' '$^'\na: z\nb: w\nx y z w: ; @echo '$@'\n", {}, [], {}),
+    ("all: a b\na: z\nb: w\na b: x y ; @echo '$@' '$^'\na b: v\na: u\nx y z w v u: ; @echo '$@'\n", {}, [], {}),
+    ("all: a b\na a b: x y ; @echo '$@' '$^'\na: z\nx y z: ; @echo '$@'\n", {}, [], {}),
+    ("all: a b\na b:: x ; @echo one '$@' '$^'\na:: y ; @echo two '$@' '$^'\nb:: z ; @echo three '$@' '$^'\n"
+     "x y z: ; @echo '$@'\n", {}, [], {}),
     ("all: a b\n%.x: %.y | %.z\n\techo '$^' '$|'\n%.y: ; echo y\n%.z: ; echo z\nq.x: r s | t\nr s t: ; echo $@\nall: q.x\na b:\n", {}, [], {}),
     ('.SILENT: x\nx: ; -false\n', {}, [], {}),
     ('x: ; @-false\n', {}, ['-s'], {}),
@@ -525,14 +593,9 @@ CASES = [
 # What's meant to differ: (Makefile, files, arguments, exit code, both outputs)
 OWN = [
     # these wait for their stages, and are refused by name
-    ("x: ; @echo x\n", {}, ["-j4"], 2, "npkmake: NPKMAKE-CLI-001: -j has no effect in this version yet\n"),
-    ("x: ; @echo x\n", {}, ["-Otarget"], 2, "npkmake: NPKMAKE-CLI-001: -O has no effect in this version yet\n"),
-    ("x: ; @echo x\n", {}, ["-l2"], 2, "npkmake: NPKMAKE-CLI-001: -l has no effect in this version yet\n"),
     ("x: ; @echo x\n", {}, ["-p"], 2, "npkmake: NPKMAKE-CLI-001: -p has no effect in this version yet\n"),
     ("x: ; @echo x\n", {}, ["--hash"], 2, "npkmake: NPKMAKE-CLI-001: --hash has no effect in this version yet\n"),
-    ("x: ; @echo x\n", {}, ["--explain"], 2, "npkmake: NPKMAKE-CLI-001: --explain for a Makefile has no effect in this version yet\n"),
-    # but a Makefile may ask for jobs, since one at a time is within what it allows
-    ("MAKEFLAGS += -j4\nx: a b\na b: ; @echo $@\n", {}, [], 0, "a\nb\n"),
+    ("x: ; @echo x\n", {}, ["--fresh-proofs"], 2, "npkmake: NPKMAKE-CLI-001: --fresh-proofs has no effect in this version yet\n"),
     ("x: ; @echo x\n", {}, ["-C", "nodir"], 2, "npkmake: NPKMAKE-CLI-001: -C: no such directory: nodir\n"),
 ]
 

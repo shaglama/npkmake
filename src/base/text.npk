@@ -35,6 +35,15 @@ pub func:t_slice = string(string:s, int64:lo, int64:hi) never fails {
     pass move(r.value);
 };
 
+// The byte at `i`, or `other` where the text has none. What reads a file that
+// somebody else wrote gets at its bytes by this alone, so it can't read beside the
+// text, whatever is in it: tests/proofs.py proves it for every `i` and
+// every length (AT-20), and looks that there's no other way.
+pub func:byte_or = uint8(string:s, int64:i, uint8:other) pure never fails {
+    if ((i < 0i64) || (i >= s.len)) { pass other; }
+    pass s.ptr[i];
+};
+
 pub func:t_has_byte = bool(string:s, uint8:b) never fails {
     for (int64:i in 0i64...s.len) { if (s.ptr[i] == b) { pass true; } }
     pass false;

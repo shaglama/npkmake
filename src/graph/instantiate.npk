@@ -15,13 +15,20 @@ use "../eval/strpool.npk".*;
 use "../eval/vars.npk".*;
 use "../eval/words.npk".*;
 use "../parse/makefile.npk".*;
+use "../parse/target_vars.npk".*;
 use "../sys/sys_ext.npk".*;
 
 #[derive(Copy)]
 pub enum:Age = { Unknown; Missing; Real; Newest; Oldest; };       // Newest: it would have just been made, or `-W`; Oldest: `-o`
 
 #[derive(Copy)]
-pub enum:Stage = { New; Open; Done; Failed; };
+pub enum:Stage = {
+    New;
+    Open;        // on a way down that's being walked
+    Waiting;     // what it needs isn't all there yet, and jobs are running for it
+    Running;     // its recipe runs, or one that makes it too
+    Done; Failed;
+};
 
 #[derive(Copy)]
 pub struct:Node = {
@@ -37,11 +44,15 @@ pub struct:Node = {
     int64:pattern;       // the pattern rule that was found, or -1
     StrId:stem;
     int64:dir;           // how much of the stem is the directory
+    int64:found;         // what its pattern rule needs, where a second expansion said it, or 0
     bool:middle;         // when it's missing that's no reason to make it
     bool:passing;        // and at the end it's deleted again
     int64:scope;         // the nearest node that asked for it and has_vars variables, or 0
     bool:has_vars;          // it has variables of its own
     int64:mark;          // for lists where each name stands once
+    int64:walk;          // the way down that it's open on
+    int64:sleeper;       // while it waits: its frame among those that sleep
+    int64:waiters;       // who waits for it, the first of a chain, or 0
 };
 
 // What a name is called in the Makefile.
@@ -50,14 +61,19 @@ pub struct:Said = { bool:target; bool:needed; bool:goal; bool:passing; bool:seco
 
 struct:Pat = { int64:rule; bool:catch_all; bool:terminal; bool:slash; string:before; string:after; };
 
+struct:Way = { int64:path; string:dir; };
+
 pub struct:Graph = {
     List<Node>:nodes;            // slot 0 is none
     List<int64>:of_name;         // for each pool number its node, or 0
     List<Said>:said;             // for each pool number
+    List<Needs>:found;           // slot 0 is none
     List<Pat>:pats;
     List<string>:suffixes;
     List<string>:roads;          // VPATH's directories
     List<string>:back;           // GPATH's
+    List<Way>:ways;              // the directories of each `vpath`, in order
+    List<SearchPath>:ways_of;    // the `vpath`s that they were taken from
     bool:all_second;             // `.SECONDARY:` without names
     bool:all_kept;               // `.NOTINTERMEDIATE:` without names
     int64:marks;
@@ -98,15 +114,22 @@ pub func:say_age = NIL(Vars->:v, Graph->:g, string:name, bool:aged) never fails 
     pass NIL;
 };
 
-func:split_roads = List<string>(string:s) never fails {
+// The directories in a search path, each once.
+func:split_roads = List<string>(Vars->:v, string:s) never fails {
     List<string>:out = raw list_init::<string>(2i64);
+    List<bool>:seen = raw list_init::<bool>(8i64);
     int64:from = 0i64;
     for (int64:i in 0i64..s.len) {
         if (i < s.len) { if ((s.ptr[i] != 58u8) && (!(raw is_space(s.ptr[i])))) { continue; } }
         string:d = raw t_slice(s, from, i);
         from = i + 1i64;
         if (d.len > 1i64) { if (d.ptr[d.len - 1i64] == 47u8) { d = raw t_slice(d, 0i64, d.len - 1i64); } }
-        if ((d.len > 0i64) && (!(raw t_eq(d, ".")))) { drop l_push(@out, d); }
+        if ((d.len == 0i64) || (raw t_eq(d, "."))) { continue; }
+        StrId:id = raw m_str(@v.mk, raw t_copy(d));
+        while (seen.count <= id.i) decreases (id.i - seen.count) + 1i64 { drop list_push(@seen, false); }
+        if (seen[id.i]) { continue; }
+        seen[id.i] = true;
+        drop l_push(@out, d);
     }
     pass out;
 };
@@ -119,11 +142,13 @@ func:said_value = string(Vars->:v, string:name) never fails {
 
 // After the last file was read.
 pub func:graph_init = Graph(Vars->:v) never fails {
-    Graph:g = Graph{ nodes: raw list_init::<Node>(64i64), of_name: raw list_init::<int64>(64i64), said: raw list_init::<Said>(64i64),
+    Graph:g = Graph{ nodes: raw list_init::<Node>(64i64), of_name: raw list_init::<int64>(64i64), said: raw list_init::<Said>(64i64), found: raw list_init::<Needs>(2i64),
                      pats: raw list_init::<Pat>(32i64), suffixes: raw list_init::<string>(8i64),
-                     roads: raw split_roads(raw said_value(v, "VPATH")), back: raw split_roads(raw said_value(v, "GPATH")),
+                     roads: raw split_roads(v, raw said_value(v, "VPATH")), back: raw split_roads(v, raw said_value(v, "GPATH")),
+                     ways: raw list_init::<Way>(2i64), ways_of: raw list_init::<SearchPath>(2i64),
                      all_second: raw for_all(v, ".SECONDARY"), all_kept: raw for_all(v, ".NOTINTERMEDIATE"), marks: 0i64 };
     drop list_push(@g.nodes, raw node_new(raw str_none(), 0i64));
+    drop list_push(@g.found, raw needs_none());
     drop said_room(@g, v.mk.pool.items.count);
     for (int64:t in 1i64...v.mk.targets.count) {
         MkTarget:x = v.mk.targets[t];
@@ -173,7 +198,8 @@ pub func:graph_init = Graph(Vars->:v) never fails {
 
 func:node_new = Node(StrId:name, int64:target) never fails {
     pass Node{ name: name, path: name, target: target, stage: Stage.New, age: Age.Unknown, sec: 0i64, nsec: 0i64, phony: false, searched: false,
-               recipe: 0i64, pattern: 0i64 - 1i64, stem: raw str_none(), dir: 0i64, middle: false, passing: false, scope: 0i64, has_vars: false, mark: 0i64 };
+               recipe: 0i64, pattern: 0i64 - 1i64, stem: raw str_none(), dir: 0i64, found: 0i64, middle: false, passing: false, scope: 0i64, has_vars: false, mark: 0i64,
+               walk: 0i64, sleeper: 0i64, waiters: 0i64 };
 };
 
 // The node of a name; it's made when it's asked for the first time.
@@ -204,18 +230,42 @@ func:under = string(string:dir, string:name) never fails {
 
 func:there = bool(string:path) never fails { pass ((raw sx_stat(path)).found == Found.Yes); };
 
+// Were the directories taken from the `vpath`s that hold now? A recipe can say new ones.
+func:ways_hold = bool(Vars->:v, Graph->:g) never fails {
+    if (g.ways_of.count != v.mk.paths.count) { pass false; }
+    for (int64:i in 0i64...g.ways_of.count) {
+        if ((g.ways_of[i].pattern.i != v.mk.paths[i].pattern.i) || (g.ways_of[i].dirs.i != v.mk.paths[i].dirs.i)) { pass false; }
+    }
+    pass true;
+};
+
+func:take_ways = NIL(Vars->:v, Graph->:g) never fails {
+    g.ways = raw list_init::<Way>(4i64);
+    g.ways_of = raw list_init::<SearchPath>(4i64);
+    for (int64:i in 0i64...v.mk.paths.count) {
+        drop list_push(@g.ways_of, v.mk.paths[i]);
+        List<string>:dirs = raw split_roads(v, raw t_copy(raw m_text(@v.mk, v.mk.paths[i].dirs)));
+        for (int64:k in 0i64...dirs.count) { drop list_push(@g.ways, Way{ path: i, dir: raw t_copy(raw l_view(dirs, k)) }); }
+    }
+    pass NIL;
+};
+
 // Where the search paths have the file, or "": `vpath` in its order, then `VPATH`.
 pub func:on_a_road = string(Vars->:v, Graph->:g, string:name) never fails {
     if (name.len == 0i64) { pass ""; }
     if (name.ptr[0i64] == 47u8) { pass ""; }
-    for (int64:i in 0i64...v.mk.paths.count) {
-        Pattern:p = raw pattern_of(raw t_copy(raw m_text(@v.mk, v.mk.paths[i].pattern)));
-        if (!(raw pattern_fits(@p, name))) { continue; }
-        List<string>:dirs = raw split_roads(raw t_copy(raw m_text(@v.mk, v.mk.paths[i].dirs)));
-        for (int64:k in 0i64...dirs.count) {
-            string:at = raw under(raw l_view(dirs, k), name);
-            if (raw there(at)) { pass at; }
+    if (!(raw ways_hold(v, g))) { drop take_ways(v, g); }
+    int64:last = 0i64 - 1i64;
+    bool:fits = false;
+    for (int64:k in 0i64...g.ways.count) {
+        if (g.ways[k].path != last) {
+            last = g.ways[k].path;
+            Pattern:p = raw pattern_of(raw t_copy(raw m_text(@v.mk, v.mk.paths[last].pattern)));
+            fits = raw pattern_fits(@p, name);
         }
+        if (!fits) { continue; }
+        string:at = raw under(string_from_bytes(g.ways[k].dir.ptr, g.ways[k].dir.len), name);
+        if (raw there(at)) { pass at; }
     }
     for (int64:k in 0i64...g.roads.count) {
         string:at = raw under(string_from_bytes(g.roads[k].ptr, g.roads[k].len), name);
@@ -307,13 +357,15 @@ pub func:newer = bool(Node->:a, Age:age, int64:sec, int64:nsec) never fails {
 pub struct:Fit = { int64:rule; int64:pat; int64:stem_at; int64:stem_to; int64:long; bool:slash; };
 
 #[derive(Copy)]
-struct:Pick = { StrId:name; int64:rule; StrId:stem; int64:dir; };
+struct:Pick = { StrId:name; int64:rule; StrId:stem; int64:dir; int64:found; bool:plain; };
 
 struct:Search = {
     List<Pick>:picks;      // what the files between are made with
     List<int64>:used;      // the rules of the chain so far: each stands in it once
     bool:said_is_enough;   // a name that stands anywhere in the Makefile counts as a file
     StrId:for_;            // the file that all is for
+    int64:node;            // its node
+    bool:nearly;           // a name would have been enough if it only had to be said somewhere
 };
 
 pub func:base_at = int64(string:s) never fails {
@@ -389,11 +441,34 @@ func:put_stems = string(string:text, string:dir, string:stem) never fails {
     pass (raw buf_take(@b));
 };
 
+// The variables of the file and of those that asked for it, the farthest first.
+pub func:open_scope = int64(Vars->:v, Graph->:g, int64:n) never fails {
+    int64:keep = v.locals.count;
+    List<int64>:up = raw list_init::<int64>(4i64);
+    int64:k = g.nodes[n].scope;
+    while (k != 0i64) unbounded { drop list_push(@up, k); k = g.nodes[k].scope; }     // each was open before the next
+    int64:i = up.count;
+    while (i > 0i64) decreases i { i = i - 1i64; drop push_vars(v, g, up[i], true); }
+    if (g.nodes[n].has_vars) { drop push_vars(v, g, n, false); }
+    pass keep;
+};
+
+func:push_vars = NIL(Vars->:v, Graph->:g, int64:n, bool:inherited) never fails {
+    if (v.mk.pattern_vars.count > 0i64) { drop pattern_push(v, raw t_copy(raw node_name(v, g, n)), inherited); }
+    int64:t = g.nodes[n].target;
+    if (t != 0i64) { drop scope_push(v, v.mk.targets[t].vars.first, inherited); }
+    pass NIL;
+};
+
 // Whether a text that's expanded a second time looks at the files before it
 // decides which names to push on the variables.
-pub struct:Needs = { List<string>:names; List<bool>:after; };
+pub struct:Needs = {
+    List<string>:names;
+    List<bool>:after;
+    List<bool>:plain;      // a pattern rule names it without a `%`: such a file isn't one between
+};
 
-pub func:needs_none = Needs() never fails { pass Needs{ names: raw list_init::<string>(4i64), after: raw list_init::<bool>(4i64) }; };
+pub func:needs_none = Needs() never fails { pass Needs{ names: raw list_init::<string>(4i64), after: raw list_init::<bool>(4i64), plain: raw list_init::<bool>(4i64) }; };
 
 // The variables that a second expansion can ask for.
 func:push_known = NIL(Vars->:v, Needs->:so, string:name, string:stem) never fails {
@@ -418,6 +493,40 @@ func:push_known = NIL(Vars->:v, Needs->:so, string:name, string:stem) never fail
     pass NIL;
 };
 
+// Where the word ends that begins at `at`, or the white space. What stands in
+// `$(...)` or `${...}` isn't divided.
+func:piece_end = int64(string:s, int64:at) never fails {
+    int64:i = at;
+    if (raw is_space(s.ptr[i])) {
+        while (i < s.len) decreases s.len - i { if (!(raw is_space(s.ptr[i]))) { break; } i = i + 1i64; }
+        pass i;
+    }
+    int64:depth = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        if ((c == 36u8) && ((i + 1i64) < s.len)) {
+            if ((s.ptr[i + 1i64] == 40u8) || (s.ptr[i + 1i64] == 123u8)) { depth = depth + 1i64; i = i + 1i64; }
+        } else {
+            if ((depth > 0i64) && ((c == 40u8) || (c == 123u8))) { depth = depth + 1i64; }
+            if ((depth > 0i64) && ((c == 41u8) || (c == 125u8))) { depth = depth - 1i64; }
+        }
+        if ((c == 92u8) && ((i + 1i64) < s.len)) { i = i + 2i64; continue; }
+        if ((depth == 0i64) && (raw is_space(c))) { break; }
+        i = i + 1i64;
+    }
+    if (i > s.len) { i = s.len; }
+    pass i;
+};
+
+// Is the file only named without a `%`?
+func:only_plain = bool(Needs->:so, string:name) never fails {
+    for (int64:i in 0i64...so.names.count) {
+        if (so.plain[i]) { continue; }
+        if (raw t_eq(string_from_bytes(so.names[i].ptr, so.names[i].len), name)) { pass false; }
+    }
+    pass true;
+};
+
 // Adds what a chain of prerequisites names. `rule_stem` is for a pattern rule.
 pub func:needs_add = NIL(Vars->:v, Needs->:so, Chain:c, bool:of_pattern, string:name, string:dir, string:rule_stem, string:stem) never fails {
     int64:d = c.first;
@@ -425,25 +534,52 @@ pub func:needs_add = NIL(Vars->:v, Needs->:so, Chain:c, bool:of_pattern, string:
         Dep:y = v.mk.deps[d];
         string:text = raw t_copy(raw m_text(@v.mk, y.name));
         if (y.second) {
-            if (of_pattern) { text = raw put_stems(text, dir, rule_stem); }
             int64:inner = v.locals.count;
             drop push_known(v, so, name, stem);
-            List<Name>:more = raw names_in(raw expand(v, text), true);
-            drop v_pop(v, inner);
-            if (v.failed) { pass NIL; }
-            for (int64:i in 0i64...more.count) {
-                drop l_push(@so.names, string_from_bytes(more[i].text.ptr, more[i].text.len));
-                drop list_push(@so.after, more[i].after);
+            int64:at = 0i64;
+            bool:after = false;
+            while (at < text.len) unbounded {     // each round takes a piece, or white space
+                int64:e = text.len;
+                bool:plain = false;
+                if (of_pattern) { e = raw piece_end(text, at); }
+                string:piece = raw t_slice(text, at, e);
+                at = e;
+                if (of_pattern) {
+                    plain = (!(raw t_has_byte(piece, 37u8)));
+                    piece = raw put_stems(piece, dir, rule_stem);
+                }
+                bool:bar = false;
+                List<Name>:more = raw names_and_bar(raw expand(v, piece), true, @bar);
+                if (v.failed) { drop v_pop(v, inner); pass NIL; }
+                for (int64:i in 0i64...more.count) {
+                    drop l_push(@so.names, string_from_bytes(more[i].text.ptr, more[i].text.len));
+                    drop list_push(@so.after, after || more[i].after);
+                    drop list_push(@so.plain, plain);
+                }
+                if (bar) { after = true; }
             }
+            drop v_pop(v, inner);
         } else {
+            bool:plain = (!(raw t_has_byte(text, 37u8)));
             if (of_pattern) { text = raw put_stem(text, dir, rule_stem); }
             drop l_push(@so.names, text);
             drop list_push(@so.after, y.after);
+            drop list_push(@so.plain, plain);
         }
         if (d == c.last) { break; }
         d = y.next;
     }
     pass NIL;
+};
+
+func:has_second = bool(Vars->:v, Chain:c) never fails {
+    int64:d = c.first;
+    while (d != 0i64) unbounded {     // to the end of the chain
+        if (v.mk.deps[d].second) { pass true; }
+        if (d == c.last) { break; }
+        d = v.mk.deps[d].next;
+    }
+    pass false;
 };
 
 func:is_need_of = bool(Vars->:v, StrId:target, string:name) never fails {
@@ -465,7 +601,7 @@ func:to_be_had = bool(Vars->:v, Graph->:g, Search->:s, string:name) never fails 
     if (raw t_eq(name, ".WAIT")) { pass true; }
     Said:w = raw said_of(g, raw pool_find(@v.mk.pool, name));
     if (w.target || w.fresh || w.aged) { pass true; }
-    if (s.said_is_enough && (w.needed || w.goal)) { pass true; }
+    if (w.needed || w.goal) { if (s.said_is_enough) { pass true; } s.nearly = true; }
     if (raw is_need_of(v, s.for_, name)) { pass true; }
     if (raw there(name)) { pass true; }
     if ((raw on_a_road(v, g, name)).len > 0i64) { pass true; }
@@ -477,7 +613,7 @@ func:SEARCH_DEPTH = int64() never fails { pass 100i64; };
 // Finds a rule for the name. What the files between are made with is put behind
 // `picks`, which is as before when nothing is found.
 func:find_rule = Pick(Vars->:v, Graph->:g, Search->:s, string:name, bool:between) never fails {
-    Pick:none = Pick{ name: raw str_none(), rule: 0i64 - 1i64, stem: raw str_none(), dir: 0i64 };
+    Pick:none = Pick{ name: raw str_none(), rule: 0i64 - 1i64, stem: raw str_none(), dir: 0i64, found: 0i64, plain: false };
     if (s.used.count > (raw SEARCH_DEPTH())) { pass none; }
     List<Fit>:fits = raw fitting(g, name, between);
     int64:base = raw base_at(name);
@@ -496,7 +632,12 @@ func:find_rule = Pick(Vars->:v, Graph->:g, Search->:s, string:name, bool:between
             if (!f.slash) { dir = raw t_slice(name, 0i64, base); }
             string:whole = string_concat(dir, stem);
             Needs:need = raw needs_none();
+            int64:keep = v.locals.count;
+            bool:twice = raw has_second(v, p.deps);
+            // a file between has nobody yet that asked for it, and only its pattern's variables
+            if (twice) { if (s.used.count == 0i64) { discard(raw open_scope(v, g, s.node)); } else { drop pattern_push(v, name, false); } }
             drop needs_add(v, @need, p.deps, true, name, dir, stem, whole);
+            drop v_pop(v, keep);
             if (v.failed) { pass none; }
             int64:before = s.picks.count;
             bool:fine = true;
@@ -509,9 +650,14 @@ func:find_rule = Pick(Vars->:v, Graph->:g, Search->:s, string:name, bool:between
                 discard(raw list_pop(@s.used));
                 if (v.failed) { pass none; }
                 if (q.rule < 0i64) { fine = false; break; }
+                q.plain = raw only_plain(@need, one);
                 drop list_push(@s.picks, q);
             }
-            if (fine) { pass Pick{ name: raw m_str(@v.mk, name), rule: f.rule, stem: raw m_str(@v.mk, whole), dir: dir.len }; }
+            if (fine) {
+                int64:found = 0i64;
+                if (twice) { found = g.found.count; drop list_push(@g.found, move(need)); }
+                pass Pick{ name: raw m_str(@v.mk, name), rule: f.rule, stem: raw m_str(@v.mk, whole), dir: dir.len, found: found, plain: false };
+            }
             while (s.picks.count > before) decreases s.picks.count - before { discard(raw list_pop(@s.picks)); }
         }
     }
@@ -542,6 +688,7 @@ func:take_pick = NIL(Vars->:v, Graph->:g, int64:n, Pick->:p) never fails {
     g.nodes[n].pattern = p.rule;
     g.nodes[n].stem = p.stem;
     g.nodes[n].dir = p.dir;
+    g.nodes[n].found = p.found;
     pass NIL;
 };
 
@@ -573,10 +720,10 @@ pub func:settle_rule = NIL(Vars->:v, Graph->:g, int64:n) never fails {
     }
     if (!g.nodes[n].phony) {
         for (int64:pass_ in 0i64...2i64) {
-            Search:s = Search{ picks: raw list_init::<Pick>(4i64), used: raw list_init::<int64>(4i64), said_is_enough: (pass_ == 1i64), for_: g.nodes[n].name };
+            Search:s = Search{ picks: raw list_init::<Pick>(4i64), used: raw list_init::<int64>(4i64), said_is_enough: (pass_ == 1i64), for_: g.nodes[n].name, node: n, nearly: false };
             Pick:p = raw find_rule(v, g, @s, name, false);
             if (v.failed) { pass NIL; }
-            if (p.rule < 0i64) { continue; }
+            if (p.rule < 0i64) { if (!s.nearly) { break; } continue; }
             drop take_pick(v, g, n, @p);
             for (int64:i in 0i64...s.picks.count) {
                 Pick:q = s.picks[i];
@@ -584,7 +731,7 @@ pub func:settle_rule = NIL(Vars->:v, Graph->:g, int64:n) never fails {
                 if (g.nodes[m].searched) { continue; }
                 drop take_pick(v, g, m, @q);
                 Said:w = raw said_of(g, q.name);
-                if (w.target || w.needed || w.goal || w.kept || g.all_kept || (raw pattern_listed(v, ".NOTINTERMEDIATE", q.rule))) { continue; }
+                if (q.plain || w.target || w.needed || w.goal || w.kept || g.all_kept || (raw pattern_listed(v, ".NOTINTERMEDIATE", q.rule))) { continue; }
                 g.nodes[m].middle = true;
                 g.nodes[m].passing = !(w.second || w.precious || g.all_second || (raw pattern_listed(v, ".PRECIOUS", q.rule)));
             }
