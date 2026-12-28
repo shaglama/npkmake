@@ -117,7 +117,7 @@ The operators set both:
 - Automatic variables: `$@ $< $^ $+ $? $* $| $%`, and their `D` and `F` forms.
 - Special targets: `.PHONY .DELETE_ON_ERROR .PRECIOUS .INTERMEDIATE .SECONDARY .NOTINTERMEDIATE .ONESHELL .SILENT .IGNORE .NOTPARALLEL .WAIT .SUFFIXES .DEFAULT .POSIX .EXPORT_ALL_VARIABLES`. **`.DEFAULT_GOAL` is a variable** and not a target.
 - Archive members (`lib.a(x.o)`) are refused by name in the first release.
-- Built-in rules and variables: those for C and assembly (`%.o: %.c`, `%: %.o`, `%: %.c`, `%.o: %.s`, `%.o: %.S`, and `CC CFLAGS CPPFLAGS LDFLAGS LDLIBS AR ARFLAGS COMPILE.c LINK.c`), written out in one file of the source. `-r` and `-R` turn them off. A Makefile that leans on another built-in rule gets "no rule", as it would with `-r`.
+- Built-in rules and variables: those for C, C++, assembler, Fortran, Objective-C, Pascal, Ratfor, shell, yacc and lex, in the words that `make -p` prints, written out in one file of the source. `-r` and `-R` turn them off. A Makefile that leans on another built-in rule gets "no rule", as it would with `-r`.
 
 **The search for a pattern rule**, for a target without a recipe of its own:
 

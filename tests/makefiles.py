@@ -377,7 +377,7 @@ def mixed(rng, count):
 
 NOISE = re.compile(r"\.RECIPEPREFIX = |#  (Implicit rule search|Modif|File |Last mod|Command line|Success|Failed|Automatic)|# (No |\d+ |variable set|Load=|automatic|@ :=|% :=|\* :=|\+ :=|\| :=|< :=|\^ :=|\? :=)")
 HEAD = re.compile(r"# (makefile|'override' directive|default|environment|command line|automatic)\b")
-SKIP_VARS = {"MAKEFILE_LIST", "MAKEFLAGS", "CURDIR", "SHELL", "GNUMAKEFLAGS", ".SHELLSTATUS", "MAKE_TERMOUT", "MAKE_TERMERR", ".VARIABLES", ".LOADED", "MAKE_COMMAND"}
+SKIP_VARS = {"MAKEFILE_LIST", "MAKEFLAGS", "MFLAGS", "CURDIR", "SHELL", "GNUMAKEFLAGS", ".SHELLSTATUS", "MAKE_TERMOUT", "MAKE_TERMERR", ".VARIABLES", ".LOADED", "MAKE_COMMAND"}
 
 
 def part(lines, start, end):

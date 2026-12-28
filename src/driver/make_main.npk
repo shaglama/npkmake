@@ -1,0 +1,110 @@
+// A Makefile from the command line to the exit code (doc 00 section 2).
+mod:make_main;
+
+use "../base/text.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "../graph/instantiate.npk".*;
+use "../parse/remake.npk".*;
+use "../sched/make_run.npk".*;
+use "../sched/scheduler.npk".*;
+use "../sys/sys_ext.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "./cli.npk".*;
+use "./makeflags.npk".*;
+
+// The first option of the command line that's known and does nothing for a
+// Makefile yet, or "". What an outer make passes on in `MAKEFLAGS` isn't
+// refused: one job at a time is within what `-j` allows.
+pub func:idle_for_makefiles = string(Options->:o) never fails {
+    if (o.jobs >= 0i64) { pass "-j"; }
+    if (o.load.len > 0i64) { pass "-l"; }
+    if (o.sync.len > 0i64) { pass "-O"; }
+    if (o.print_data) { pass "-p"; }
+    if (o.hash) { pass "--hash"; }
+    if (o.explain) { pass "--explain for a Makefile"; }
+    if (o.explain_file.len > 0i64) { pass "--explain-file"; }
+    if (o.graph.len > 0i64) { pass "--graph"; }
+    if (o.trace_file.len > 0i64) { pass "--trace-file"; }
+    if (o.rehash) { pass "--rehash"; }
+    if (o.fresh_proofs) { pass "--fresh-proofs"; }
+    if (o.strict_tools) { pass "--strict-tools"; }
+    if ((o.auth.len > 0i64) || (o.mutex.len > 0i64)) { pass "a job server"; }
+    pass "";
+};
+
+// How `$(MAKE)` starts us again, from whatever directory.
+func:own_command = string(string:program) never fails {
+    if (program.len == 0i64) { pass "npkmake"; }
+    if ((program.ptr[0i64] == 47u8) || (!(raw t_has_byte(program, 47u8)))) { pass (raw t_copy(program)); }
+    Result<string>:here = sys_dir();
+    if (here.is_error) { pass (raw t_copy(program)); }
+    pass string_concat(string_concat(here.value, "/"), program);
+};
+
+func:base_name = string(string:s) never fails {
+    int64:i = s.len;
+    while (i > 0i64) decreases i { if (s.ptr[i - 1i64] == 47u8) { break; } i = i - 1i64; }
+    pass (raw t_slice(s, i, s.len));
+};
+
+func:room = string(string:name, string:how) never fails {
+    Result<string>:here = sys_dir();
+    if (here.is_error) { pass ""; }
+    string:s = string_concat(string_concat(name, ": "), how);
+    pass string_concat(string_concat(string_concat(s, " directory '"), here.value), "'\n");
+};
+
+func:build = int32(Vars->:v, Options->:o, Start->:s) never fails {
+    Run:r = raw run_init(v, "");
+    if (!(raw read_build(v, @r, s, o))) { pass EXIT_USAGE; }
+    string:name = string_from_bytes(s.name.ptr, s.name.len);
+    List<string>:goals = raw list_init::<string>(4i64);
+    for (int64:g in 0i64...o.goals.count) { drop l_push(@goals, raw plain_name(string_from_bytes(o.goals[g].ptr, o.goals[g].len))); }
+    if (goals.count == 0i64) {
+        goals = raw words_of(raw expand(v, "$(.DEFAULT_GOAL)"));
+        string:bad = "";
+        if (goals.count > 1i64) { bad = ".DEFAULT_GOAL contains more than one target"; }
+        if (goals.count == 0i64) { bad = "No targets"; if (s.files.count == 0i64) { bad = "No targets specified and no makefile found"; } }
+        if (bad.len > 0i64) {
+            drop v_room(v);
+            drop say_err(string_concat(string_concat(name, ": *** "), string_concat(bad, ".  Stop.\n")));
+            pass EXIT_USAGE;
+        }
+        drop say_goal(v, @r.g, raw l_view(goals, 0i64));
+    }
+    bool:well = raw run_goals(v, @r, goals);
+    if (v.failed) { drop report_fault(v); drop clear_passing(v, @r); pass EXIT_USAGE; }
+    drop clear_passing(v, @r);
+    if (!well) { pass EXIT_USAGE; }
+    if (r.due) { pass 1i32; }
+    pass EXIT_OK;
+};
+
+// `words`: the command line without the program's name. `files`: the Makefiles,
+// or none when there's no build file at all.
+pub func:make_main = int32(string:program, string:command, List<string>:words, List<string>:files) never fails {
+    Start:s = Start{ env: raw list_init::<string>(16i64), program: raw t_copy(command), name: raw base_name(program), files: raw l_copy(files) };
+    cstring[]:mine = environ();
+    for (int64:k in 0i64...mine.len) { drop l_push(@s.env, string_from_bytes(mine[k].ptr, mine[k].len)); }
+    Vars:v = raw v_init(raw l_copy(s.env), false);
+    Options:o = raw options_init();
+    drop options_read(@o, raw makeflags_words(raw expand(@v, "$(GNUMAKEFLAGS)")));
+    drop options_read(@o, raw makeflags_words(raw expand(@v, "$(MAKEFLAGS)")));
+    drop options_read(@o, words);
+    if (o.failed) { drop report(Diag.Option, string_from_bytes(o.msg.ptr, o.msg.len)); pass EXIT_USAGE; }
+    if (v.level > 0i64) {
+        s.name = string_concat(string_concat(string_from_bytes(s.name.ptr, s.name.len), "["), string_concat(int_to_string(v.level), "]"));
+    }
+    bool:tell = (o.print_dir == 1i64);
+    if ((o.print_dir == 0i64) && ((o.dirs.count > 0i64) || (v.level > 0i64)) && (o.silent != 1i64)) { tell = true; }
+    string:name = raw t_copy(string_from_bytes(s.name.ptr, s.name.len));
+    if (tell) { v.room = raw room(name, "Entering"); }
+    int32:code = raw build(@v, @o, @s);
+    if (tell && (v.room.len == 0i64)) { drop say(raw room(name, "Leaving")); }
+    pass code;
+};
+
+pub func:command_of = string(string:program) never fails { pass (raw own_command(program)); };

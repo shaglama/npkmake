@@ -47,33 +47,70 @@ func:given_in = Given(Vars->:v, string:s, bool:for_some) never fails {
 
 func:text_of = string(Vars->:v, StrId:s) never fails { pass (raw t_copy(raw m_text(@v.mk, s))); };
 
-// Puts the variables of a target in front of the others, until `v_pop`. One that
-// was only added to gets what the name means outside before it.
-pub func:scope_open = int64(Vars->:v, int64:t) never fails {
-    int64:keep = v.locals.count;
-    int64:i = v.mk.targets[t].vars.first;
+// Puts the variables of a chain in front of the others, until `v_pop`. One that
+// was only added to gets what the name means outside before it. `inherited`:
+// for a file that the target needs, which gets none that's `private`.
+pub func:scope_push = NIL(Vars->:v, int64:first, bool:inherited) never fails {
+    int64:i = first;
     while (i != 0i64) unbounded {     // to the end of the chain
         TargetVar:x = v.mk.vars[i];
-        string:name = raw text_of(v, x.name);
-        string:value = raw text_of(v, x.value);
-        Flavor:f = x.flavor;
-        if (x.adds) {
-            int64:g = raw v_find(v, name);
-            if (g != 0i64) {
-                string:before = raw t_copy(raw v_value(v, g));
-                if (v.all[g].flavor == Flavor.Simple) { before = raw replace_all_dollars(before); }
-                if (before.len > 0i64) { value = string_concat(string_concat(before, " "), value); }
-            }
-        }
-        int64:outer = raw v_find(v, name);
-        int64:e = raw v_push_as(v, name, value, f, x.origin);
-        if (outer != 0i64) { v.all[e].pass_on = v.all[outer].pass_on; v.all[e].from_env = v.all[outer].from_env; }
-        if (x.exported) { v.all[e].pass_on = Pass.Exported; }
-        v.all[e].line = x.line;
-        v.all[e].file = x.file;
         i = x.next;
+        if (x.own_only && inherited) { continue; }
+        drop push_one(v, @x, raw text_of(v, x.value));
     }
+    pass NIL;
+};
+
+func:push_one = NIL(Vars->:v, TargetVar->:x, string:text) never fails {
+    string:name = raw text_of(v, x.name);
+    string:value = raw t_copy(text);
+    Flavor:f = x.flavor;
+    int64:outer = raw v_find(v, name);
+    if (outer != 0i64) { if (!(raw v_may_set(v, outer, x.origin))) { pass NIL; } }
+    if (x.adds && (outer != 0i64)) {
+        string:before = raw t_copy(raw v_value(v, outer));
+        if (v.all[outer].flavor == Flavor.Simple) { before = raw replace_all_dollars(before); }
+        if (before.len > 0i64) { value = string_concat(string_concat(before, " "), value); }
+    }
+    int64:e = raw v_push_as(v, name, value, f, x.origin);
+    if (outer != 0i64) { v.all[e].pass_on = v.all[outer].pass_on; v.all[e].from_env = v.all[outer].from_env; }
+    if (x.exported) { v.all[e].pass_on = Pass.Exported; }
+    v.all[e].line = x.line;
+    v.all[e].file = x.file;
+    pass NIL;
+};
+
+pub func:scope_open = int64(Vars->:v, int64:t) never fails {
+    int64:keep = v.locals.count;
+    drop scope_push(v, v.mk.targets[t].vars.first, false);
     pass keep;
+};
+
+// Does a pattern give this file variables?
+pub func:pattern_gives = bool(Vars->:v, string:name) never fails {
+    for (int64:i in 0i64...v.mk.pattern_vars.count) {
+        Pattern:p = raw pattern_of(raw text_of(v, v.mk.pattern_vars[i].pattern));
+        if (raw pattern_fits(@p, name)) { pass true; }
+    }
+    pass false;
+};
+
+// The variables of the patterns that fit the file, one assignment after the
+// other.
+pub func:pattern_push = NIL(Vars->:v, string:name, bool:inherited) never fails {
+    for (int64:i in 0i64...v.mk.pattern_vars.count) {
+        PatternVar:y = v.mk.pattern_vars[i];
+        Pattern:p = raw pattern_of(raw text_of(v, y.pattern));
+        if (!(raw pattern_fits(@p, name))) { continue; }
+        TargetVar:x = v.mk.vars[y.tvar];
+        if (x.own_only && inherited) { continue; }
+        string:value = raw text_of(v, y.value);
+        if (y.op == (raw op_number(Op.Conditional))) { if ((raw v_find(v, raw text_of(v, x.name))) != 0i64) { continue; } }
+        if (y.op == (raw op_number(Op.Immediate))) { value = raw replace_all_dollars(raw expand(v, value)); }
+        if (y.op == (raw op_number(Op.Shell))) { value = raw run_shell(v, raw expand(v, value), 1i64); }
+        drop push_one(v, @x, value);
+    }
+    pass NIL;
 };
 
 func:rank_of = int64(Origin:o) never fails { if (o == Origin.Override) { pass 5i64; } pass 2i64; };

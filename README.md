@@ -2,7 +2,7 @@
 
 A build tool written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It rebuilds a target because its content, its command, its environment or its tools changed, and not because of a file's time. If a step gives the same bytes as before, what follows from it doesn't run.
 
-**Status: three stages of six.** What works today is an `Npkfile`, one job at a time, on Linux x86-64. Makefiles are read as GNU Make 4.4.1 reads them, with their variables, functions, conditionals, includes and rules, but the part that decides which rule makes a target isn't written, so **no Makefile can be run yet**. That, parallel jobs and the rest are planned. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
+**Status: three stages of six, and the first part of the fourth.** It builds from an `Npkfile` or from a Makefile, one job at a time, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1: by times, with pattern rules, files made on the way, sub-makes and the usual options. **Parallel jobs aren't there yet**, so `-j` is refused; they and the rest are planned. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
 
 ## Build it and test it
 
@@ -19,7 +19,7 @@ tests/corpus/fetch.sh                             # gets the seven projects whos
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 500 KB
 tests/run.py                                      # every check up to this stage, a few minutes
-tests/planted.py                                  # plants 122 faults, and the tests must find each
+tests/planted.py                                  # plants 173 faults, and the tests must find each
 ```
 
 `tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
@@ -71,6 +71,21 @@ npk_binary "build/hello" {
 
 Its inputs are every `.npk` file below the entry's directory and below the directories in `tools`, because the compiler can't say yet which ones it read. The whole grammar is in [the plan](roadmap/plan/01-NPKFILE-MAKEFILE-FRONTEND-AND-VARIABLE-ENGINE-SPEC.md).
 
+## A Makefile
+
+Without `-f`, npkmake looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. A Makefile is built by GNU Make's rules: a target runs when it's missing or phony, or when something that it needs is newer. Nothing is recorded, and nothing of what's below under "What it promises" holds for it.
+
+These options work: `-B -C -e -f -i -I -k -n -o -q -r -R -s -S -t -w -W --eval --no-print-directory --no-silent --warn-undefined-variables`, `NAME=VALUE`, and the same ones in `MAKEFLAGS`, from outside or in the Makefile. `-j`, `-l`, `-O` and `-p` are refused on the command line. A `-j` in `MAKEFLAGS` is let through, because one job at a time is within what it allows. Exit codes are GNU Make's: 0, 2 for any error, and 1 only with `-q`.
+
+What's different from GNU Make on purpose:
+
+- Archive members and `load` are refused by name.
+- The built-in rules are those for C, C++, assembler, Fortran, Objective-C, Pascal, Ratfor, shell, yacc and lex. The ones for TeX, lint, RCS and SCCS are missing.
+- `.FEATURES` names only what's there. `.EXTRA_PREREQS` has no effect.
+- A recipe reads nothing: its standard input is `/dev/null`.
+
+## The command line for an `Npkfile`
+
 ```
 npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]
 ```
@@ -83,7 +98,7 @@ npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]
 | `--explain` | Says for each target why it runs, or that it's up to date. |
 | `-h`, `-v` | Help and version. |
 
-GNU Make's other options are known and refused with a message, because one that did nothing in silence would mislead.
+GNU Make's other options are refused with a message for an `Npkfile`, because one that did nothing in silence would mislead.
 
 | Exit code | |
 | :---: | :--- |
@@ -100,11 +115,11 @@ What was built is recorded in `.npkmake/state`. The file is replaced in one step
 
 ## Known limits of this stage
 
-- One job at a time, and the output of a job is printed when it ends.
+- One job at a time. For an `Npkfile` the output of a job is printed when it ends.
 - Each file is read whole and hashed on each run. That's right and not fast; the shortcut by stamps comes later.
 - Ctrl-C ends npkmake and its job at once. What had finished in that run is built again next time, and a file that was half written is noticed and made again.
 - An output is a file. A directory is refused.
-- `MAKEFLAGS` in the environment isn't read.
+- `MAKEFLAGS` in the environment is read for a Makefile and not for an `Npkfile`.
 - When parallel jobs come, there will be at most 16 at once: Nitpick's runtime has room for no more children.
 - A step that runs for 20 days is stopped.
 
@@ -118,14 +133,15 @@ What was built is recorded in `.npkmake/state`. The file is replaced in one step
 | `AT-04` | Each system call with a success and an error, NIST's vectors for SHA-256, a file over 4 GiB, a file that changes while it's read, and directories as tools. |
 | `AT-05` | Every operator with every flavor and origin, `export`, `define`, line numbers and errors, compared with GNU Make 4.4.1. |
 | `AT-06` | The 37 functions, each by itself and 3,000 random mixtures, compared with GNU Make 4.4.1, and `wildcard` on two file systems. The few cases where GNU Make itself crashes are counted and left out. |
-| `AT-07` | 106 `Npkfile`s: each form of the grammar with the rules that it means, also with other white space, and each error with its line. Rules that use all of it are built, and `npk_binary` builds the seed with the real compiler. |
+| `AT-07` | 107 `Npkfile`s: each form of the grammar with the rules that it means, also with other white space, and each error with its line. Rules that use all of it are built, and `npk_binary` builds the seed with the real compiler. |
 | `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
 | `AT-09` | 326 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
 | `AT-10` | Depfiles that GCC 13.3 and Clang 18.1.3 wrote for 30 odd names, read for an `Npkfile` and as a part of a Makefile, and 36 texts with their names or their errors. |
+| `AT-11` | 498 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. The seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
 | `AT-25` | The thin path's five runs. Around them: each reason to run, each message, the state file read by a second program written from the specification, damaged state files, 1,500 damaged `Npkfile`s, six builds at once, and a kill in the middle of a recipe. What ran is taken from the jobs' own record. |
 | `AT-27` | What a job finds when it starts: signals, group, descriptors, directory, environment; 16 jobs at once and the 17th; a job that leaves something in the background. |
 
-The seven projects whose Makefiles npkmake has to run one day are read with a shell that does nothing, so none of their commands runs. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
+The seven projects' Makefiles are read and run with a shell that does nothing, so none of their commands runs. What npkmake really builds of them is a later gate. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
 
 Not done: no part is proved with a solver yet, nothing was run on another machine than Ubuntu 24.04, and nobody but its author has reviewed the code.
 

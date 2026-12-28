@@ -1,5 +1,5 @@
-// npkmake: a build tool that runs what changed. What works is an `Npkfile` with
-// `run` rules, one job at a time (doc 05 section 1).
+// npkmake: a build tool that runs what changed. It builds from an
+// `Npkfile` or a Makefile, one job at a time (doc 05 section 1).
 mod:npkmake;
 
 use "./base/text.npk".*;
@@ -8,6 +8,8 @@ use "./contracts/diag_catalog.npk".*;
 use "./contracts/session.npk".*;
 use "./cache/state.npk".*;
 use "./driver/cli.npk".*;
+use "./driver/make_main.npk".*;
+use "./eval/words.npk".*;
 use "./graph/topo.npk".*;
 use "./parse/npkfile.npk".*;
 use "./sched/scheduler.npk".*;
@@ -15,7 +17,7 @@ use "./sys/launch.npk".*;
 use "./sys/sys_ext.npk".*;
 
 func:usage = string() never fails {
-    pass "usage: npkmake [-B] [-C DIR] [-f NPKFILE] [--explain] [target ...]\n       npkmake --help | --version\n\nBuilds the targets, or what the Npkfile in this directory names as default.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f NPKFILE  read this file; its name ends in Npkfile or .npkfile, or --npkfile names it\n  --explain   say for each target why it runs, or that it's up to date\n";
+    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\nFor an Npkfile:\n  --explain   say for each target why it runs, or that it's up to date\nFor a Makefile, as with GNU Make:\n  -n -q -t    print, ask or touch instead of running\n  -k -S -i    after an error go on, stop, or take no notice\n  -s -w       say less, or say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
 };
 
 // The first option that's known and does nothing yet, or "". One that did
@@ -55,6 +57,28 @@ func:ends_with = bool(string:s, string:e) never fails {
     pass (raw t_eq(raw t_slice(s, s.len - e.len, s.len), e));
 };
 
+// Is it an Npkfile that we build from? If not, `makefiles` gets the Makefiles,
+// and none when there's no build file at all: a goal may do without one.
+func:which_file = bool(Options->:o, List<string>->:makefiles) never fails {
+    if (o.files.count == 0i64) {
+        if ((raw sx_stat("Npkfile")).found == Found.Yes) { pass true; }
+        List<string>:names = raw words_of("GNUmakefile makefile Makefile");
+        for (int64:i in 0i64...names.count) {
+            if ((raw sx_stat(raw l_view(names, i))).found == Found.Yes) { drop l_push(makefiles, raw l_view(names, i)); pass false; }
+        }
+        pass false;
+    }
+    bool:all = true;
+    for (int64:i in 0i64...o.files.count) {
+        string:f = string_from_bytes(o.files[i].ptr, o.files[i].len);
+        bool:npk = ((raw ends_with(f, "Npkfile")) || (raw ends_with(f, ".npkfile")));
+        if (o.file_kind_said[i]) { npk = o.file_is_npk[i]; }
+        if (!npk) { all = false; }
+        drop l_push(makefiles, f);
+    }
+    pass all;
+};
+
 func:main = int32(cstring[]:argv) {
     // started as a job's launcher, this doesn't come back when it works
     int32:launched = raw launch_if_asked(argv);
@@ -70,31 +94,35 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
     if (o.help)    { drop say(raw usage()); exit EXIT_OK; }
-    if (o.version) { drop say("npkmake 0.0.3, the third stage\n"); exit EXIT_OK; }
-    string:idle = raw without_effect(@o);
-    if (idle.len > 0i64) {
-        drop report(Diag.Option, string_concat(idle, " has no effect in this version yet"));
-        exit EXIT_USAGE;
-    }
+    if (o.version) { drop say("npkmake 0.0.4, the fourth stage\n"); exit EXIT_OK; }
+    string:program = "npkmake";
+    if (argv.len > 0i64) { program = raw t_copy(string_from_bytes(argv[0i64].ptr, argv[0i64].len)); }
+    string:command = raw command_of(program);
     for (int64:d in 0i64...o.dirs.count) {
         if (!(raw sx_chdir(raw l_view(o.dirs, d)))) {
             drop report(Diag.Option, string_concat("-C: no such directory: ", raw l_view(o.dirs, d)));
             exit EXIT_USAGE;
         }
     }
+    List<string>:makefiles = raw list_init::<string>(2i64);
+    bool:npkfile = raw which_file(@o, @makefiles);
+    string:idle = raw idle_for_makefiles(@o);
+    if (npkfile) { idle = raw without_effect(@o); }
+    if (idle.len > 0i64) {
+        drop report(Diag.Option, string_concat(idle, " has no effect in this version yet"));
+        exit EXIT_USAGE;
+    }
+    if (!npkfile) { exit (raw make_main(program, command, words, makefiles)); }
     string:file = "Npkfile";
     if (o.files.count > 1i64) { drop report(Diag.Option, "more than one -f"); exit EXIT_USAGE; }
     if (o.files.count == 1i64) {
         file = raw t_copy(raw l_view(o.files, 0i64));
-        bool:npk = ((raw ends_with(file, "Npkfile")) || (raw ends_with(file, ".npkfile")));
-        if (o.file_kind_said[0i64]) { npk = o.file_is_npk[0i64]; }
         // names in the file start from where it lies, so that's where we go
         string:dir = raw p_dir(file);
         if (dir.len > 0i64) {
             if (!(raw sx_chdir(dir))) { drop report(Diag.NoBuildFile, string_concat("no such directory: ", dir)); exit EXIT_USAGE; }
             file = raw t_slice(file, dir.len + 1i64, file.len);
         }
-        if (!npk) { drop report(Diag.NoBuildFile, string_concat("Makefiles can't be read in this version: ", file)); exit EXIT_USAGE; }
     }
     Session:s = Session{ always_make: o.always_make, explain: o.explain, goals: raw list_init::<string>(4i64) };
     for (int64:g in 0i64...o.goals.count) { drop l_push(@s.goals, raw p_clean(raw l_view(o.goals, g))); }

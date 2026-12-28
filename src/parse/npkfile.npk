@@ -5,6 +5,8 @@ mod:npkfile;
 use "../base/text.npk".*;
 use "../contracts/ast_rules.npk".*;
 use "../contracts/diag_catalog.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/strpool.npk".*;
 use "../sys/sys_ext.npk".*;
 use "./npk_glob.npk".*;
 
@@ -607,20 +609,17 @@ func:parse_binary = NIL(Lexer->:x, BuildFile->:f) never fails {
 
 // Two rules that name one output, or one rule that names it twice.
 func:check_outputs = NIL(Lexer->:x, BuildFile->:f) never fails {
+    Pool:names = raw pool_init();
+    List<int64>:maker = raw list_init::<int64>(f.rules.count + 1i64);     // for each name the rule that has it
+    drop list_push(@maker, 0i64);
     for (int64:i in 0i64...f.rules.count) {
         for (int64:k in 0i64...f.rules[i].outputs.count) {
-            string:o = raw t_copy(raw l_view(f.rules[i].outputs, k));
-            for (int64:j in 0i64...f.rules.count) {
-                int64:at = raw l_find(f.rules[j].outputs, o);
-                bool:other = ((at >= 0i64) && (j < i));
-                if ((j == i) && (at != k)) { other = true; }
-                if (other) {
-                    string:m = string_concat(o, " is made by the rule on line ");
-                    drop give_up(x, Diag.TwoRules, f.rules[i].line,
-                                 string_concat(m, string_concat(int_to_string(f.rules[j].line), " already")));
-                    pass NIL;
-                }
-            }
+            StrId:s = raw pool_add(@names, raw l_view(f.rules[i].outputs, k));
+            if (s.i >= maker.count) { drop list_push(@maker, i); continue; }
+            string:m = string_concat(raw l_view(f.rules[i].outputs, k), " is made by the rule on line ");
+            drop give_up(x, Diag.TwoRules, f.rules[i].line,
+                         string_concat(m, string_concat(int_to_string(f.rules[maker[s.i]].line), " already")));
+            pass NIL;
         }
     }
     pass NIL;

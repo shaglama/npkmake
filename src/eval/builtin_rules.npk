@@ -1,0 +1,90 @@
+// The rules that are there without being written: what GNU Make 4.4.1 prints of
+// them with `-p`, for C, C++, assembler, Fortran, Objective-C, Pascal,
+// Ratfor, shell, yacc and lex (doc 01
+// section 2.3). Each is a suffix rule, so `.SUFFIXES:` takes them away. `-r`
+// leaves them out.
+mod:builtin_rules;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "./vars.npk".*;
+use "./words.npk".*;
+
+pub func:known_suffixes = string() never fails {
+    pass ".out .a .ln .o .c .cc .C .cpp .p .f .F .m .r .y .l .ym .yl .s .S .mod .sym .def .h .info .dvi .tex .texinfo .texi .txinfo .w .ch .web .sh .elc .el";
+};
+
+// One rule, unless a file wrote its own.
+func:rule = NIL(Vars->:v, string:name, string:first, string:second) never fails {
+    int64:t = raw m_target(@v.mk, name);
+    if (v.mk.targets[t].recipe != 0i64) { pass NIL; }
+    MkRecipe:r = MkRecipe{ lines: raw chain_none(), line: 0i64, file: 0i64, prefix: 9u8 };
+    drop list_push(@v.mk.lines, RecipeLine{ text: raw m_str(@v.mk, first), line: 0i64, next: 0i64 });
+    int64:l = v.mk.lines.count - 1i64;
+    r.lines = Chain{ first: l, last: l };
+    if (second.len > 0i64) {
+        drop list_push(@v.mk.lines, RecipeLine{ text: raw m_str(@v.mk, second), line: 0i64, next: 0i64 });
+        v.mk.lines[l].next = l + 1i64;
+        r.lines.last = l + 1i64;
+    }
+    drop list_push(@v.mk.recipes, r);
+    v.mk.targets[t].recipe = v.mk.recipes.count - 1i64;
+    pass NIL;
+};
+
+// `.SUFFIXES` as it stands before the first file.
+pub func:builtin_suffixes = NIL(Vars->:v) never fails {
+    int64:t = raw m_target(@v.mk, ".SUFFIXES");
+    List<string>:all = raw words_of(raw known_suffixes());
+    Chain:c = raw chain_none();
+    for (int64:i in 0i64...all.count) { c = raw m_dep(@v.mk, c, raw m_str(@v.mk, raw l_view(all, i)), false, false); }
+    v.mk.targets[t].deps = c;
+    v.mk.targets[t].is_target = true;
+    pass NIL;
+};
+
+// A name with a known suffix is of a kind, and a rule for just any name isn't
+// for it: these patterns say so. They hold also when `.SUFFIXES` is emptied.
+pub func:builtin_kinds = NIL(Vars->:v) never fails {
+    List<string>:all = raw words_of(raw known_suffixes());
+    for (int64:i in 0i64...all.count) {
+        Chain:t = raw m_dep(@v.mk, raw chain_none(), raw m_str(@v.mk, string_concat("%", raw l_view(all, i))), false, false);
+        drop list_push(@v.mk.patterns, PatternRule{ targets: t, deps: raw chain_none(), recipe: 0i64, terminal: false, gone: false, of_suffix: true });
+    }
+    pass NIL;
+};
+
+// After the last file, before the suffix rules become patterns.
+pub func:builtin_rules = NIL(Vars->:v) never fails {
+    string:link = " $^ $(LOADLIBES) $(LDLIBS) -o $@";
+    string:made = " $(OUTPUT_OPTION) $<";
+    drop rule(v, ".o",     string_concat("$(LINK.o)", link), "");
+    drop rule(v, ".c",     string_concat("$(LINK.c)", link), "");
+    drop rule(v, ".cc",    string_concat("$(LINK.cc)", link), "");
+    drop rule(v, ".C",     string_concat("$(LINK.C)", link), "");
+    drop rule(v, ".cpp",   string_concat("$(LINK.cpp)", link), "");
+    drop rule(v, ".f",     string_concat("$(LINK.f)", link), "");
+    drop rule(v, ".F",     string_concat("$(LINK.F)", link), "");
+    drop rule(v, ".m",     string_concat("$(LINK.m)", link), "");
+    drop rule(v, ".p",     string_concat("$(LINK.p)", link), "");
+    drop rule(v, ".r",     string_concat("$(LINK.r)", link), "");
+    drop rule(v, ".s",     string_concat("$(LINK.s)", link), "");
+    drop rule(v, ".S",     string_concat("$(LINK.S)", link), "");
+    drop rule(v, ".sh",    "cat $< >$@ ", "chmod a+x $@");
+    drop rule(v, ".c.o",   string_concat("$(COMPILE.c)", made), "");
+    drop rule(v, ".cc.o",  string_concat("$(COMPILE.cc)", made), "");
+    drop rule(v, ".C.o",   string_concat("$(COMPILE.C)", made), "");
+    drop rule(v, ".cpp.o", string_concat("$(COMPILE.cpp)", made), "");
+    drop rule(v, ".f.o",   string_concat("$(COMPILE.f)", made), "");
+    drop rule(v, ".F.o",   string_concat("$(COMPILE.F)", made), "");
+    drop rule(v, ".m.o",   string_concat("$(COMPILE.m)", made), "");
+    drop rule(v, ".p.o",   string_concat("$(COMPILE.p)", made), "");
+    drop rule(v, ".r.o",   string_concat("$(COMPILE.r)", made), "");
+    drop rule(v, ".F.f",   string_concat("$(PREPROCESS.F)", made), "");
+    drop rule(v, ".s.o",   "$(COMPILE.s) -o $@ $<", "");
+    drop rule(v, ".S.o",   "$(COMPILE.S) -o $@ $<", "");
+    drop rule(v, ".S.s",   "$(PREPROCESS.S) $< > $@", "");
+    drop rule(v, ".y.c",   "$(YACC.y) $< ", "mv -f y.tab.c $@");
+    drop rule(v, ".l.c",   "@$(RM) $@ ", "$(LEX.l) $< > $@");
+    pass NIL;
+};

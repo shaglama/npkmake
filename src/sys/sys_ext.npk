@@ -116,6 +116,14 @@ func:one_name = bool(int64:nr, string:path, int64:arg) never fails {
     pass (!r.is_error);
 };
 
+// The file gets the time that it is now. False when it isn't there or isn't ours.
+pub func:sx_touch = bool(string:path) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    Result<int64>:r = sys(280i64, raw AT_FDCWD(), cp.value.ptr, 0i64, 0i64);     // utimensat
+    pass (!r.is_error);
+};
+
 pub func:sx_unlink = bool(string:path) never fails { pass (raw one_name(raw NR_UNLINK(), path, 0i64)); };
 
 // The directory and all above it, at 0777 less the mask. True when it's there

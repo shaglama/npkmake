@@ -183,6 +183,14 @@ func:special = NIL(Vars->:v, int64:t, string:name, Chain:deps) never fails {
     if (name.ptr[0i64] != 46u8) { pass NIL; }
     if (raw t_eq(name, ".SECONDEXPANSION")) { v.mk.second_expansion = true; }
     if (raw t_eq(name, ".EXPORT_ALL_VARIABLES")) { v.pass_all = true; }
+    if (raw t_eq(name, ".POSIX")) {
+        // the names that the standard gives the tools, and a shell that stops at the first fault
+        drop v_set(v, ".SHELLFLAGS", "-ec", Flavor.Simple, Origin.Default);
+        drop v_set(v, "CC", "c99", Flavor.Recursive, Origin.Default);
+        drop v_set(v, "CFLAGS", "-O1", Flavor.Recursive, Origin.Default);
+        drop v_set(v, "FC", "fort77", Flavor.Recursive, Origin.Default);
+        drop v_set(v, "FFLAGS", "-O1", Flavor.Recursive, Origin.Default);
+    }
     if (raw t_eq(name, ".SUFFIXES") && (deps.first == 0i64)) { v.mk.targets[t].deps = raw chain_none(); }
     if (raw t_eq(name, ".WAIT")) {
         // said for the first of them
@@ -638,6 +646,12 @@ func:suffix_rule = NIL(Vars->:v, string:name, string:to, string:from) never fail
     }
     Chain:made = raw m_dep(@v.mk, raw chain_none(), raw m_str(@v.mk, string_concat("%", to)), false, false);
     Chain:need = raw m_dep(@v.mk, raw chain_none(), raw m_str(@v.mk, string_concat("%", from)), false, false);
+    // a pattern rule that says the same comes first, also when it takes the rule away
+    for (int64:i in 0i64...v.mk.patterns.count) {
+        PatternRule:p = v.mk.patterns[i];
+        if (p.gone || p.of_suffix) { continue; }
+        if ((raw same_chain(v, p.deps, need)) && (raw same_chain(v, p.targets, made))) { pass NIL; }
+    }
     drop list_push(@v.mk.patterns, PatternRule{ targets: made, deps: need, recipe: x.recipe, terminal: false, gone: false, of_suffix: true });
     pass NIL;
 };

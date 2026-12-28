@@ -89,7 +89,7 @@ struct:JobEnd = { bool:started; bool:good; string:how; };
 // Its own group comes with the signals that WP-27 handles.
 func:run_step = JobEnd(string:program, List<string>:argv, List<string>:env, string:dir) never fails {
     JobSpec:spec = JobSpec{ program: raw t_copy(program), argv: raw l_copy(argv), env: raw l_copy(env), dir: raw t_copy(dir),
-                            group: false, one_pipe: false, own_errors: false };
+                            group: false, one_pipe: false, own_errors: false, own_output: false };
     Started:st = raw job_start(@spec);
     if (st.fault != StartFault.None) { pass JobEnd{ started: false, good: false, how: "" }; }
     Ended:e = raw job_finish(@st.job, false);

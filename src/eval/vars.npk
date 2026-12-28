@@ -57,7 +57,17 @@ pub struct:Vars = {
     bool:shell_there;        // the environment has a SHELL
     List<string>:env;        // the environment we were started with, `NAME=value`
     int64:level;             // MAKELEVEL
+    int64:outgoing;          // the environment of a command is being put together
+    string:room;             // `Entering directory`, until the first thing that's printed
     Makes:mk;                // the rules, which `$(eval)` can add to
+};
+
+// Says where we are, once, before anything else is printed.
+pub func:v_room = NIL(Vars->:v) never fails {
+    if (v.room.len == 0i64) { pass NIL; }
+    drop say(string_from_bytes(v.room.ptr, v.room.len));
+    v.room = "";
+    pass NIL;
 };
 
 pub func:DEPTH_LIMIT = int64() never fails { pass 256i64; };
@@ -277,7 +287,7 @@ pub func:v_init = Vars(List<string>:env, bool:env_wins) never fails {
                    locals: raw list_init::<int64>(16i64), spare: raw list_init::<int64>(16i64), file: "", file_no: 0i64,
                    files: raw list_init::<string>(8i64), line: 0i64, var_file: 0i64, bad_file: 0i64, mk: raw makes_init(),
                    depth: 0i64, var_line: 0i64, args: 0i64, failed: false, msg: "", bad_line: 0i64, env_wins: env_wins, pass_all: false,
-                   warn_undefined: false, shell_there: false, env: raw l_copy(env), level: 0i64 };
+                   warn_undefined: false, shell_there: false, env: raw l_copy(env), level: 0i64, outgoing: 0i64, room: "" };
     drop l_push(@v.files, "");
     drop list_push(@v.front, 0i64);
     drop list_push(@v.all, raw blank_var(StrId{ i: 0i64 }));

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 import depfiles  # noqa: E402
 import makefiles  # noqa: E402
+import makeruns  # noqa: E402
 import npkfiles  # noqa: E402
 import options  # noqa: E402
 import remake  # noqa: E402
@@ -187,6 +188,24 @@ def stage_2(tmp, level, gnu, npkmake):
     print(f"AT-10  passed at {level}: {n} depfiles for an Npkfile, and {k} in a Makefile")
 
 
+def stage_3(tmp, level, gnu, npkmake):
+    root = tmp / f"runs{level}.d"
+    differences("AT-11", makeruns.run_all(npkmake, gnu, root / "cases", makeruns.CASES))
+    own, bad = makeruns.own(npkmake, root / "own")
+    differences("AT-11", bad)
+    differences("AT-11", makeruns.graphs(npkmake, root / "graphs"))
+    n, bad = makeruns.real(npkmake, gnu, root / "real", ROOT / "tests/corpus/cache")
+    differences("AT-11", bad)
+    # a random build may be nonsense that nobody writes, and there GNU Make's own answer is chance
+    many = 2000
+    bad = makeruns.run_all(npkmake, gnu, root / "mixed", makeruns.mixed(20000, many))
+    if len(bad) * 100 > many * makeruns.MAY_DIFFER:
+        differences("AT-11", bad)
+    print(f"AT-11  passed at {level}: {len(makeruns.CASES)} builds from Makefiles end as with GNU Make, {own} that are meant to differ, "
+          f"{n} runs of the seven projects' Makefiles, circles of 1, 2 and 50, {makeruns.LINE} targets in a line, "
+          f"and all but {len(bad)} of {many} random builds")
+
+
 def main():
     args = sys.argv[1:]
     need(args in ([], ["--no-nikos"]), "usage: tests/run.py [--no-nikos]")
@@ -207,10 +226,11 @@ def main():
             n = thin_path.run_all(program, tmp / f"work{level}")
             print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
             stage_2(tmp, level, gnu, program)
+            stage_3(tmp, level, gnu, program)
     if args:
         print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all gates up to stage 2 passed")
+    print("all gates up to the first part of stage 3 passed")
 
 
 if __name__ == "__main__":

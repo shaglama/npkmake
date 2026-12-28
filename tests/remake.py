@@ -202,6 +202,14 @@ include x.mk
 x.mk: ; @nosuchcommand
 """,
     """include x.mk
+x.mk: ; @nosuchcommand
+""",
+    """all:;@echo done $(X)
+include x.mk
+x.mk: a.mk b.mk; cat $^ > $@
+%.mk: ; echo 'X += $*' > $@
+""",
+    """include x.mk
 x.mk:: new; @echo a; touch $@
 x.mk:: older; @echo b; touch $@
 """,
@@ -263,10 +271,6 @@ ghost:
 
 # (text, exit code, what our errors end with)
 OURS = [
-    # the shell finds out that there's no such command, since it always gets the line
-    ("""include x.mk
-x.mk: ; @nosuchcommand
-""", 2, "/bin/sh: 1: nosuchcommand: not found\ncase.mk:1: x.mk: No such file or directory\nmake: *** [case.mk:2: x.mk] Error 127\n"),
     # the line that failed is named, and GNU Make counts a line that goes on as one
     ("""X=q
 all:;@echo done $(X)
@@ -278,12 +282,6 @@ x.mk: ; @echo a $(X)\\
 	@+echo c
 	@echo $$$$ | wc -w
 """, 0, "make: [case.mk:7: x.mk] Error 1 (ignored)\n"),
-    # the search for pattern rules comes with WP-16
-    ("""all:;@echo done $(X)
-include x.mk
-x.mk: a.mk b.mk; cat $^ > $@
-%.mk: ; echo 'X += $*' > $@
-""", 2, "npkmake: pattern rules aren't searched yet, and only one could make 'a.mk'\n"),
 ]
 
 FILE = [

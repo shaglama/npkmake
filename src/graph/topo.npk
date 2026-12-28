@@ -4,6 +4,8 @@ mod:topo;
 
 use "../base/text.npk".*;
 use "../contracts/ast_rules.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/strpool.npk".*;
 use "../contracts/diag_catalog.npk".*;
 
 pub struct:Plan = {
@@ -49,7 +51,17 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
     List<int64>:colour = raw list_init::<int64>(n + 1i64);    // 0 not met, 1 on the stack, 2 done
     for (int64:i in 0i64...n) { drop list_push(@colour, 0i64); }
     Plan:p = Plan{ ok: true, diag: Diag.Cycle, msg: "", order: raw list_init::<int64>(n + 1i64), sources: 0i64 };
-    List<string>:leaves = raw list_init::<string>(8i64);
+    // which rule makes a name, for many rules at once
+    Pool:names = raw pool_init();
+    List<int64>:maker = raw list_init::<int64>(n + 1i64);
+    drop list_push(@maker, 0i64 - 1i64);
+    for (int64:i in 0i64...n) {
+        for (int64:k in 0i64...f.rules[i].outputs.count) {
+            StrId:s = raw pool_add(@names, raw l_view(f.rules[i].outputs, k));
+            while (maker.count <= s.i) decreases (s.i - maker.count) + 1i64 { drop list_push(@maker, i); }
+        }
+    }
+    int64:made = names.items.count;
     List<int64>:path = raw list_init::<int64>(16i64);         // the rules being walked, outermost first
     List<int64>:next = raw list_init::<int64>(16i64);         // the input to look at, one for each of those
     for (int64:g in 0i64...goals.count) {
@@ -80,11 +92,9 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
             string:need = "";
             if (at < plain) { need = raw t_copy(raw l_view(f.rules[r].inputs, at)); }
             else { need = raw t_copy(raw l_view(f.rules[r].after, at - plain)); }
-            int64:m = raw maker_of(f, need);
-            if (m < 0i64) {
-                if ((raw l_find(leaves, need)) < 0i64) { drop l_push(@leaves, need); }
-                continue;
-            }
+            StrId:s = raw pool_add(@names, need);
+            if (s.i >= made) { continue; }      // a file that no rule makes
+            int64:m = maker[s.i];
             if (colour[m] == 1i64) {
                 pass (raw plan_bad(Diag.Cycle, raw cycle_text(f, path, m)));
             }
@@ -95,6 +105,6 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
             }
         }
     }
-    p.sources = leaves.count;
+    p.sources = names.items.count - made;
     pass p;
 };

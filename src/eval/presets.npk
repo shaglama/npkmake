@@ -104,7 +104,7 @@ pub func:v_presets = NIL(Vars->:v, string:program, bool:no_built_in) never fails
     drop v_set(v, ".DEFAULT_GOAL", "", Flavor.Simple, Origin.File);
     drop fixed_one(v, ".INCLUDE_DIRS", "/usr/local/include /usr/include");
     // Makefiles ask this list what they may use, so only what works is in it.
-    drop fixed_one(v, ".FEATURES", "undefine nocomment shell-export");
+    drop fixed_one(v, ".FEATURES", "target-specific order-only second-expansion else-if shortest-stem undefine oneshell nocomment grouped-target notintermediate shell-export");
     Result<string>:here = sys_dir();
     if (!here.is_error) { drop v_set(v, "CURDIR", here.value, Flavor.Simple, Origin.File); }
     // the level that we run at, whatever the file or the environment says of it

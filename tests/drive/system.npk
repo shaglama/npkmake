@@ -153,7 +153,7 @@ func:spec_of = JobSpec(cstring[]:argv, int64:from, string:how, string:dir) never
     JobSpec:s = JobSpec{ program: string_concat(string_from_bytes(argv[from].ptr, argv[from].len), ""),
                          argv: raw list_init::<string>(4i64), env: raw list_init::<string>(8i64), dir: raw t_copy(dir),
                          group: raw t_has_byte(how, 103u8), one_pipe: raw t_has_byte(how, 49u8),
-                         own_errors: raw t_has_byte(how, 101u8) };
+                         own_errors: raw t_has_byte(how, 101u8), own_output: false };
     for (int64:i in (from + 1i64)...argv.len) { drop l_push(@s.argv, string_from_bytes(argv[i].ptr, argv[i].len)); }
     cstring[]:env = environ();
     for (int64:k in 0i64...env.len) { drop l_push(@s.env, string_from_bytes(env[k].ptr, env[k].len)); }

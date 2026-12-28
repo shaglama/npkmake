@@ -125,6 +125,7 @@ pub func:function_call = string(Vars->:v, Function->:f, string:rest, uint8:open)
 
 // Prints what `info` and its kind say. 1 is our output, 2 our errors.
 pub func:v_say = NIL(Vars->:v, int64:to, string:text) never fails {
+    drop v_room(v);
     if (to == 1i64) { drop say(string_concat(text, "\n")); pass NIL; }
     string:m = string_concat(string_from_bytes(v.file.ptr, v.file.len), ":");
     m = string_concat(string_concat(m, int_to_string(v.line)), ": ");
@@ -166,7 +167,8 @@ pub func:v_environment = List<string>(Vars->:v) never fails {
         } else {
             // what came from outside goes on as it came, `$` and all
             bool:theirs = ((v.all[i].origin == Origin.Environment) || (v.all[i].origin == Origin.EnvironmentOverride));
-            if (theirs) { value = raw t_copy(raw v_value(v, i)); } else { value = raw expand_entry(v, i); }
+            if (theirs) { value = raw t_copy(raw v_value(v, i)); }
+            else { v.outgoing = v.outgoing + 1i64; value = raw expand_entry(v, i); v.outgoing = v.outgoing - 1i64; }
         }
         drop l_push(@out, string_concat(string_concat(name, "="), value));
     }
@@ -197,7 +199,7 @@ pub func:run_shell = string(Vars->:v, string:text, int64:ends) never fails {
     List<string>:env = raw v_environment(v);
     if (v.failed) { pass ""; }
     JobSpec:s = JobSpec{ program: raw find_program(shell, raw from_list(env, "PATH")), argv: raw list_init::<string>(4i64),
-                         env: move(env), dir: "", group: false, one_pipe: false, own_errors: true };
+                         env: move(env), dir: "", group: false, one_pipe: false, own_errors: true, own_output: false };
     drop l_push(@s.argv, shell);
     for (int64:i in 0i64...flags.count) { drop l_push(@s.argv, raw l_view(flags, i)); }
     drop l_push(@s.argv, text);

@@ -47,6 +47,19 @@
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 122.
 
+**Stage 3, its first part, as it was built.** `WP-16`, `WP-17` and `AT-11` are done, and `gnu` mode runs. `WP-18` is done but for the two orders of doc 03 §1, which parallel jobs need; `.WAIT` does nothing while there's one job. `WP-19` to `WP-23` are open.
+
+- **More files than the table names.** `src/sched/make_run.npk` brings a Makefile's files up to date, `src/driver/make_main.npk` goes from the command line to the exit code, and `src/eval/builtin_rules.npk` has the built-in rules. `WP-17` has no file of its own: the path of a cycle is in `topo.npk`, and GNU's dropped edge in `make_run.npk`.
+- **The way down is a list,** in both modes, so 100,000 targets in a line are no trouble. GNU Make 4.4.1 ends there with a fault of its stack.
+- **What the search does beyond the manual,** as seen in GNU Make 4.4.1: a name that's only mentioned as another target's prerequisite counts as a file in a second pass, when the first found nothing; a rule without a slash in its pattern counts the directory into its stem's length; a pattern rule without a recipe takes a built-in rule away, and doesn't make its target's suffix a kind of file.
+- **Files between** that are missing are looked at with the time of the file that asked, and made in a second round, once that file is due.
+- **A command of plain words** is started without a shell, as GNU Make does. So the message for a program that isn't there is ours again, and not the shell's.
+- **How `AT-11` compares.** The scenarios are Makefiles with files of given ages. `make` in `PATH` is the program under test, so sub-makes are too. Of 1,000 random builds about 45 differ. Nearly three in four of those have a circle, where which edge GNU Make drops hangs on the order of its walk; the rest are mostly files between with several makers, and which one it takes first.
+- **`-j` in `MAKEFLAGS`** is let through and one job runs. On the command line it's refused until Stage 4.
+- **The part of `AT-10` that waited for `WP-16`** is closed: a header that's gone and has an empty rule makes its target due, and one without a rule is an error. The part for an `Npkfile` waits for `WP-21`.
+- **NIKOS** still covers `src/contracts/dag_spec.npk` only.
+- **Planted faults:** 173.
+
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 
 | WP ID | Stage / Track | Tier | Owned Paths | Consumed -> Provided | Deliverables & Gate |

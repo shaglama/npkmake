@@ -1,0 +1,815 @@
+// Brings a Makefile's files up to date (doc 00 section 2, `gnu` mode): a target
+// is made when it's missing or phony, or when something that it needs is newer.
+//
+// One command after the other. The way down is a list of open targets and not
+// the program's stack, so a chain of prerequisites may be as long as it likes.
+mod:make_run;
+
+use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/assign.npk".*;
+use "../eval/expand.npk".*;
+use "../eval/functions.npk".*;
+use "../eval/strpool.npk".*;
+use "../eval/vars.npk".*;
+use "../eval/words.npk".*;
+use "../graph/instantiate.npk".*;
+use "../parse/recipe_line.npk".*;
+use "../parse/target_vars.npk".*;
+use "../sys/launch.npk".*;
+use "../sys/path_tool_hash.npk".*;
+use "../sys/sys_ext.npk".*;
+
+#[derive(Copy)]
+struct:Need = { int64:node; bool:after; bool:aside; };      // node 0: an edge that closed a circle and was dropped; aside: another file of the group needs it
+
+#[derive(Copy)]
+struct:Frame = {
+    int64:node;
+    int64:entry;       // the rule that's worked on: the next of `::` rules follows
+    int64:lo; int64:hi;// its part of `needs`
+    int64:at;          // how many of them are done
+    bool:second;       // the round that makes the files between, now that they're needed
+    bool:force;        // whoever asked needs the file itself
+    Age:age; int64:sec; int64:nsec;      // for a file between that's missing: the time that counts is the asker's
+    bool:failed;
+    bool:did;          // one of the `::` rules ran
+};
+
+// An edge that closed a circle: it's dropped for good.
+#[derive(Copy)]
+struct:Cut = { int64:by; int64:node; };
+
+#[derive(Copy)]
+pub enum:Ran = { Fresh; Made; Failed; };
+
+pub struct:Run = {
+    Graph:g;
+    List<Frame>:open;
+    List<Need>:needs;
+    List<Cut>:cuts;
+    List<int64>:passing;       // files between that weren't there before
+    string:program;            // what messages begin with
+    bool:quiet; bool:just_print; bool:question; bool:touch; bool:keep_going; bool:ignore; bool:always;
+    bool:stop;                 // all ends here
+    bool:due;                  // with -q: something had to be made
+    bool:failed;
+    bool:in_earnest;           // with -n: the last recipe had only lines that run all the same
+    bool:below;                // what failed was something that the goal needs
+    int64:commands;            // how many were run or printed
+    bool:may_miss;             // for a file of `-include` nothing is said when it can't be made
+    string:about;              // the Makefile that's being made; a missing one is named first
+};
+
+pub func:run_init = Run(Vars->:v, string:program) never fails {
+    pass Run{ g: raw graph_init(v), open: raw list_init::<Frame>(16i64), needs: raw list_init::<Need>(64i64), cuts: raw list_init::<Cut>(2i64), passing: raw list_init::<int64>(4i64),
+              program: raw t_copy(program), quiet: false, just_print: false, question: false, touch: false, keep_going: false, ignore: false,
+              always: false, stop: false, due: false, failed: false, in_earnest: false, below: false, commands: 0i64, may_miss: false, about: "" };
+};
+
+pub func:line_err = NIL(Vars->:v, string:s) never fails { drop v_room(v); drop say_err(string_concat(s, "\n")); pass NIL; };
+
+// A file of `include` that's missing is named before the first message about making it.
+pub func:tell_missing = NIL(Vars->:v, Run->:r) never fails {
+    if (r.about.len == 0i64) { pass NIL; }
+    string:about = raw t_copy(string_from_bytes(r.about.ptr, r.about.len));
+    r.about = "";
+    for (int64:i in 0i64...v.mk.included.count) {
+        Included:x = v.mk.included[i];
+        if (x.found) { continue; }
+        if (!(raw t_eq(raw m_text(@v.mk, x.name), about))) { continue; }
+        string:s = string_concat(string_concat(raw l_view(v.files, x.file), ":"), int_to_string(x.line));
+        if (x.line == 0i64) { s = raw t_copy(string_from_bytes(r.program.ptr, r.program.len)); }      // it was named with -f
+        drop line_err(v, string_concat(string_concat(string_concat(s, ": "), about), ": No such file or directory"));
+        pass NIL;     // for the first line that asked
+    }
+    pass NIL;
+};
+
+func:print = NIL(Vars->:v, string:s) never fails { drop v_room(v); drop say(s); pass NIL; };
+
+func:tell = NIL(Vars->:v, Run->:r, string:s) never fails {
+    drop tell_missing(v, r);
+    drop note(v, r, s);
+    pass NIL;
+};
+
+func:note = NIL(Vars->:v, Run->:r, string:s) never fails {
+    drop line_err(v, string_concat(string_concat(string_from_bytes(r.program.ptr, r.program.len), ": "), s));
+    pass NIL;
+};
+
+// Is the name in a special target's list? One without names means everybody.
+func:listed = bool(Vars->:v, string:special, StrId:name) never fails {
+    int64:t = raw m_find(@v.mk, special);
+    if (t == 0i64) { pass false; }
+    if (!v.mk.targets[t].is_target) { pass false; }
+    int64:d = v.mk.targets[t].deps.first;
+    if (d == 0i64) { pass true; }
+    while (d != 0i64) unbounded {     // to the end of the chain
+        if (v.mk.deps[d].name.i == name.i) { pass true; }
+        if (d == v.mk.targets[t].deps.last) { break; }
+        d = v.mk.deps[d].next;
+    }
+    pass false;
+};
+
+func:is_there = bool(Vars->:v, string:special) never fails {
+    int64:t = raw m_find(@v.mk, special);
+    if (t == 0i64) { pass false; }
+    pass v.mk.targets[t].is_target;
+};
+
+// --- variables --------------------------------------------------------------------------------------
+
+// The variables of the file and of those that asked for it, the farthest first.
+func:open_scope = int64(Vars->:v, Run->:r, int64:n) never fails {
+    int64:keep = v.locals.count;
+    List<int64>:up = raw list_init::<int64>(4i64);
+    int64:k = r.g.nodes[n].scope;
+    while (k != 0i64) unbounded { drop list_push(@up, k); k = r.g.nodes[k].scope; }     // each was open before the next
+    int64:i = up.count;
+    while (i > 0i64) decreases i { i = i - 1i64; drop push_vars(v, r, up[i], true); }
+    if (r.g.nodes[n].has_vars) { drop push_vars(v, r, n, false); }
+    pass keep;
+};
+
+func:push_vars = NIL(Vars->:v, Run->:r, int64:n, bool:inherited) never fails {
+    if (v.mk.pattern_vars.count > 0i64) { drop pattern_push(v, raw t_copy(raw node_name(v, @r.g, n)), inherited); }
+    int64:t = r.g.nodes[n].target;
+    if (t != 0i64) { drop scope_push(v, v.mk.targets[t].vars.first, inherited); }
+    pass NIL;
+};
+
+// The names of the frame's prerequisites as their files are called. `kind`: 0
+// each once, 1 all, 2 those that are newer, 3 behind the `|`.
+func:needs_text = string(Vars->:v, Run->:r, Frame->:f, int64:kind, bool:all_newer) never fails {
+    Buf:b = raw buf_init();
+    r.g.marks = r.g.marks + 1i64;
+    for (int64:i in f.lo...f.hi) {
+        Need:x = r.needs[i];
+        if (x.node == 0i64) { continue; }
+        if (x.aside || (x.after != (kind == 3i64))) { continue; }
+        if (kind != 1i64) {
+            if (r.g.nodes[x.node].mark == r.g.marks) { continue; }
+            r.g.nodes[x.node].mark = r.g.marks;
+        }
+        if ((kind == 2i64) && (!all_newer)) { if (!(raw makes_due(r, f, x.node))) { continue; } }
+        if (b.len > 0i64) { drop buf_byte(@b, 32u8); }
+        drop buf_str(@b, raw node_path(v, @r.g, x.node));
+    }
+    pass (raw buf_take(@b));
+};
+
+func:push_autos = NIL(Vars->:v, Run->:r, Frame->:f, bool:all_newer) never fails {
+    discard(raw v_push(v, "@", raw t_copy(raw node_path(v, @r.g, f.node))));
+    string:first = "";
+    for (int64:i in f.lo...f.hi) {
+        if ((r.needs[i].node == 0i64) || r.needs[i].after || r.needs[i].aside) { continue; }
+        first = raw t_copy(raw node_path(v, @r.g, r.needs[i].node));
+        break;
+    }
+    if (r.g.nodes[f.node].pattern == (raw OF_DEFAULT())) { first = raw t_copy(raw node_name(v, @r.g, f.node)); }
+    discard(raw v_push(v, "<", first));
+    discard(raw v_push(v, "^", raw needs_text(v, r, f, 0i64, false)));
+    discard(raw v_push(v, "+", raw needs_text(v, r, f, 1i64, false)));
+    discard(raw v_push(v, "?", raw needs_text(v, r, f, 2i64, all_newer)));
+    discard(raw v_push(v, "|", raw needs_text(v, r, f, 3i64, false)));
+    discard(raw v_push(v, "*", raw t_copy(raw m_text(@v.mk, r.g.nodes[f.node].stem))));
+    discard(raw v_push(v, "%", ""));
+    pass NIL;
+};
+
+// `$(@D)` and its like are variables of their own, worked out when they're asked for.
+pub func:autos_ready = NIL(Vars->:v) never fails {
+    string:kinds = "@<^+?|*%";
+    for (int64:i in 0i64...kinds.len) {
+        string:k = raw t_slice(kinds, i, i + 1i64);
+        drop v_set(v, string_concat(k, "D"), string_concat(string_concat("$(patsubst %/,%,$(dir $", k), "))"), Flavor.Recursive, Origin.Automatic);
+        drop v_set(v, string_concat(k, "F"), string_concat(string_concat("$(notdir $", k), ")"), Flavor.Recursive, Origin.Automatic);
+    }
+    pass NIL;
+};
+
+// --- commands -----------------------------------------------------------------------------------------
+
+// A command of plain words needs no shell in between, and `out` gets them. The
+// names that only a shell knows aren't among them. Single quotes and
+// backslashes are taken off as the shell would.
+func:plain_words = bool(string:text, string:shell, string:flags, List<string>->:out) never fails {
+    if (!(raw t_eq(shell, "/bin/sh"))) { pass false; }
+    if (!(raw t_eq(flags, "-c"))) { pass false; }
+    bool:first = true;
+    bool:quoted = false;
+    bool:after = false;
+    bool:word = false;
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    for (int64:i in 0i64..text.len) {
+        uint8:c = 32u8;
+        if (i < text.len) { c = text.ptr[i]; }
+        if (after) {
+            // a character behind a backslash is itself, and a newline there is nothing
+            after = false;
+            if (i == text.len) { pass false; }
+            if (c != 10u8) { drop buf_byte(@b, c); word = true; }
+            continue;
+        }
+        if (quoted) {
+            if (i == text.len) { pass false; }
+            if (c == 39u8) { quoted = false; continue; }
+            drop buf_byte(@b, c);
+            continue;
+        }
+        if (c == 39u8) { quoted = true; word = true; continue; }
+        if (c == 92u8) { after = true; continue; }
+        if ((c == 32u8) || (c == 9u8)) {
+            if (word) { drop l_push(out, raw buf_view(@b)); b.len = 0i64; first = false; }
+            word = false;
+            continue;
+        }
+        drop buf_byte(@b, c);
+        word = true;
+        if ((c >= 97u8) && (c <= 122u8)) { continue; }
+        if ((c >= 65u8) && (c <= 90u8)) { continue; }
+        if ((c >= 43u8) && (c <= 58u8)) { continue; }      // + , - . / digits :
+        if ((c == 95u8) || (c == 37u8) || (c == 64u8) || (c >= 128u8)) { continue; }
+        if ((c == 61u8) && (!first)) { continue; }
+        pass false;
+    }
+    if ((<-out).count == 0i64) { pass false; }
+    string:own = ". : alias bg break case cd command continue eval exec exit export fc fg for getopts hash if jobs login logout read readonly return set shift test times trap type ulimit umask unalias unset until wait while";
+    pass ((raw l_find(raw words_of(own), string_from_bytes((<-out)[0i64].ptr, (<-out)[0i64].len))) < 0i64);
+};
+
+// Runs one command. 0 is well; -N is a signal.
+func:command = int64(Vars->:v, Run->:r, string:text) never fails {
+    if (raw t_eq(text, ":")) { pass 0i64; }      // nothing to run
+    drop v_room(v);
+    string:shell = raw trim(raw expand(v, "$(SHELL)"));
+    if (shell.len == 0i64) { shell = "/bin/sh"; }
+    string:flags = raw trim(raw expand(v, "$(.SHELLFLAGS)"));
+    List<string>:env = raw v_environment(v);
+    if (v.failed) { pass 1i64; }
+    string:path = "";
+    for (int64:i in 0i64...env.count) { if (raw t_starts(raw l_view(env, i), "PATH=")) { path = raw t_slice(raw l_view(env, i), 5i64, env[i].len); } }
+    JobSpec:s = JobSpec{ program: "", argv: raw list_init::<string>(4i64), env: move(env), dir: "",
+                         group: false, one_pipe: false, own_errors: true, own_output: true };
+    if (!(raw plain_words(text, shell, flags, @s.argv))) {
+        s.argv = raw list_init::<string>(4i64);
+        drop l_push(@s.argv, shell);
+        List<string>:more = raw words_of(flags);
+        for (int64:i in 0i64...more.count) { drop l_push(@s.argv, raw l_view(more, i)); }
+        drop l_push(@s.argv, text);
+    }
+    string:word = raw t_copy(raw l_view(s.argv, 0i64));
+    s.program = raw find_program(word, path);
+    if (s.program.len == 0i64) { drop note(v, r, string_concat(word, ": No such file or directory")); pass 127i64; }
+    Started:st = raw job_start(@s);
+    if (st.fault != StartFault.None) { drop v_fail_here(v, "a command couldn't be started"); pass 1i64; }
+    Ended:e = raw job_finish(@st.job, false);
+    drop job_free(@st.job);
+    if (!e.exited) { pass (0i64 - e.code); }
+    pass e.code;
+};
+
+func:signal_name = string(int64:n) never fails {
+    if (n == 1i64)  { pass "Hangup"; }
+    if (n == 2i64)  { pass "Interrupt"; }
+    if (n == 3i64)  { pass "Quit"; }
+    if (n == 4i64)  { pass "Illegal instruction"; }
+    if (n == 6i64)  { pass "Aborted"; }
+    if (n == 7i64)  { pass "Bus error"; }
+    if (n == 8i64)  { pass "Floating point exception"; }
+    if (n == 9i64)  { pass "Killed"; }
+    if (n == 11i64) { pass "Segmentation fault"; }
+    if (n == 13i64) { pass "Broken pipe"; }
+    if (n == 14i64) { pass "Alarm clock"; }
+    if (n == 15i64) { pass "Terminated"; }
+    pass string_concat("Signal ", int_to_string(n));
+};
+
+// The shells for which `.ONESHELL` takes `@`, `-` and `+` off every line.
+func:plain_shell = bool(Vars->:v) never fails {
+    string:n = raw trim(raw expand(v, "$(notdir $(SHELL))"));
+    pass ((raw l_find(raw words_of("sh bash dash ksh rksh zsh ash"), n)) >= 0i64);
+};
+
+struct:Command = { string:text; int64:line; bool:always; };
+
+func:calls_make = bool(string:s) never fails {
+    if ((raw t_search(s, "$(MAKE)", 0i64)) >= 0i64) { pass true; }
+    pass ((raw t_search(s, "${MAKE}", 0i64)) >= 0i64);
+};
+
+// All of a recipe is expanded before any of it runs.
+func:commands_of = List<Command>(Vars->:v, MkRecipe->:rec) never fails {
+    List<Command>:todo = raw list_init::<Command>(4i64);
+    bool:one = raw is_there(v, ".ONESHELL");
+    int64:l = rec.lines.first;
+    int64:line = v.line;
+    int64:file = v.file_no;
+    string:name = raw t_copy(string_from_bytes(v.file.ptr, v.file.len));
+    v.file_no = rec.file;
+    if (rec.file != 0i64) { v.file = raw t_copy(raw l_view(v.files, rec.file)); }
+    while (l != 0i64) unbounded {     // to the end of the chain
+        RecipeLine:x = v.mk.lines[l];
+        v.line = x.line;
+        string:raw_ = raw t_copy(raw m_text(@v.mk, x.text));
+        bool:make = raw calls_make(raw_);
+        string:s = raw expand(v, raw shell_text(raw_, rec.prefix));
+        if (v.failed) { pass todo; }
+        if (one && (todo.count > 0i64)) {
+            string:before = string_concat(string_from_bytes(todo[0i64].text.ptr, todo[0i64].text.len), "\n");
+            if (raw plain_shell(v)) { s = raw t_slice(s, (raw marks_of(s)).at, s.len); }
+            todo[0i64].text = string_concat(before, s);
+            if (make) { todo[0i64].always = true; }
+        } else {
+            // a newline that a variable brought begins a command of its own
+            int64:at = 0i64;
+            while (at <= s.len) decreases (s.len - at) + 1i64 {
+                int64:e = s.len;
+                if (!one) { e = raw line_end(s, at); }
+                drop list_push(@todo, Command{ text: raw t_slice(s, at, e), line: x.line, always: make });
+                at = e + 1i64;
+            }
+        }
+        l = x.next;
+    }
+    v.line = line;
+    v.file_no = file;
+    v.file = raw t_copy(name);
+    pass todo;
+};
+
+// Where a line of a recipe stands: `FILE:LINE`, or `<builtin>`.
+func:place_of = string(Vars->:v, int64:file, int64:line) never fails {
+    if (line == 0i64) { pass "<builtin>"; }
+    pass string_concat(string_concat(raw l_view(v.files, file), ":"), int_to_string(line));
+};
+
+// `-t`: the file gets the time that it has now, and it's made if it's missing.
+func:touch = NIL(Vars->:v, Run->:r, string:name) never fails {
+    if (!r.quiet) { drop print(v, string_concat(string_concat("touch ", name), "\n")); }
+    r.commands = r.commands + 1i64;
+    if (!(raw sx_touch(name))) {
+        string:none = raw sx_put_file(name, "", false);
+        if (none.len > 0i64) { drop line_err(v, none); }
+    }
+    pass NIL;
+};
+
+// Runs the recipe of the open target.
+func:run_recipe = bool(Vars->:v, Run->:r, int64:n, int64:recipe) never fails {
+    MkRecipe:rec = v.mk.recipes[recipe];
+    StrId:id = r.g.nodes[n].name;
+    string:name = raw t_copy(raw node_path(v, @r.g, n));
+    bool:quiet = (r.quiet || (raw listed(v, ".SILENT", id)));
+    bool:keep_on = (r.ignore || (raw listed(v, ".IGNORE", id)));
+    List<Command>:todo = raw commands_of(v, @rec);
+    if (v.failed) { pass false; }
+    bool:others = (todo.count == 0i64);
+    bool:always = false;
+    for (int64:i in 0i64...todo.count) {
+        string:whole = string_from_bytes(todo[i].text.ptr, todo[i].text.len);
+        Marks:m = raw marks_of(whole);
+        string:text = raw t_slice(whole, m.at, whole.len);
+        bool:must = (m.always || todo[i].always);
+        if (must) { always = true; } else { others = true; }
+        if (text.len == 0i64) { continue; }
+        if (r.question && (!must)) { r.due = true; r.stop = true; pass true; }
+        if (r.touch && (!must)) { continue; }
+        if (r.just_print || (!(quiet || m.quiet))) { drop print(v, string_concat(text, "\n")); }
+        r.commands = r.commands + 1i64;
+        if (r.just_print && (!must)) { continue; }
+        int64:code = raw command(v, r, text);
+        if (v.failed) { pass false; }
+        if (code == 0i64) { continue; }
+        if (r.question) { r.due = true; r.stop = true; pass true; }
+        bool:go_on = (keep_on || m.keep_on);
+        if (go_on && r.quiet) { continue; }
+        if (r.may_miss && (!go_on)) { pass false; }
+        string:how = string_concat("Error ", int_to_string(code));
+        if (code < 0i64) { how = raw signal_name(0i64 - code); }
+        string:s = string_concat(string_concat(raw place_of(v, rec.file, todo[i].line), ": "), string_concat(string_concat(name, "] "), how));
+        if (go_on) { drop tell(v, r, string_concat(string_concat("[", s), " (ignored)")); continue; }
+        drop tell(v, r, string_concat("*** [", s));
+        pass false;
+    }
+    r.in_earnest = (always && (!others));
+    if (r.touch && (others || (!always)) && (!r.g.nodes[n].phony)) { drop touch(v, r, name); }
+    pass true;
+};
+
+// --- when is a target due -------------------------------------------------------------------------------
+
+pub func:OF_DEFAULT = int64() never fails { pass (0i64 - 2i64); };
+
+// Does this prerequisite make the frame's target due?
+func:makes_due = bool(Run->:r, Frame->:f, int64:c) never fails {
+    if (r.always && (f.force || (f.age != Age.Missing))) { pass true; }
+    if (r.g.nodes[c].age == Age.Missing) {
+        // one that's made only on the way, and that nothing newer stands behind
+        pass (!(r.g.nodes[c].middle && (r.g.nodes[c].stage == Stage.New)));
+    }
+    pass (raw newer(@r.g.nodes[c], f.age, f.sec, f.nsec));
+};
+
+// The files that one run of the recipe makes together with this one.
+func:peers = List<int64>(Vars->:v, Run->:r, Frame->:f) never fails {
+    List<int64>:out = raw list_init::<int64>(2i64);
+    int64:p = r.g.nodes[f.node].pattern;
+    if (p >= 0i64) {
+        string:stem = raw t_copy(raw m_text(@v.mk, r.g.nodes[f.node].stem));
+        string:dir = raw t_slice(stem, 0i64, r.g.nodes[f.node].dir);
+        string:rest = raw t_slice(stem, r.g.nodes[f.node].dir, stem.len);
+        int64:t = v.mk.patterns[p].targets.first;
+        while (t != 0i64) unbounded {     // to the end of the chain
+            int64:o = raw node_of(v, @r.g, raw put_stem(raw t_copy(raw m_text(@v.mk, v.mk.deps[t].name)), dir, rest));
+            if (o != f.node) { drop list_push(@out, o); }
+            if (t == v.mk.patterns[p].targets.last) { break; }
+            t = v.mk.deps[t].next;
+        }
+        pass out;
+    }
+    if (f.entry == 0i64) { pass out; }
+    int64:g = v.mk.targets[f.entry].group;
+    if (g == 0i64) { pass out; }
+    int64:k = v.mk.groups[g].first;
+    while (k != 0i64) unbounded {     // to the end of the chain
+        int64:o = raw node_of(v, @r.g, raw t_copy(raw m_text(@v.mk, v.mk.deps[k].name)));
+        if (o != f.node) { drop list_push(@out, o); }
+        if (k == v.mk.groups[g].last) { break; }
+        k = v.mk.deps[k].next;
+    }
+    pass out;
+};
+
+// A group is as old as its oldest file.
+func:group_age = NIL(Vars->:v, Run->:r, Frame->:f) never fails {
+    if (f.entry == 0i64) { pass NIL; }
+    if (v.mk.targets[f.entry].group == 0i64) { pass NIL; }
+    List<int64>:others = raw peers(v, r, f);
+    for (int64:i in 0i64...others.count) {
+        int64:o = others[i];
+        drop look(v, @r.g, o);
+        if (r.g.nodes[o].age == Age.Missing) { f.age = Age.Missing; pass NIL; }
+        if ((f.age == Age.Real) && (r.g.nodes[o].age == Age.Real)) {
+            if (!(raw newer(@r.g.nodes[o], f.age, f.sec, f.nsec))) { f.sec = r.g.nodes[o].sec; f.nsec = r.g.nodes[o].nsec; }
+        }
+    }
+    pass NIL;
+};
+
+// --- the way down ------------------------------------------------------------------------------------------
+
+func:no_rule = NIL(Vars->:v, Run->:r, int64:n) never fails {
+    r.g.nodes[n].stage = Stage.Failed;
+    r.failed = true;
+    if (!r.keep_going) { r.stop = true; }
+    if (r.may_miss) { pass NIL; }
+    string:s = string_concat(string_concat("*** No rule to make target '", raw node_name(v, @r.g, n)), "'");
+    if (r.open.count > 0i64) {
+        s = string_concat(string_concat(string_concat(s, ", needed by '"), raw node_name(v, @r.g, r.open[r.open.count - 1i64].node)), "'");
+    }
+    s = string_concat(s, ".");
+    if (!r.keep_going) { s = string_concat(s, "  Stop."); }
+    drop tell(v, r, s);
+    pass NIL;
+};
+
+func:was_cut = bool(Run->:r, int64:by, int64:n) never fails {
+    for (int64:i in 0i64...r.cuts.count) { if ((r.cuts[i].by == by) && (r.cuts[i].node == n)) { pass true; } }
+    pass false;
+};
+
+// Puts what the entry needs behind the other open targets' lists.
+func:load_needs = NIL(Vars->:v, Run->:r, Frame->:f) never fails {
+    f.lo = r.needs.count;
+    f.at = 0i64;
+    int64:n = f.node;
+    Needs:so = raw needs_none();
+    string:name = raw t_copy(raw node_name(v, @r.g, n));
+    string:stem = raw t_copy(raw m_text(@v.mk, r.g.nodes[n].stem));
+    int64:keep = raw open_scope(v, r, n);
+    int64:p = r.g.nodes[n].pattern;
+    if (p >= 0i64) {
+        drop needs_add(v, @so, v.mk.patterns[p].deps, true, name, raw t_slice(stem, 0i64, r.g.nodes[n].dir), raw t_slice(stem, r.g.nodes[n].dir, stem.len), stem);
+    }
+    if (f.entry != 0i64) { drop needs_add(v, @so, v.mk.targets[f.entry].deps, false, name, "", "", stem); }
+    drop v_pop(v, keep);
+    for (int64:i in 0i64...so.names.count) {
+        string:one = raw l_view(so.names, i);
+        if (raw t_eq(one, ".WAIT")) { continue; }
+        int64:c = raw node_of(v, @r.g, one);
+        if (raw was_cut(r, n, c)) { continue; }
+        drop list_push(@r.needs, Need{ node: c, after: so.after[i], aside: false });
+    }
+    // what the others of its group need counts for it too
+    if (f.entry != 0i64) {
+        if (v.mk.targets[f.entry].group != 0i64) {
+            List<int64>:others = raw peers(v, r, f);
+            for (int64:i in 0i64...others.count) {
+                int64:t = r.g.nodes[others[i]].target;
+                if (t == 0i64) { continue; }
+                Needs:more = raw needs_none();
+                string:peer = raw t_copy(raw node_name(v, @r.g, others[i]));
+                drop needs_add(v, @more, v.mk.targets[t].deps, false, peer, "", "", "");
+                for (int64:k in 0i64...more.names.count) {
+                    string:one = raw l_view(more.names, k);
+                    if (raw t_eq(one, ".WAIT")) { continue; }
+                    if ((raw l_find(raw l_copy(so.names), one)) >= 0i64) { continue; }
+                    int64:c = raw node_of(v, @r.g, one);
+                    if (raw was_cut(r, n, c)) { continue; }
+                    drop list_push(@r.needs, Need{ node: c, after: more.after[k], aside: true });
+                }
+            }
+        }
+    }
+    f.hi = r.needs.count;
+    pass NIL;
+};
+
+// Begins with a file. What needs no work is settled at once.
+func:enter = NIL(Vars->:v, Run->:r, int64:n, bool:force, Frame->:asker) never fails {
+    int64:up = 0i64;
+    if (r.open.count > 0i64) { up = r.open[r.open.count - 1i64].node; }
+    drop look(v, @r.g, n);
+    if ((up != 0i64) && (r.g.nodes[n].scope == 0i64)) {
+        if (r.g.nodes[up].has_vars) { r.g.nodes[n].scope = up; } else { r.g.nodes[n].scope = r.g.nodes[up].scope; }
+    }
+    if (!r.g.nodes[n].searched) {
+        int64:t = r.g.nodes[n].target;
+        if (t != 0i64) { if (v.mk.targets[t].vars.first != 0i64) { r.g.nodes[n].has_vars = true; } }
+        if ((!r.g.nodes[n].has_vars) && (v.mk.pattern_vars.count > 0i64)) {
+            bool:some = raw pattern_gives(v, raw t_copy(raw node_name(v, @r.g, n)));
+            r.g.nodes[n].has_vars = some;
+        }
+    }
+    drop settle_rule(v, @r.g, n);
+    if (v.failed) { r.stop = true; pass NIL; }
+    if (r.g.nodes[n].age == Age.Oldest) { r.g.nodes[n].stage = Stage.Done; pass NIL; }
+    int64:t = r.g.nodes[n].target;
+    int64:entry = 0i64;
+    if (t != 0i64) { if (v.mk.targets[t].is_target) { entry = t; } }
+    if ((r.g.nodes[n].recipe == 0i64) && (entry == 0i64)) {
+        if (!r.g.nodes[n].phony) {
+            int64:d = raw m_find(@v.mk, ".DEFAULT");
+            int64:recipe = 0i64;
+            if (d != 0i64) { recipe = v.mk.targets[d].recipe; }
+            if ((recipe == 0i64) && (r.g.nodes[n].age != Age.Missing)) { r.g.nodes[n].stage = Stage.Done; pass NIL; }
+            if ((recipe == 0i64) && r.g.nodes[n].middle && (!force)) { pass NIL; }      // nobody needs it so far
+            if (recipe == 0i64) { drop no_rule(v, r, n); pass NIL; }
+            r.g.nodes[n].recipe = recipe;
+            r.g.nodes[n].pattern = raw OF_DEFAULT();
+            r.g.nodes[n].stem = raw str_none();
+        }
+    }
+    Node:x = r.g.nodes[n];
+    Frame:f = Frame{ node: n, entry: entry, lo: 0i64, hi: 0i64, at: 0i64, second: false, force: force, age: x.age, sec: x.sec, nsec: x.nsec,
+                     failed: false, did: false };
+    if (x.middle && (x.age == Age.Missing) && (!force)) { f.age = asker.age; f.sec = asker.sec; f.nsec = asker.nsec; }
+    r.g.nodes[n].stage = Stage.Open;
+    drop load_needs(v, r, @f);
+    if (v.failed) { r.stop = true; pass NIL; }
+    drop group_age(v, r, @f);
+    drop list_push(@r.open, f);
+    pass NIL;
+};
+
+func:leave = NIL(Run->:r, Stage:s) never fails {
+    Frame:f = raw list_pop(@r.open);
+    r.g.nodes[f.node].stage = s;
+    while (r.needs.count > f.lo) decreases r.needs.count - f.lo { discard(raw list_pop(@r.needs)); }
+    if (r.open.count > 0i64) {
+        int64:up = r.open.count - 1i64;
+        r.open[up].at = r.open[up].at + 1i64;
+        if (s == Stage.Failed) { r.open[up].failed = true; }
+    }
+    pass NIL;
+};
+
+// A half-made file goes when `.DELETE_ON_ERROR` stands in the Makefile.
+func:drop_half_made = NIL(Vars->:v, Run->:r, int64:n, bool:mine, string:of_) never fails {
+    if (r.g.nodes[n].phony) { pass NIL; }
+    Node:was = r.g.nodes[n];
+    if ((raw said_of(@r.g, was.name)).precious) { pass NIL; }
+    drop look_again(v, @r.g, n);
+    Node:now = r.g.nodes[n];
+    if (now.age != Age.Real) { pass NIL; }
+    if ((was.age == Age.Real) && (was.sec == now.sec) && (was.nsec == now.nsec)) { pass NIL; }
+    string:path = raw t_copy(raw node_path(v, @r.g, n));
+    string:s = "*** ";
+    if (!mine) { s = string_concat(string_concat("*** [", of_), "] "); }
+    drop tell(v, r, string_concat(string_concat(string_concat(s, "Deleting file '"), path), "'"));
+    discard(raw sx_unlink(path));
+    r.g.nodes[n].age = Age.Missing;
+    pass NIL;
+};
+
+// The time of a file whose recipe ran, or would have.
+func:after_run = NIL(Vars->:v, Run->:r, int64:n) never fails {
+    if (r.g.nodes[n].phony) { r.g.nodes[n].age = Age.Missing; pass NIL; }
+    bool:was_missing = (r.g.nodes[n].age == Age.Missing);
+    if (r.just_print && (!r.in_earnest)) { r.g.nodes[n].age = Age.Newest; } else { drop look_again(v, @r.g, n); }
+    if (was_missing && r.g.nodes[n].passing && (!r.touch) && (r.g.nodes[n].age != Age.Missing)) { drop list_push(@r.passing, n); }
+    pass NIL;
+};
+
+func:changed = bool(Node->:was, Node->:now) never fails {
+    if (now.age != Age.Real) { pass false; }
+    pass ((was.age != Age.Real) || (was.sec != now.sec) || (was.nsec != now.nsec));
+};
+
+// Goes round once more when files between are missing: now they're needed after all.
+func:go_between = bool(Run->:r, int64:top) never fails {
+    Frame:f = r.open[top];
+    r.open[top].second = true;
+    for (int64:i in f.lo...f.hi) {
+        int64:c = r.needs[i].node;
+        if (c == 0i64) { continue; }
+        if ((r.g.nodes[c].stage == Stage.New) && (r.g.nodes[c].age == Age.Missing)) { r.open[top].at = 0i64; pass true; }
+    }
+    pass false;
+};
+
+// A pattern with several targets makes them all in one go, or it's told.
+func:tell_peer = NIL(Vars->:v, Run->:r, int64:n, int64:o, int64:recipe) never fails {
+    if ((r.g.nodes[n].pattern < 0i64) || (r.g.nodes[o].age != Age.Missing)) { pass NIL; }
+    MkRecipe:rec = v.mk.recipes[recipe];
+    string:s = string_concat(raw place_of(v, rec.file, v.mk.lines[rec.lines.first].line), ": warning: pattern recipe did not update peer target '");
+    drop line_err(v, string_concat(string_concat(s, raw node_name(v, @r.g, o)), "'."));
+    pass NIL;
+};
+
+// All that the open target needs is there: it's made if it's due.
+func:finish = NIL(Vars->:v, Run->:r) never fails {
+    int64:top = r.open.count - 1i64;
+    Frame:f = r.open[top];
+    int64:n = f.node;
+    if (f.failed) {
+        // with -k the files between are made all the same
+        if ((!f.second) && r.keep_going) { if (raw go_between(r, top)) { pass NIL; } }
+        r.below = true;
+        drop leave(r, Stage.Failed);
+        pass NIL;
+    }
+    int64:recipe = r.g.nodes[n].recipe;
+    bool:twice = false;
+    if (f.entry != 0i64) { twice = v.mk.targets[f.entry].twice; if (twice && (r.g.nodes[n].pattern < 0i64)) { recipe = v.mk.targets[f.entry].recipe; } }
+    // a file between that nobody needs so far
+    bool:idle = (r.g.nodes[n].middle && (r.g.nodes[n].age == Age.Missing) && (!f.force));
+    bool:gone = (((f.age == Age.Missing) && (!idle)) || r.g.nodes[n].phony);
+    bool:due = (gone || (twice && (f.lo == f.hi)) || (r.always && (!idle)));
+    for (int64:i in f.lo...f.hi) {
+        if (due) { break; }
+        if ((r.needs[i].node == 0i64) || r.needs[i].after) { continue; }
+        due = raw makes_due(r, @f, r.needs[i].node);
+    }
+    if (due && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }
+    if (due) {
+        if (recipe != 0i64) {
+            int64:keep = raw open_scope(v, r, n);
+            drop make_it_here(v, @r.g, n);
+            Node:was = r.g.nodes[n];
+            drop push_autos(v, r, @f, gone || (f.force && r.g.nodes[n].middle));
+            List<int64>:others = raw peers(v, r, @f);
+            for (int64:i in 0i64...others.count) { drop look(v, @r.g, others[i]); }
+            bool:well = raw run_recipe(v, r, n, recipe);
+            drop v_pop(v, keep);
+            if (v.failed) { r.stop = true; pass NIL; }
+            if (!well) {
+                r.failed = true;
+                if (!r.keep_going) { r.stop = true; }
+                if (raw is_there(v, ".DELETE_ON_ERROR")) {
+                    drop drop_half_made(v, r, n, true, "");
+                    string:of_ = raw t_copy(raw node_name(v, @r.g, n));
+                    for (int64:i in 0i64...others.count) { drop drop_half_made(v, r, others[i], false, of_); }
+                } else { drop after_run(v, r, n); }
+                bool:some = raw changed(@was, @r.g.nodes[n]);
+                for (int64:i in 0i64...others.count) {
+                    r.g.nodes[others[i]].stage = Stage.Failed;
+                    if (some) { drop look_again(v, @r.g, others[i]); drop tell_peer(v, r, n, others[i], recipe); }
+                }
+                drop leave(r, Stage.Failed);
+                pass NIL;
+            }
+            if (r.stop) { pass NIL; }
+            drop after_run(v, r, n);
+            for (int64:i in 0i64...others.count) {
+                if (r.touch) { break; }     // only the file itself was touched
+                int64:o = others[i];
+                drop after_run(v, r, o);
+                r.g.nodes[o].stage = Stage.Done;
+                r.g.nodes[o].searched = true;
+                if (r.g.nodes[n].pattern < 0i64) { r.g.nodes[o].recipe = recipe; }
+                if (raw changed(@was, @r.g.nodes[n])) { drop tell_peer(v, r, n, o, recipe); }
+            }
+        }
+    }
+    if (due) { r.open[top].did = true; }
+    // the next of the `::` rules
+    if (twice) {
+        int64:next = v.mk.targets[f.entry].next_twice;
+        if (next != 0i64) {
+            while (r.needs.count > f.lo) decreases r.needs.count - f.lo { discard(raw list_pop(@r.needs)); }
+            f = r.open[top];
+            f.entry = next;
+            f.second = false;
+            // a time that the file had counts for all rules; one that it didn't have, until a rule made it
+            if (f.age == Age.Missing) { f.age = r.g.nodes[n].age; f.sec = r.g.nodes[n].sec; f.nsec = r.g.nodes[n].nsec; }
+            drop load_needs(v, r, @f);
+            r.open[top] = f;
+            if (v.failed) { r.stop = true; }
+            pass NIL;
+        }
+        due = r.open[top].did;
+    }
+    if (idle && (!due)) { drop leave(r, Stage.New); pass NIL; }
+    drop leave(r, Stage.Done);
+    pass NIL;
+};
+
+func:circle = NIL(Vars->:v, Run->:r, int64:by, int64:n) never fails {
+    drop list_push(@r.cuts, Cut{ by: by, node: n });
+    string:s = string_concat(string_concat("Circular ", raw node_name(v, @r.g, by)), string_concat(" <- ", raw node_name(v, @r.g, n)));
+    drop note(v, r, string_concat(s, " dependency dropped."));
+    pass NIL;
+};
+
+// Brings one file up to date, with all that it needs.
+pub func:bring = Ran(Vars->:v, Run->:r, string:name) never fails {
+    int64:n = raw node_of(v, @r.g, name);
+    if (r.g.nodes[n].stage == Stage.Done) { pass Ran.Fresh; }
+    if (r.g.nodes[n].stage == Stage.Failed) { pass Ran.Failed; }
+    int64:before = r.commands;
+    r.below = false;
+    Frame:none = Frame{ node: 0i64, entry: 0i64, lo: 0i64, hi: 0i64, at: 0i64, second: false, force: true, age: Age.Missing, sec: 0i64, nsec: 0i64, failed: false, did: false };
+    drop enter(v, r, n, true, @none);
+    // each round opens a file, closes one, or goes on to the next that the innermost needs
+    while ((r.open.count > 0i64) && (!r.stop)) unbounded {
+        int64:top = r.open.count - 1i64;
+        Frame:f = r.open[top];
+        if (f.at >= (f.hi - f.lo)) { drop finish(v, r); continue; }
+        int64:which = f.lo + f.at;
+        int64:c = r.needs[which].node;
+        Stage:s = Stage.Done;
+        if (c != 0i64) { s = r.g.nodes[c].stage; }
+        if (s == Stage.Failed) { r.open[top].failed = true; }
+        if (s == Stage.Open) { drop circle(v, r, f.node, c); r.needs[which].node = 0i64; }
+        if (s != Stage.New) { r.open[top].at = f.at + 1i64; continue; }
+        // a file between isn't made before all others were looked at
+        bool:force = (f.second || (f.age == Age.Missing) || r.g.nodes[f.node].phony || r.always);
+        if (r.g.nodes[c].middle && (!f.second)) { force = false; }
+        drop enter(v, r, c, force, @f);
+        // settled without being opened
+        if ((r.open.count - 1i64) == top) { if (r.g.nodes[c].stage == Stage.Failed) { r.open[top].failed = true; } r.open[top].at = f.at + 1i64; }
+    }
+    while (r.open.count > 0i64) decreases r.open.count { discard(raw list_pop(@r.open)); }
+    while (r.needs.count > 0i64) decreases r.needs.count { discard(raw list_pop(@r.needs)); }
+    if (r.stop && r.failed) { pass Ran.Failed; }
+    if (r.g.nodes[n].stage == Stage.Failed) { pass Ran.Failed; }
+    if (r.commands > before) { pass Ran.Made; }
+    pass Ran.Fresh;
+};
+
+// The command line's goals, and what GNU Make says of each. True: all is well.
+pub func:run_goals = bool(Vars->:v, Run->:r, List<string>:goals) never fails {
+    bool:well = true;
+    for (int64:i in 0i64...goals.count) {
+        string:name = raw t_copy(raw l_view(goals, i));
+        int64:n = raw node_of(v, @r.g, name);
+        bool:known = (r.g.nodes[n].stage == Stage.Failed);
+        Ran:m = raw bring(v, r, name);
+        if (v.failed) { break; }
+        if (r.stop && (!r.failed)) { r.stop = false; continue; }      // -q has its answer, and the next goal may still fail
+        if (m == Ran.Failed) {
+            well = false;
+            if (r.stop) { break; }
+            // what failed was something that it needs
+            if (r.below && (!known) && (!r.question) && (!r.just_print)) { drop tell(v, r, string_concat(string_concat("Target '", name), "' not remade because of errors.")); }
+            continue;
+        }
+        if ((m != Ran.Fresh) || r.quiet || r.question) { continue; }
+        string:p = string_from_bytes(r.program.ptr, r.program.len);
+        if ((r.g.nodes[n].recipe != 0i64) && (!r.g.nodes[n].phony)) { drop print(v, string_concat(string_concat(p, string_concat(": '", name)), "' is up to date.\n")); }
+        else { drop print(v, string_concat(string_concat(p, string_concat(": Nothing to be done for '", name)), "'.\n")); }
+    }
+    pass well;
+};
+
+// Files that were only made on the way go at the end.
+pub func:clear_passing = NIL(Vars->:v, Run->:r) never fails {
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    for (int64:i in 0i64...r.passing.count) {
+        string:path = raw t_copy(raw node_path(v, @r.g, r.passing[i]));
+        if (!r.just_print) { if (!(raw sx_unlink(path))) { continue; } }
+        drop buf_byte(@b, 32u8);
+        drop buf_str(@b, path);
+    }
+    if ((b.len > 0i64) && (!r.quiet)) { drop print(v, string_concat(string_concat("rm", raw buf_view(@b)), "\n")); }
+    pass NIL;
+};

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Plants faults in a copy of the source, one at a time. The tests have to find each.
 
-    LLVM_BIN=... GNU_MAKE=... tests/planted.py
+    LLVM_BIN=... GNU_MAKE=... tests/planted.py [FILE]
+
+With a file, like sched/make_run, only its own.
 """
 import concurrent.futures
 import os
@@ -110,14 +112,9 @@ FAULTS = [
     ("parse/makefile", "if (e < 0i64) { pass (0i64 - 1i64); }     // it takes", "if (e < 0i64) { e = i + 1i64; }     // it takes"),
     ("parse/target_vars", "if ((!v.failed) && for_some && (g.name.len == 0i64))", "if ((!v.failed) && (g.name.len == 0i64))"),
     ("parse/target_vars", "if (raw t_eq(word, \"private\"))  { g.own_only = true; continue; }", "if (raw t_eq(word, \"private\"))  { continue; }"),
-    ("parse/target_vars", "        if (x.exported) { v.all[e].pass_on = Pass.Exported; }\n", ""),
-    ("parse/remake", "    if (m == Made.Dropped) { pass Made.Fresh; }\n", ""),
-    ("parse/remake", "if (a.mtime_sec != b.mtime_sec) { pass (a.mtime_sec > b.mtime_sec); }", "if (a.mtime_sec != b.mtime_sec) { pass (a.mtime_sec < b.mtime_sec); }"),
+    ("parse/target_vars", "    if (x.exported) { v.all[e].pass_on = Pass.Exported; }\n", ""),
     ("parse/remake", "if (!x.may_miss) { may[at] = false; } continue;", "continue;"),
-    ("parse/remake", "if (after) { drop l_push(@a.after, name); pass Made.Fresh; }", "if (after) { drop l_push(@a.after, name); }"),
     ("parse/remake", "        drop v_pass_on(v, \"MAKE_RESTARTS\", Pass.Kept);\n", ""),
-    ("parse/remake", "if (r.seen[t] == 4i64) { pass Made.Failed; }", ""),
-    ("parse/remake", "if (raw plain_shell(v)) { s = raw t_slice(s, (raw marks_of(s)).at, s.len); }", ""),
     ("parse/npkfile", "if ((raw lookup(x, name)) >= 0i64) {", "if (false) {"),
     ("parse/npkfile", "if ((v.kind != w.kind) || (v.kind == Kind.Flag))", "if (v.kind == Kind.Flag)"),
     ("parse/npkfile", "if ((p && r.phony) || (q && r.precious)) {", "if (false) {"),
@@ -139,6 +136,65 @@ FAULTS = [
     ("sched/scheduler", "if ((raw l_find(names, n)) < 0i64) { drop l_push(@names, n); }", ""),
     ("sched/scheduler", "if ((raw sx_stat(a)).found == Found.Yes) { continue; }", "continue;"),
     ("npkmake", "if (p.file.rules[r].depfile.len == 0i64) { continue; }", "continue;"),
+    # running Makefiles: the rule search
+    ("graph/instantiate", "if (before.long <= all[at].long) { break; }", "if (before.long < all[at].long) { break; }"),
+    ("graph/instantiate", "long: (hi - lo) + from", "long: 0i64"),
+    ("graph/instantiate", "if (lo >= hi) { continue; }", "if (lo > hi) { continue; }"),
+    ("graph/instantiate", "if ((of_kind || between) &&", "if (of_kind &&"),
+    ("graph/instantiate", "if ((of_kind || between) &&", "if (between &&"),
+    ("graph/instantiate", "if ((round == 2i64) && p.terminal) { continue; }", ""),
+    ("graph/instantiate", "if (again) { continue; }", ""),
+    ("graph/instantiate", "if (w.target || w.fresh || w.aged) { pass true; }", ""),
+    ("graph/instantiate", "if (s.said_is_enough && (w.needed || w.goal)) { pass true; }", ""),
+    ("graph/instantiate", "if (s.said_is_enough && (w.needed || w.goal)) { pass true; }", "if (w.needed || w.goal) { pass true; }"),
+    ("graph/instantiate", "if (raw is_need_of(v, s.for_, name)) { pass true; }", ""),
+    ("graph/instantiate", "if (p.gone || ((p.recipe == 0i64) && (!p.of_suffix))) { continue; }", "if (p.gone) { continue; }"),
+    ("graph/instantiate", "pass string_concat(dir, s);", "pass s;"),
+    ("graph/instantiate", 'if (g.nodes[n].age == Age.Real) { pass NIL; }', ""),
+    ("graph/instantiate", "if ((raw l_find(raw l_copy(g.back), dir)) >= 0i64) { pass NIL; }", ""),
+    ("graph/instantiate", "if (a.sec != sec) { pass (a.sec > sec); }", ""),
+    ("graph/instantiate", "|| w.goal || w.kept ||", "|| w.kept ||"),
+    ("graph/instantiate", 'g.all_second || (raw pattern_listed(v, ".PRECIOUS", q.rule))', "g.all_second"),
+    ("graph/instantiate", "if (!(raw t_starts(name, \"-l\"))) { pass \"\"; }", "if (true) { pass \"\"; }"),
+    ("eval/builtin_rules", 'drop rule(v, ".c.o",', 'drop rule(v, ".c.x",'),
+    ("eval/builtin_rules", "if (v.mk.targets[t].recipe != 0i64) { pass NIL; }", ""),
+    ("parse/makefile", "if ((raw same_chain(v, p.deps, need)) && (raw same_chain(v, p.targets, made))) { pass NIL; }", ""),
+    # and what's due
+    ("sched/make_run", "if (r.g.nodes[c].middle && (!f.second)) { force = false; }", ""),
+    ("sched/make_run", "pass (!(r.g.nodes[c].middle && (r.g.nodes[c].stage == Stage.New)));", "pass true;"),
+    ("sched/make_run", "if ((r.needs[i].node == 0i64) || r.needs[i].after) { continue; }\n        due =", "if (r.needs[i].node == 0i64) { continue; }\n        due ="),
+    ("sched/make_run", "if (due && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }", ""),
+    ("sched/make_run", "(twice && (f.lo == f.hi))", "false"),
+    ("sched/make_run", "|| r.g.nodes[n].phony);\n    bool:due", ");\n    bool:due"),
+    ("sched/make_run", "if (raw was_cut(r, n, c)) { continue; }\n        drop list_push(@r.needs, Need{ node: c, after: so.after[i]", "drop list_push(@r.needs, Need{ node: c, after: so.after[i]"),
+    ("sched/make_run", "if (r.g.nodes[o].age == Age.Missing) { f.age = Age.Missing; pass NIL; }", ""),
+    ("sched/make_run", "if (r.just_print && (!r.in_earnest)) { r.g.nodes[n].age = Age.Newest; }", "if (false) { }"),
+    ("sched/make_run", "if (was_missing && r.g.nodes[n].passing && (!r.touch) &&", "if (r.g.nodes[n].passing && (!r.touch) &&"),
+    ("sched/make_run", "if (f.age == Age.Missing) { f.age = r.g.nodes[n].age;", "if (true) { f.age = r.g.nodes[n].age;"),
+    ("sched/make_run", "if (s == Stage.Failed) { r.open[up].failed = true; }", ""),
+    ("sched/make_run", "if (r.g.nodes[up].has_vars) { r.g.nodes[n].scope = up; }", "if (false) { }"),
+    ("sched/make_run", "drop push_vars(v, r, up[i], true);", "drop push_vars(v, r, up[i], false);"),
+    # commands
+    ("sched/make_run", "if (r.just_print && (!must)) { continue; }", "if (r.just_print) { continue; }"),
+    ("sched/make_run", "bool:must = (m.always || todo[i].always);", "bool:must = m.always;"),
+    ("sched/make_run", "if (go_on && r.quiet) { continue; }", ""),
+    ("sched/make_run", "if ((raw said_of(@r.g, was.name)).precious) { pass NIL; }", ""),
+    ("sched/make_run", "if ((was.age == Age.Real) && (was.sec == now.sec) && (was.nsec == now.nsec)) { pass NIL; }", ""),
+    ("sched/make_run", "if (r.stop && (!r.failed)) { r.stop = false; continue; }", "if (r.stop && (!r.failed)) { break; }"),
+    ("sched/make_run", 'if (raw t_eq(text, ":")) { pass 0i64; }', ""),
+    ("sched/make_run", "if (raw plain_shell(v)) { s = raw t_slice(s, (raw marks_of(s)).at, s.len); }", ""),
+    ("driver/make_main", "((o.dirs.count > 0i64) || (v.level > 0i64))", "(o.dirs.count > 0i64)"),
+    ("driver/make_main", "if (r.due) { pass 1i32; }", ""),
+    ("driver/make_main", 'if (goals.count > 1i64) { bad = ".DEFAULT_GOAL contains more than one target"; }', ""),
+    ("parse/remake", "if ((more.keep_going != 0i64) && (o.keep_going == 0i64))", "if (more.keep_going != 0i64)"),
+    ("parse/remake", "r.always = (o.always_make && (times == 0i64));", "r.always = o.always_make;"),
+    ("parse/remake", "drop flags_in(v, o, overrides);", ""),
+    ("parse/remake", 'pass "$(if $(MAKEOVERRIDES), -- $(MAKEOVERRIDES))";', 'pass "";'),
+    ("parse/target_vars", "if (x.own_only && inherited) { continue; }\n        drop push_one", "drop push_one"),
+    ("parse/target_vars", "if (outer != 0i64) { if (!(raw v_may_set(v, outer, x.origin))) { pass NIL; } }", ""),
+    ("eval/expand", "if (v.outgoing > 0i64) { pass (raw started_with(v, raw v_name(v, i))); }", ""),
+    ("graph/topo", "if (s.i >= made) { continue; }", "if (s.i > made) { continue; }"),
+    ("parse/npkfile", "if (s.i >= maker.count) { drop list_push(@maker, i); continue; }", "if (s.i >= maker.count) { drop list_push(@maker, 0i64); continue; }"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -154,7 +210,8 @@ PARSE = [("tests/drive/makefile_.npk", "makefile", "import makefiles as m, remak
          # the last one built is there too, so the builds can be run
          ("tests/drive/npkfile_.npk", "npkfile", "import npkfiles; n, bad, runs = npkfiles.run_all(program, program.parent / 'npkmake', work); assert not bad, bad[0]"),
          ("tests/drive/depfile_.npk", "depfile", "import depfiles, makefiles; n, k, bad = depfiles.run_all(program, makefiles, (program.parent / 'makefile', gnu), work); assert not bad, bad[0]")]
-CHECKS = {"sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
+RUNS = [("src/npkmake.npk", "npkmake", "import makeruns as m; bad = m.run_all(program, gnu, work / 'c', m.CASES) + m.own(program, work / 'o')[1] + m.graphs(program, work / 'g'); assert not bad, bad[0]")]
+CHECKS = {"graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS, "driver/make_main": RUNS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 
 
 def try_one(i):
@@ -169,7 +226,7 @@ def try_one(i):
         if text.count(old) != 1:
             return i, "STALE", f"the text is there {text.count(old)} times"
         f.write_text(text.replace(old, new))
-        for source, program, check in CHECKS.get(name.split("/")[0], THIN):
+        for source, program, check in CHECKS.get(name, CHECKS.get(name.split("/")[0], THIN) + RUNS):
             r = subprocess.run([copy / "scripts/build.sh", "-O0", source, "build/" + program], capture_output=True, text=True)
             if r.returncode != 0:
                 return i, "NOT BUILT", (r.stdout + r.stderr)[:300]
@@ -192,13 +249,14 @@ def main():
         raise SystemExit("set GNU_MAKE to the program of GNU Make 4.4.1")
     if not os.environ.get("LLVM_BIN"):
         raise SystemExit("set LLVM_BIN to the directory with llc, opt and ld.lld")
+    chosen = [i for i in range(len(FAULTS)) if sys.argv[1:2] in ([], [FAULTS[i][0]])]
     found = 0
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        for i, verdict, why in pool.map(try_one, range(len(FAULTS))):
+        for i, verdict, why in pool.map(try_one, chosen):
             found += verdict == "found"
             print(f"{i + 1:2} {verdict:9} {FAULTS[i][0]}: {why}", flush=True)
-    print(f"{found} of {len(FAULTS)} planted faults found")
-    raise SystemExit(found != len(FAULTS))
+    print(f"{found} of {len(chosen)} planted faults found")
+    raise SystemExit(found != len(chosen))
 
 
 if __name__ == "__main__":

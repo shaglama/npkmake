@@ -228,7 +228,7 @@ def build_file_elsewhere(new):
     c.want(c.read("a/b/o/x") == b"in b", "-C a -C b -f")
     c.run(0, "-f", "a/Npkfile", says="nothing to do")
     c.run(0, "--npkfile=a/b/rules", "-B", "o/x", says="cp in o/x")
-    c.run(2, "-f", "a/b/rules", says="NPKMAKE-CLI-002")
+    c.run(2, "-f", "a/b/rules", says="No rule to make target")
     c.run(2, "-f", "a/Npkfile", "-f", "a/Npkfile", says="NPKMAKE-CLI-001")
     c.want(not c.there("o") and not c.there(".npkmake"), "something was made where nothing is due")
     return 6
@@ -350,13 +350,13 @@ def refusals(new):
         c.run(2, idle, says=["NPKMAKE-CLI-001", "has no effect in this version yet"])
     c.run(2, "--nope", says=["NPKMAKE-CLI-001", "usage:"])
     c.run(2, "-C", "not-there", says=["NPKMAKE-CLI-001", "no such directory"])
-    c.run(2, "-f", "Makefile", says=["NPKMAKE-CLI-002", "Makefiles can't be read"])
+    c.run(2, "-f", "Makefile", says=["Makefile: No such file or directory", "No rule to make target 'Makefile'"])
     c.run(2, "-f", "not-there/Npkfile", says=["NPKMAKE-CLI-002", "no such directory"])
     c.run(2, "A=b", says="NPKMAKE-CLI-001")
     c.run(0, "--version", says="npkmake ")
     c.run(0, "--help", says="usage")
     (c.dir / "Npkfile").unlink()
-    c.run(2, says="NPKMAKE-CLI-002")
+    c.run(2, says="No targets specified and no makefile found")
     return len(REFUSED)
 
 

@@ -23,10 +23,22 @@ pub func:v_enter = bool(Vars->:v) never fails {
 };
 pub func:v_leave = NIL(Vars->:v) never fails { v.depth = v.depth - 1i64; pass NIL; };
 
+// A variable's value in the environment that we were started with, or "".
+func:started_with = string(Vars->:v, string:name) never fails {
+    string:prefix = string_concat(name, "=");
+    for (int64:i in 0i64...v.env.count) {
+        string:e = string_from_bytes(v.env[i].ptr, v.env[i].len);
+        if (raw t_starts(e, prefix)) { pass (raw t_slice(e, prefix.len, e.len)); }
+    }
+    pass "";
+};
+
 // The value of the entry `i`, expanded if it's recursive.
 pub func:expand_entry = string(Vars->:v, int64:i) never fails {
     if (v.all[i].flavor == Flavor.Simple) { pass (raw t_copy(raw v_value(v, i))); }
     if ((v.all[i].busy > 0i64) && (!v.all[i].callable)) {
+        // a shell that's needed to work this variable out gets others that need it: there it's what we were started with
+        if (v.outgoing > 0i64) { pass (raw started_with(v, raw v_name(v, i))); }
         v.var_line = v.all[i].line;
         string:m = string_concat("Recursive variable '", raw v_name(v, i));
         drop v_fail(v, string_concat(m, "' references itself (eventually)"));
@@ -51,7 +63,7 @@ func:value_of = string(Vars->:v, string:name) never fails {
     int64:i = raw v_find(v, name);
     if (i == 0i64) {
         if (raw t_eq(name, ".VARIABLES")) { pass (raw v_names(v)); }
-        if (v.warn_undefined) { drop v_say(v, 2i64, string_concat(string_concat("undefined variable '", name), "'")); }
+        if (v.warn_undefined) { drop v_say(v, 2i64, string_concat(string_concat("warning: undefined variable '", name), "'")); }
         pass "";
     }
     pass (raw expand_entry(v, i));

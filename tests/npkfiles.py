@@ -163,6 +163,7 @@ BAD = [
     (R + T, "PARSE-001", 2, "is due"),
     ('rule ["a", "./a"] : [] { ' + T + " }", "GRAPH-002", 1, "a is made"),
     ('rule "h.o" : [] { ' + T + ' }\nnpk_binary "h" { entry = "e" compiler = "t/c" }', "GRAPH-002", 2, "h.o is made by the rule on line 1"),
+    ('rule "a" : [] { ' + T + ' }\nrule "b" : [] { ' + T + ' }\nrule "b" : [] { ' + T + ' }', "GRAPH-002", 3, "b is made by the rule on line 2"),
     ('default ["a"]\ndefault ["b"]', "PARSE-001", 2, "a second default"),
     ('default "a"', "PARSE-001", 1, "default is a list"),
     ('"a"', "PARSE-001", 1, "let, rule, npk_binary or default"),
