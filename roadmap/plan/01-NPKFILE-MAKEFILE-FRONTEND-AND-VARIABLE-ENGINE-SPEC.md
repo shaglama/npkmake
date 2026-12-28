@@ -145,8 +145,9 @@ Two roads, with different rules.
 
 | Producer | What it writes |
 | :--- | :--- |
-| GCC and Clang, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | Tried with GCC 13.3 and Clang 18.1.3: a space as `\ `, `#` as `\#`, `$` as `$$`; several targets before the colon; long lines continued with `\` and a newline; with `-MP` one `name:` line for each header. The two gave the same bytes for the prerequisites. |
-| `npkcee`, `npkasm` | The same form. Each project's gate for it is the authority, and the fixtures are files that they wrote. `npkcee` at `daef481` puts one backslash before a space and doesn't double those in front of it, so there a name with a backslash before a space can't be read back. |
+| GCC and Clang, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | GCC 13.3 and Clang 18.1.3 write a space as `\ `, `#` as `\#` and `$` as `$$`. Several targets can precede the colon. Long lines continue with `\` and a newline. With `-MP` each header also gets an empty rule. |
+| `npkcee` | At `4da0a2f` the same options and `-M` and `-MM` include files read by C23 `#embed`. With `-MP` these get empty rules too. Backslashes before spaces and tabs are doubled, so the reader recovers all 30 header names in the fixtures. |
+| `npkasm` | Pending an assembler that writes its own depfiles. |
 
 - `\` before any other character is that character itself, so a Windows path isn't changed. Backslashes before a space or a TAB count in pairs, as GNU Make reads them. Before `#` only the last one is the escape, since neither compiler doubles those in front of it; GNU Make reads such a name in another way.
 - `-MT` writes its text without escapes, so a name with a space there can't be read back. That's an error with the hint to use `-MQ`.

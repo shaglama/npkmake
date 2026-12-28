@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AT-24, rung 3: projects from the world, built and tested by npkmake as by GNU Make.
 
-    GNU_MAKE=/path/to/make tests/trophies/projects.py NPKMAKE [PROJECT ...]
+    GNU_MAKE=/path/to/make python3 tests/trophies/projects.py [--cc PATH] NPKMAKE [PROJECT ...]
 
 Each project of tests/corpus/pins.toml is copied, built with `make -j4`, and its own
 tests are run, once with GNU Make and once with npkmake, which is `make` in PATH for
@@ -14,13 +14,14 @@ Unlike the rest of the tests this runs the projects' own commands: their compile
 scripts and test programs, in a temporary directory, without a network and with a
 time limit.
 """
+import argparse
 import filecmp
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 import tomllib
@@ -128,20 +129,41 @@ def one(name, p, programs, root):
     return name, bad, took, len(files(box / "own")), len(p["test"])
 
 
-def run_all(program, gnu, root, names=ORDER):
+def with_cc(command, assignment):
+    # Lua sets CC in its makefile, so an environment setting alone won't
+    # reach the build. zlib's configure needs it in the environment too.
+    program, _, rest = command.partition(" ")
+    if program == "make":
+        return f"make {assignment} {rest}".rstrip()
+    if program == "./configure":
+        return f"{assignment} {command}"
+    return command
+
+
+def run_all(program, gnu, root, names=ORDER, cc=None):
     pins = tomllib.loads((CORPUS / "pins.toml").read_text())
+    if cc:
+        assignment = "CC=" + shlex.quote(str(Path(cc).resolve()))
+        for name in names:
+            for step in ("build", "test"):
+                pins[name][step] = [with_cc(c, assignment) for c in pins[name][step]]
     programs = {"gnu": Path(gnu).resolve(), "own": Path(program).resolve()}
     with ThreadPoolExecutor(3) as pool:      # each starts 4 jobs
         return list(pool.map(lambda n: one(n, pins[n], programs, Path(root)), names))
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", type=Path, help="use this C compiler with both makes")
+    parser.add_argument("npkmake")
+    parser.add_argument("projects", nargs="*")
+    args = parser.parse_args()
     gnu = os.environ.get("GNU_MAKE")
-    if len(sys.argv) < 2 or not gnu:
-        raise SystemExit(__doc__)
+    if not gnu:
+        parser.error("set GNU_MAKE to the reference make")
     wrong = 0
     with tempfile.TemporaryDirectory(prefix="npkmake-rung3-") as t:
-        for name, bad, took, count, tests in run_all(sys.argv[1], gnu, t, sys.argv[2:] or ORDER):
+        for name, bad, took, count, tests in run_all(args.npkmake, gnu, t, args.projects or ORDER, args.cc):
             wrong += bool(bad)
             print(f"{'DIFFERS' if bad else 'ok':8}{name}: {count} files, built in {took['gnu']:.1f} s by GNU Make and {took['own']:.1f} s by npkmake, "
                   + (f"{tests} of its test commands pass" if tests else "no tests of its own"))

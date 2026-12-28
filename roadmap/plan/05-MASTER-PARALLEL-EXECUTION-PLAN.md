@@ -43,7 +43,7 @@
 - **How `AT-09` compares.** Both programs read a file, and what they hold afterwards is compared: every variable with its place, every rule, recipe and search path, the output and each message with a line number. Beside the fixed files, `tests/makefiles.py PROGRAM GNU_MAKE SEED COUNT` mixes lines at random. In 56,000 such files about one in 200 differed. What was looked at were lines without a sense, such as `%.o a: b` followed by a wrong `ifeq`, where both refuse the file for another reason. The gate runs 5,000 of them and asks only that `npkmake` ends by itself.
 - **The seven projects' 18 Makefiles** are read the same as by GNU Make, each with four answers of a shell that does nothing. That found a buffer which `vpath %.S .` left behind.
 - **Meant to differ from GNU Make:** members of archives and `load` are refused by name; conditionals more than 10,000 deep and includes more than 100 deep are errors; a Makefile that changes each time it's made is given up after 100 readings, where GNU Make goes on for ever; an error in a recipe names the line that failed, also behind a line that goes on; a command always goes through the shell, so one that isn't there is the shell's message; `$(file)` says less of why a file can't be written, because the language names only five of the kernel's answers.
-- **`AT-10` is open in two parts.** `npkcee` can write a depfile and `npkasm` can't yet; none of their own files is among the fixtures, only texts in the form that `npkcee`'s source has. A header that's gone is tested when targets run: `WP-21` in an `Npkfile`, `WP-16` in a Makefile.
+- **`AT-10` at Stage 2** covered files written by GCC and Clang. Tests of a missing header followed in `WP-21` for an `Npkfile` and `WP-16` for a Makefile. The npkcee fixtures came after Stage 5.
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 122.
 
@@ -60,7 +60,7 @@
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 173.
 
-**Stage 3, its second part, as it was built.** `WP-19` to `WP-21`, `AT-12` and `AT-13` are done, and the part of `AT-10` that waited for `WP-21`: a header that's gone, in an `Npkfile`. Its other part is still open, the depfiles that `npkcee` and `npkasm` wrote themselves. `WP-22` and `WP-23` were open then.
+**Stage 3, its second part, as it was built.** `WP-19` to `WP-21`, `AT-12` and `AT-13` are done, including the `AT-10` test for a missing header in an `Npkfile`. `WP-22` and `WP-23` were open then.
 
 - **Stamps have a file of their own** (doc 02 §2), `src/sys/stamps.npk` holds them, and the state file's format is what it was. The plan had them in the state file, once for each target that reads a file.
 - **An input written during the recipe.** The plan hashed a depfile's inputs after the recipe and didn't say what holds if one was changed meanwhile. Then the trace would have named content that the recipe never saw. Now it isn't written (doc 02 §3).
@@ -71,7 +71,7 @@
 - **`NIKOS`** still covers `src/contracts/dag_spec.npk` only, with the two decisions about times that are new there.
 - **Planted faults:** 212.
 
-**Stage 3, its last part, as it was built.** `WP-22`, `WP-23` and `AT-26` are done, and with them the stage, but for the part of `AT-10` that waits for `npkcee`'s and `npkasm`'s own depfiles.
+**Stage 3, its last part, as it was built.** `WP-22`, `WP-23` and `AT-26` completed the stage.
 
 - **The list for `--strict-tools`** had no form in the plan. It has the one of `sha256sum` now (doc 02 §6).
 - **Nothing asks the cache of answers yet.** `src/cache/proof.npk` is there and tested by itself. Who asks is `npkg`, by a hook that it doesn't have yet (doc 02 §5.2), so `--fresh-proofs` is still refused.
@@ -98,7 +98,8 @@
 - **`AT-23`** found eight: lists of an `Npkfile` 30,000 deep, and paths of 100,000 names, ended the program's stack; and six kinds of file took time or memory with the square of a line's length, such as a rule with 3,000 targets and 3,000 prerequisites. More than 1,500,000 changed files went through since the last of them.
 - **The time without work** (`AT-21`) is in the test's output. On an Intel Xeon Gold 6146 with 3.2 GHz, one build of 1,000 files with nothing to do takes 79 ms, and 4,000 files take about four times that. So the goal of 10 ms is missed. No one part stands out: the most is asking for the stamps of files, a search of `PATH` for each recipe, and reading the state.
 - **`AT-22`'s planted faults** take longer than all other tests together, so `tests/run.py` doesn't run them; `tests/planted.py` does. One of them, the wait for the next step of the clock taken out, shows only when a recipe begins within a thousandth of a second after a write. On a busy machine it's mostly missed, so what's missed is tried up to four times more by itself.
-- **Open:** the part of `AT-10` for `npkcee` and `npkasm`; `AT-14`, which waits for `npkg`; rung 6; `--hash` for a Makefile and `--fresh-proofs`, which are refused by name; and a model by a second author (`AT-13`).
+- **After Stage 5**, `AT-10` gained eight [depfiles](../../tests/depfiles/) written by npkcee at `4da0a2f`. Regenerate them with `python3 tests/depfiles/make.py --npkcee ../npkcee` from a built checkout. The [live check](../../tests/trophies/npkcee.py) builds a program with a header and an embedded file, checks the tools reported by `-print-programs` and compares builds in two directories. The seven projects also pass with npkcee as `CC` under both makes. This still uses external tools, so rung 6 remains open.
+- **Open** work includes `npkasm` depfiles for `AT-10`, `AT-14` waiting for `npkg`, rung 6, `--hash` for a Makefile, `--fresh-proofs` and a model by a second author (`AT-13`).
 - **Planted faults:** 310.
 
 ## 2. Work Package Table (`WP-00`..`WP-35`)

@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Has GCC and Clang write the depfiles that tests/depfiles.py reads.
+"""Regenerate the compiler output used by tests/depfiles.py.
 
-    tests/depfiles/make.py
+    python3 tests/depfiles/make.py                        # GCC and Clang
+    python3 tests/depfiles/make.py --npkcee ../npkcee     # a built checkout
 
-They're kept in the repository, so that the tests need neither compiler. The
-first line of `made-by.txt` names the versions.
+The regular tests read the checked-in files. made-by.txt records their origins.
 """
+import argparse
 import json
 import subprocess
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
-NAMES = ["plain.h", "a b.h", " lead.h", "two  sp.h", "h#sh.h", "#.h", "do$lar.h", "$$.h", "per%cent.h", "co:lon.h", "back\\slash.h", "bs\\ sp.h", "tw\\\\ o.h",
-         "ta\tb.h", "bs\\#.h", "\u00fc\u4e2d.h", "semi;.h", "pi|pe.h", "eq=x.h", "am&p.h", "st*r.h", "q?.h", "[br].h", "quo'te.h", "./dot.h",
-         "d//dd.h", "../dep/up.h", "end\\.h", "~t.h", "x" * 90 + ".h"]
+NAMES = json.loads((HERE / "names.json").read_text())
 WAYS = {
     "md": ["-MD", "-MF", "x.d"],
     "mmd-mp": ["-MMD", "-MP", "-MF", "x.d"],
@@ -24,17 +23,49 @@ WAYS = {
     "two": ["-MMD", "-MP", "-MF", "x.d", "-MT", "o.o", "-MQ", "p q.o"],
 }
 
-said = []
-for cc in ("gcc", "clang"):
-    said.append(subprocess.run([cc, "--version"], capture_output=True, text=True, check=True).stdout.split("\n")[0])
-    for way, options in WAYS.items():
+
+def generate(cc):
+    ways = {k: [*opts, "-c", "m.c", "-o", "o.o"] for k, opts in WAYS.items()}
+    if cc.name == "npkcee":
+        # These two also make valid Makefile includes, without the full set
+        # of awkward names (some of which have a meaning of their own in make).
+        ways["m"] = ["-M", "-MF", "x.d", "m.c"]
+        ways["mm-mp"] = ["-MM", "-MP", "-MF", "x.d", "m.c"]
+    for way, options in ways.items():
         with tempfile.TemporaryDirectory() as t:
             d = Path(t) / "dep"
             (d / "d").mkdir(parents=True)
-            for n in NAMES:
+            names = NAMES if way in WAYS else ["plain.h"]
+            for n in names:
                 (d / n).write_text("")
-            (d / "m.c").write_text("".join(f'#include "{n}"\n' for n in NAMES) + "int x;\n")
-            subprocess.run([cc, *options, "-c", "m.c", "-o", "o.o"], cwd=d, check=True)
-            (HERE / f"{cc}-{way}.d").write_bytes((d / "x.d").read_bytes())
-(HERE / "made-by.txt").write_text("\n".join(said) + "\n")
-(HERE / "names.json").write_text(json.dumps(NAMES, indent=1) + "\n")
+            source = "".join(f'#include "{n}"\n' for n in names)
+            if cc.name == "npkcee":
+                (d / "data #$.bin").write_bytes(b"\0\xff")
+                source += 'unsigned char data[] = {\n#embed "data #$.bin"\n};\n'
+                options = ["-std=c23", *options]
+            (d / "m.c").write_text(source + "int x;\n")
+            subprocess.run([cc, *options], cwd=d, check=True)
+            (HERE / f"{cc.name}-{way}.d").write_bytes((d / "x.d").read_bytes())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--npkcee", type=Path, metavar="CHECKOUT")
+    checkout = parser.parse_args().npkcee
+    versions = HERE / "made-by.txt"
+    previous = versions.read_text().splitlines()
+    if checkout:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+        generate(checkout.resolve() / "build/npkcee")
+        lines = [v for v in previous if not v.startswith("npkcee ")] + ["npkcee " + commit]
+    else:
+        lines = []
+        for cc in ("gcc", "clang"):
+            lines.append(subprocess.check_output([cc, "--version"], text=True).splitlines()[0])
+            generate(Path(cc))
+        lines += [v for v in previous if v.startswith("npkcee ")]
+    versions.write_text("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -370,7 +370,7 @@ def main():
     if args:
         print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all gates of 0.1.0 passed, but for the part of AT-10 that waits for the compiler")
+    print("tests/run.py passed. AT-10 still needs depfiles from npkasm.")
 
 
 if __name__ == "__main__":

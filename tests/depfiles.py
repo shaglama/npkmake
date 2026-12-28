@@ -1,9 +1,8 @@
 """AT-10: depfiles (doc 01 section 3).
 
-The files in tests/depfiles/ are GCC's and Clang's own; make.py there had them
-written. What must come out are the names of the headers that were included.
-CASES are texts written here, among them some in the form that npkcee's source
-has, since that's where its depfiles come from.
+tests/depfiles/make.py asks GCC, Clang and npkcee to write the fixtures. The
+reader has to recover the included headers and the file used by #embed.
+CASES are additional texts written here.
 """
 import json
 import re
@@ -17,6 +16,7 @@ NAMES = json.loads((HERE / "names.json").read_text())
 # What each compiler does to a name before it writes it, tried with these versions
 CHANGED = {
     "gcc": {},
+    "npkcee": {},
     # Clang writes every backslash as a slash, and a TAB without its escape
     "clang": {n: [n.replace("\\", "/")] for n in NAMES if "\\" in n} | {"ta\tb.h": ["ta", "b.h"]},
 }
@@ -88,10 +88,18 @@ def run_all(program, reader, gnu, root):
         if not good:
             bad.append((name, want, (code, out)))
 
-    for cc in ("gcc", "clang"):
-        for way, outputs in OUTPUTS.items():
+    texts = []
+    for cc, changed in CHANGED.items():
+        ways = OUTPUTS
+        if cc == "npkcee":
+            ways = OUTPUTS | {"m": ["m.o"], "mm-mp": ["m.o"]}
+        for way, outputs in ways.items():
             text = (HERE / f"{cc}-{way}.d").read_bytes()
-            want = [x for h in NAMES for x in CHANGED[cc].get(h, [h])] + ["m.c"]
+            texts.append("a.o: m.c\n\ttrue\n" + text.decode())
+            names = ["plain.h"] if way in ("m", "mm-mp") else NAMES
+            want = [x for h in names for x in changed.get(h, [h])] + ["m.c"]
+            if cc == "npkcee":
+                want.append("data #$.bin")
             if way == "md" and cc == "gcc":
                 want.append("/usr/include/stdc-predef.h")
             want = [re.sub("/+", "/", re.sub(r"^\./", "", x)).encode() for x in want]
@@ -109,6 +117,5 @@ def run_all(program, reader, gnu, root):
         if (r.returncode, r.stdout) != (1, want):
             bad.append((path, want, (r.returncode, r.stdout)))
 
-    texts = ["a.o: m.c\n\ttrue\n" + (HERE / f"{cc}-{way}.d").read_text() for cc in ("gcc", "clang") for way in OUTPUTS]
     k, differ = reader.run_all(*gnu, root / "make", texts)
     return n, k, bad + [(t[:60], d, "in a Makefile") for t, d in differ]

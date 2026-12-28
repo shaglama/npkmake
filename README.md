@@ -31,6 +31,13 @@ npkmake also builds itself: `build/npkmake -j4` in this directory reads its [`Np
 
 `tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
 
+The regular suite reads [dependency files](tests/depfiles/) written by three compilers. For a live check with a built [npkcee](https://github.com/shaglama/npkcee) checkout, run either of these from here. The first checks rebuilds, tool pins and reproducibility using GNU `as` and `ld`. The second runs the seven projects with npkcee under both make programs, including zlib's `configure`.
+
+```sh
+python3 tests/trophies/npkcee.py build/npkmake ../npkcee/build/npkcee
+python3 tests/trophies/projects.py --cc ../npkcee/build/npkcee build/npkmake
+```
+
 ## An `Npkfile`
 
 ```hcl
@@ -77,6 +84,23 @@ npk_binary "build/hello" {
 ```
 
 Its inputs are every `.npk` file below the entry's directory and below the directories in `tools`, because the compiler can't say yet which ones it read. The whole grammar is in [the plan](roadmap/plan/01-NPKFILE-MAKEFILE-FRONTEND-AND-VARIABLE-ENGINE-SPEC.md).
+
+### C with npkcee
+
+With npkcee at `4da0a2f`, the depfile includes both headers and files read by C23's `#embed`. Changing either makes npkmake rebuild the program. Use `-MQ` to put the output name in the depfile, including any spaces or dollar signs.
+
+```hcl
+let CC := env("NPKCEE")
+rule "app" : ["main.c"] {
+    depfile = "app.d"
+    tools = [CC + "_core", "/usr/bin/opt-20", "/usr/bin/llc-20",
+             "/usr/bin/llvm-mc-20", "/usr/bin/ld.lld-20"]
+    run [CC, "-std=c23", "-MD", "-MP", "-MF", "app.d", "-MQ", "app",
+         "main.c", "-o", "app"]
+}
+```
+
+Set `NPKCEE` to the absolute path of the compiler. Check the five example paths with `"$NPKCEE" -print-programs` using the same options and environment as the recipe. If you set `NPKCEE_HOME` or `NPKCEE_LLVM`, pass them through the rule's `env` too. Update `tools` when you change the selection, for example with `--as-path` or `--ld-path`. The driver counts automatically. For `--strict-tools`, record the driver and the declared helpers in `npkmake.tools` using `sha256sum`. The [live test](tests/trophies/npkcee.py) shows how to get the paths from the compiler.
 
 ## A Makefile
 
@@ -166,7 +190,7 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-07` | 109 `Npkfile`s: each form of the grammar with the rules that it means, also with other white space, and each error with its line. Rules that use all of it are built, and `npk_binary` builds the seed with the real compiler. |
 | `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
 | `AT-09` | 326 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
-| `AT-10` | Depfiles that GCC 13.3 and Clang 18.1.3 wrote for 30 odd names, read for an `Npkfile` and as a part of a Makefile, and 36 texts with their names or their errors. |
+| `AT-10` | 20 depfiles from GCC 13.3, Clang 18.1.3 and npkcee `4da0a2f`, covering 30 awkward header names and C23 `#embed`. The `Npkfile` reader checks the names or expected errors. The Makefile reader is compared with GNU Make. There are also 36 handwritten cases and three file errors. |
 | `AT-11` | 555 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. The seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
 | `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls, and each of them failing for want of room on the disk; wrong and misleading depfiles. |
 | `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. |
@@ -186,7 +210,7 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 
 In `AT-09` and `AT-11` the seven projects' Makefiles are read and run with a shell that does nothing. `AT-24` runs their real commands. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
 
-What this doesn't show: the proofs cover the few functions that are named, and not the program; nothing was run on another machine than Ubuntu 24.04; the model of `AT-13` was written by who wrote the program, where the plan asks for somebody else; and nobody but its author has reviewed the code. Not done are the depfiles that Nitpick's own C compiler and assembler write (a part of `AT-10`), and leaving out checks that were proved (`AT-14`), which waits for Nitpick's package tool.
+The proofs cover only the named functions. Testing has been on Linux x86-64. The author also wrote the model for `AT-13`, and the code still needs independent review. The remaining part of `AT-10` needs depfiles from `npkasm`. Leaving out proved checks (`AT-14`) waits for Nitpick's package tool.
 
 ## License
 

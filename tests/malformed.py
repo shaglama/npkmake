@@ -62,7 +62,7 @@ def texts(kind):
         import npkfiles
         return [c[0] for c in npkfiles.GOOD + npkfiles.BAD if len(c[0]) < 20000]
     import depfiles
-    return [c[0] for c in depfiles.CASES] + [p.read_text(errors="surrogateescape") for p in sorted(depfiles.HERE.glob("*/*.d"))]
+    return [c[0] for c in depfiles.CASES] + [p.read_text(errors="surrogateescape") for p in sorted(depfiles.HERE.glob("*.d"))]
 
 
 def changed(x, data, others, words):
