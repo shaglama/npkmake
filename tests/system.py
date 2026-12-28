@@ -347,8 +347,11 @@ def started(d):
     n += 1
 
     # A pipe that we inherited on 3 and 4 arrives as it was, and still blocks.
-    r, w = os.pipe()
-    r, w = os.dup2(r, 30), os.dup2(w, 31)
+    # Any free numbers from 30 on: 30 itself can be another thread's by now.
+    low = os.pipe()
+    r, w = (fcntl.fcntl(f, fcntl.F_DUPFD_CLOEXEC, 30) for f in low)
+    for f in low:
+        os.close(f)
 
     def three_and_four():
         os.dup2(r, 3)
