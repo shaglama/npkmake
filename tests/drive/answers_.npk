@@ -1,0 +1,67 @@
+// Asks a solver about files through the cache, for tests/answers.py.
+//
+//   answers_ kept|fresh LIMIT_MS SOLVER OPTION... -- FILE...
+//
+// Prints for each file `kept CODE` or `asked CODE` and then the answers.
+mod:answers_;
+
+use "../../src/base/text.npk".*;
+use "../../src/cache/proof.npk".*;
+use "../../src/sys/launch.npk".*;
+use "../../src/sys/stamps.npk".*;
+use "../../src/sys/sys_ext.npk".*;
+
+func:main = int32(cstring[]:argv) {
+    int32:launched = raw launch_if_asked(argv);
+    if (launched >= 0i32) { exit launched; }
+    if (argv.len < 4i64) { exit 2i32; }
+    int64:ms = 0i64;
+    string:l = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+    for (int64:i in 0i64...l.len) { ms = (ms * 10i64) + ((l.ptr[i] => int64) - 48i64); }
+    Asking:a = Asking{ solver: raw t_copy(string_from_bytes(argv[3i64].ptr, argv[3i64].len)), options: raw list_init::<string>(4i64),
+                       limit_ms: ms, fresh: raw t_eq(string_from_bytes(argv[1i64].ptr, argv[1i64].len), "fresh") };
+    List<string>:files = raw list_init::<string>(4i64);
+    bool:behind = false;
+    for (int64:i in 4i64...argv.len) {
+        string:w = string_from_bytes(argv[i].ptr, argv[i].len);
+        if (behind) { drop l_push(@files, w); continue; }
+        if (raw t_eq(w, "--")) { behind = true; continue; }
+        drop l_push(@a.options, w);
+    }
+    Stamps:known = raw stamps_init();
+    Answers:r = raw ask_all(@a, @known, files);
+    for (int64:i in 0i64...r.list.count) {
+        string:how = "asked ";
+        if (r.list[i].kept) { how = "kept "; }
+        drop say(string_concat(string_concat(how, int_to_string(r.list[i].code)), "\n"));
+        drop say(string_from_bytes(r.list[i].said.ptr, r.list[i].said.len));
+    }
+    if (r.bad.len > 0i64) { drop say_err(string_concat(string_from_bytes(r.bad.ptr, r.bad.len), "\n")); exit 1i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (nproc.EProcArgs) { exit 3i32; },
+        (nproc.EProcSpawn) { exit 3i32; },
+        (nproc.EProcDeadline) { exit 3i32; },
+        (nproc.EProcWait) { exit 3i32; },
+        (DeadlineExceeded) { exit 3i32; },
+        (BadPath) { exit 3i32; },
+        (OutOfBounds) { exit 3i32; },
+        (Unreachable) { exit 3i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 3i32; },
+        (WildLeak) { exit 3i32; },
+        (StackExhausted) { exit 3i32; },
+        (MachineFault) { exit 3i32; },
+        (DivByZero) { exit 3i32; },
+        (DivOverflow) { exit 3i32; },
+        (IntOverflow) { exit 3i32; },
+        (ShiftRange) { exit 3i32; },
+        (LimitViolated) { exit 3i32; },
+        (DecreasesViolated) { exit 3i32; },
+        (*) { exit 3i32; }
+    }
+    exit 3i32;
+};

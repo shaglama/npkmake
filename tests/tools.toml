@@ -15,6 +15,11 @@ version = "20.1.8"
 version = "2.5.2"
 commit = "7014a1a71976349e7aad54a0c324dc41f3858630"
 
+# The solver whose answers are kept. Nitpick pins the same version. Two builds of
+# it have different bytes, and an answer is kept for one build only.
+[z3]
+version = "4.16.0"
+
 # The reference for the Makefile side. It's run as a program and compared with;
 # its source isn't read by anyone who works on this repository.
 [gnu_make]

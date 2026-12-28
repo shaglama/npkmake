@@ -1,0 +1,114 @@
+// `--strict-tools`: every tool against a list of digests, `npkmake.tools`
+// beside the build file (doc 02 section 6). It has the lines that `sha256sum`
+// writes, so that program can make it and check it too.
+mod:pin_check;
+
+use "../base/text.npk".*;
+use "../contracts/handles.npk".*;
+use "../eval/strpool.npk".*;
+use "../sys/sys_ext.npk".*;
+
+pub struct:Pins = {
+    bool:wanted;                 // --strict-tools
+    Pool:names;
+    List<string>:digests;    // by a name's number, 32 bytes each
+    int64:line;              // where the list is wrong, or 0
+    string:msg;              // what's wrong with it, or ""
+};
+
+pub func:PINS_FILE = string() never fails { pass "npkmake.tools"; };
+
+pub func:pins_none = Pins() never fails {
+    Pins:p = Pins{ wanted: false, names: raw pool_init(), digests: raw list_init::<string>(8i64), line: 0i64, msg: "" };
+    drop l_push(@p.digests, "");
+    pass p;
+};
+
+func:nibble = int64(uint8:c) never fails {
+    if ((c >= 48u8) && (c <= 57u8))  { pass ((c => int64) - 48i64); }
+    if ((c >= 97u8) && (c <= 102u8)) { pass ((c => int64) - 87i64); }
+    pass (0i64 - 1i64);
+};
+
+pub func:hex_of = string(string:d) never fails {
+    Buf:b = raw buf_init();
+    string:digits = "0123456789abcdef";
+    for (int64:i in 0i64...d.len) {
+        int64:v = d.ptr[i] => int64;
+        drop buf_byte(@b, digits.ptr[v >> 4i64]);
+        drop buf_byte(@b, digits.ptr[v & 15i64]);
+    }
+    pass (raw buf_take(@b));
+};
+
+// 64 digits as 32 bytes, or "".
+func:unhex = string(string:s) never fails {
+    if (s.len != 64i64) { pass ""; }
+    Buf:b = raw buf_init();
+    defer { drop buf_free(@b); }
+    for (int64:i in 0i64...32i64) {
+        int64:hi = raw nibble(s.ptr[i * 2i64]);
+        int64:lo = raw nibble(s.ptr[(i * 2i64) + 1i64]);
+        if ((hi < 0i64) || (lo < 0i64)) { pass ""; }
+        drop buf_byte(@b, ((hi << 4i64) | lo) =>! uint8);
+    }
+    pass (raw buf_view(@b));
+};
+
+// One line: a digest, a space, a space or `*`, and the name. "" when it's good.
+func:pin_line = string(Pins->:p, string:s) never fails {
+    if (s.len < 67i64) { pass "a line is a digest of 64 digits, two spaces and a name, as sha256sum writes it"; }
+    string:d = raw unhex(raw t_slice(s, 0i64, 64i64));
+    if ((d.len != 32i64) || (s.ptr[64i64] != 32u8) || ((s.ptr[65i64] != 32u8) && (s.ptr[65i64] != 42u8))) {
+        pass "a line is a digest of 64 digits, two spaces and a name, as sha256sum writes it";
+    }
+    string:name = raw p_clean(raw t_slice(s, 66i64, s.len));
+    if (name.len == 0i64) { pass "the name is empty"; }
+    StrId:n = raw pool_add(@p.names, name);
+    if (n.i < p.digests.count) { pass string_concat("a second line for ", name); }
+    drop l_push(@p.digests, d);
+    pass "";
+};
+
+pub func:pins_parse = Pins(string:text) never fails {
+    Pins:p = raw pins_none();
+    p.wanted = true;
+    int64:from = 0i64;
+    int64:line = 0i64;
+    for (int64:i in 0i64..text.len) {
+        bool:cut = (i == text.len);
+        if (!cut) { cut = (text.ptr[i] == 10u8); }
+        if (!cut) { continue; }
+        string:s = raw t_slice(text, from, i);
+        from = i + 1i64;
+        line = line + 1i64;
+        if (s.len == 0i64) { continue; }
+        if (s.ptr[0i64] == 35u8) { continue; }      // `#`
+        string:m = raw pin_line(@p, s);
+        if (m.len > 0i64) { p.line = line; p.msg = move(m); break; }
+    }
+    pass p;
+};
+
+pub func:pins_read = Pins() never fails {
+    string:none = "";
+    if ((raw sx_stat(raw PINS_FILE())).found != Found.Yes) { none = "--strict-tools needs this file, and it isn't there"; }
+    FileText:t = raw sx_get_file(raw PINS_FILE());
+    if ((none.len == 0i64) && (t.bad.len > 0i64)) { none = "it can't be read"; }
+    if (none.len > 0i64) {
+        Pins:p = raw pins_none();
+        p.msg = move(none);
+        pass p;
+    }
+    pass (raw pins_parse(string_from_bytes(t.text.ptr, t.text.len)));
+};
+
+// "" when the tool is what the list says, and otherwise why it isn't.
+pub func:pin_fault = string(Pins->:p, string:path, string:digest) never fails {
+    string:clean = raw p_clean(path);
+    StrId:n = raw pool_find(@p.names, clean);
+    string:now = string_concat(" has the digest ", raw hex_of(digest));
+    if (n.i == 0i64) { pass string_concat(string_concat(clean, now), ", and npkmake.tools doesn't name it"); }
+    if (raw t_eq(string_from_bytes(p.digests[n.i].ptr, p.digests[n.i].len), digest)) { pass ""; }
+    pass string_concat(string_concat(clean, now), ", and npkmake.tools has another");
+};

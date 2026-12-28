@@ -6,6 +6,7 @@ use "./base/text.npk".*;
 use "./contracts/ast_rules.npk".*;
 use "./contracts/diag_catalog.npk".*;
 use "./contracts/session.npk".*;
+use "./cache/pin_check.npk".*;
 use "./cache/state.npk".*;
 use "./driver/cli.npk".*;
 use "./driver/make_main.npk".*;
@@ -17,7 +18,7 @@ use "./sys/launch.npk".*;
 use "./sys/sys_ext.npk".*;
 
 func:usage = string() never fails {
-    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\nFor an Npkfile:\n  --explain   say for each target why it runs, or that it's up to date\n  --rehash    read every file again, also one that looks unchanged\nFor a Makefile, as with GNU Make:\n  -n -q -t    print, ask or touch instead of running\n  -k -S -i    after an error go on, stop, or take no notice\n  -s -w       say less, or say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
+    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\nFor an Npkfile:\n  --explain   say for each target why it runs, or that it's up to date\n  --rehash    read every file again, also one that looks unchanged\n  --strict-tools\n              stop at a tool that npkmake.tools doesn't have with its SHA-256\nFor a Makefile, as with GNU Make:\n  -n -q -t    print, ask or touch instead of running\n  -k -S -i    after an error go on, stop, or take no notice\n  -s -w       say less, or say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
 };
 
 // The first option that's known and does nothing yet, or "". One that did
@@ -46,7 +47,6 @@ func:without_effect = string(Options->:o) never fails {
     if (o.graph.len > 0i64) { pass "--graph"; }
     if (o.trace_file.len > 0i64) { pass "--trace-file"; }
     if (o.fresh_proofs) { pass "--fresh-proofs"; }
-    if (o.strict_tools) { pass "--strict-tools"; }
     if ((o.auth.len > 0i64) || (o.mutex.len > 0i64)) { pass "a job server"; }
     pass "";
 };
@@ -93,7 +93,7 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
     if (o.help)    { drop say(raw usage()); exit EXIT_OK; }
-    if (o.version) { drop say("npkmake 0.0.5\n"); exit EXIT_OK; }
+    if (o.version) { drop say("npkmake 0.0.6\n"); exit EXIT_OK; }
     string:program = "npkmake";
     if (argv.len > 0i64) { program = raw t_copy(string_from_bytes(argv[0i64].ptr, argv[0i64].len)); }
     string:command = raw command_of(program);
@@ -163,6 +163,15 @@ func:main = int32(cstring[]:argv) {
     }
 
     Store:store = raw store_open(s.rehash);
+    if (o.strict_tools) {
+        store.pins = raw pins_read();
+        if (store.pins.msg.len > 0i64) {
+            string:m = raw PINS_FILE();
+            if (store.pins.line > 0i64) { m = string_concat(string_concat(m, ":"), int_to_string(store.pins.line)); }
+            drop report(Diag.ToolList, string_concat(string_concat(m, ": "), string_from_bytes(store.pins.msg.ptr, store.pins.msg.len)));
+            exit EXIT_USAGE;
+        }
+    }
     Outcome:done = raw run_plan(@p.file, plan.order, @store, s.always_make, s.explain);
     // What finished is kept, also after a failure.
     bool:kept = raw store_commit(@store);

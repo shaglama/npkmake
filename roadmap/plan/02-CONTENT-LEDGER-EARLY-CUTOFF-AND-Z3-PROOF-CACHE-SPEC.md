@@ -136,11 +136,23 @@ Turning the answers into rows takes `npkg`'s rules for kinds, tiers, checks with
 
 `npkmake` caches the solver's **answer** to a file, and not a verdict about a check.
 
-- **Key:** SHA-256 over the length-prefixed fields `NPKPRF01`, the bytes of the SMT-LIB file, the solver binary's SHA-256, and the full argument list that the solver was started with. The options in the key are taken from that list, so they can't differ from those that were applied.
+- **Key:** SHA-256 over the length-prefixed fields `NPKPRF01`, the bytes of the SMT-LIB file, the solver binary's SHA-256, the number of options as a field of 8 bytes, and each option that the solver was started with. They're taken from the list that it's started with, so they can't differ from those that were applied. The file's name comes behind them on the command line and isn't in the key: the same questions under another name have the same answer. The solver gets no environment variable, so none can change an answer unseen.
 - **Value:** the solver's standard output, whole, and its exit code.
+- **What the key names is what was read.** The solver opens the file by its name after it was hashed. So when it has ended, the file and the solver's own file have to have the digests that they had before. If not, there's no answer.
 - **Stored only if** the solver exited by itself, and its output is exactly as many lines as the file has `(check-sat)`, each `sat`, `unsat` or `unknown`. A time limit, a kill or a crash fails the build and stores nothing. `unknown` at the pinned resource limit is an answer, repeats, and is stored.
-- **Each entry** is a file named by its key with a SHA-256 of its content at its end, written as in §4. One that doesn't check is deleted and asked again.
+- **What counts as `(check-sat)`** is the command, also with white space in its parentheses, and not the text in a comment, a string or a `|name|`. A file with none is an error.
+- **Each entry** is `.npkmake/proofs/<key in hex>`: `NPKPRF01`, the key's 32 bytes, the exit code and the output's length (`u64` each), the output, and the SHA-256 of all that. It's written as in §4, with the lock held. One that doesn't check, or has another's key in it, is deleted and asked again. An answer that can't be stored is still an answer. Nothing removes old entries; the directory can be deleted at any time.
 - **An empty set** (no functions, no files) is an error and not "all proved".
 - **`--fresh-proofs`** ignores the cache. A release build uses it, so that a release never rests on a file from an earlier day.
 
 The obligations are written, answered and used in one `npkmake` run with the source's digest taken before the first `npkc` run and compared after the last one. If it changed, the build fails and says so.
+
+## 6. Tools against a list: `--strict-tools`
+
+A changed tool is a reason to run (§3), and by itself no fault. With `--strict-tools` it is one: every tool that a target of this build has in its key must be in `npkmake.tools`, beside the build file, with the digest that it has now. Else the target fails before its recipe starts, also when it's up to date otherwise (`NPKMAKE-TOOL-001`), and the message has the digest to compare.
+
+- **The list** has the lines that `sha256sum` writes: 64 digits in lower case, a space, a space or `*`, and the name. Empty lines and lines with `#` are passed over. Names are compared as in the `Npkfile`, so `./gen` and `gen` are one. A list that's missing, a line of another form and a second line for one name are errors (`NPKMAKE-TOOL-002`, exit 2).
+- **A program is named as it was found,** `/usr/bin/gcc` and not `gcc`.
+- **A directory** in `tools` has the digest of §3, which `sha256sum` can't make. It's taken from the message, after a look at what's in it.
+- **A tool that a rule of the same `Npkfile` makes** needs no line: it's what its own inputs and tools gave.
+- **A shell step** is checked as far as it's known: the shell and the first word. What else it starts isn't seen, as `--explain` says.

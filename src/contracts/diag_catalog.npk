@@ -24,6 +24,8 @@ pub enum:Diag = {
     CannotRun;       // RECIPE-004
     DepfileBad;      // RECIPE-005
     InputMoved;      // RECIPE-006  a warning
+    ToolNotPinned;   // TOOL-001
+    ToolList;        // TOOL-002
     StateUnusable;   // STATE-001  a warning
     StateWrite;      // STATE-002
     FileUnsteady;    // STATE-004
@@ -48,6 +50,8 @@ pub func:diag_code = string(Diag:d) never fails {
         (Diag.CannotRun)      { pass "NPKMAKE-RECIPE-004"; },
         (Diag.DepfileBad)     { pass "NPKMAKE-RECIPE-005"; },
         (Diag.InputMoved)     { pass "NPKMAKE-RECIPE-006"; },
+        (Diag.ToolNotPinned)  { pass "NPKMAKE-TOOL-001"; },
+        (Diag.ToolList)       { pass "NPKMAKE-TOOL-002"; },
         (Diag.StateUnusable)  { pass "NPKMAKE-STATE-001"; },
         (Diag.StateWrite)     { pass "NPKMAKE-STATE-002"; },
         (Diag.FileUnsteady)   { pass "NPKMAKE-STATE-004"; },

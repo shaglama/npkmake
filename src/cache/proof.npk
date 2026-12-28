@@ -1,0 +1,210 @@
+// The solver's answers, kept (doc 02 section 5.3). What's kept is what the
+// solver printed for a file, and never a verdict about a check: that's for
+// `npkg`, which knows what each question means.
+mod:proof;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../base/text.npk".*;
+use "../contracts/dag_spec.npk".*;
+use "../sys/file_hash.npk".*;
+use "../sys/launch.npk".*;
+use "../sys/stamps.npk".*;
+use "../sys/sys_ext.npk".*;
+use "./pin_check.npk".*;
+use "./state.npk".*;
+
+pub struct:Asking = {
+    string:solver;           // the program, a name with a slash
+    List<string>:options;    // all that it's started with; the file comes behind them
+    int64:limit_ms;          // a solver that takes longer is stopped, and that's no answer
+    bool:fresh;              // --fresh-proofs
+};
+
+pub struct:Answer = {
+    string:bad;              // why there's none, or ""
+    string:said;             // the solver's output, whole
+    int64:code;              // its exit code
+    bool:kept;               // it comes from an earlier run
+};
+
+func:DIR = string() never fails { pass ".npkmake/proofs"; };
+
+func:no_answer = Answer(string:why) never fails { pass Answer{ bad: raw t_copy(why), said: "", code: 0i64, kept: false }; };
+
+func:is_blank = bool(uint8:c) never fails { pass ((c == 32u8) || ((c >= 9u8) && (c <= 13u8))); };
+
+// How many `(check-sat)` a file has. Text in a comment, a string or a `|name|`
+// isn't one.
+pub func:questions = int64(string:s) never fails {
+    int64:n = 0i64;
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:c = s.ptr[i];
+        i = i + 1i64;
+        uint8:to = 0u8;
+        if (c == 59u8)  { to = 10u8; }        // `;`
+        if (c == 34u8)  { to = 34u8; }        // a quote; a doubled one ends a string and begins the next
+        if (c == 124u8) { to = 124u8; }       // `|`
+        if (to != 0u8) {
+            while (i < s.len) decreases s.len - i {
+                i = i + 1i64;
+                if (s.ptr[i - 1i64] == to) { break; }
+            }
+            continue;
+        }
+        if (c != 40u8) { continue; }
+        int64:k = i;
+        while (k < s.len) decreases s.len - k { if (!(raw is_blank(s.ptr[k]))) { break; } k = k + 1i64; }
+        if ((k + 9i64) > s.len) { continue; }
+        if (!(raw t_eq(raw t_slice(s, k, k + 9i64), "check-sat"))) { continue; }
+        k = k + 9i64;
+        while (k < s.len) decreases s.len - k { if (!(raw is_blank(s.ptr[k]))) { break; } k = k + 1i64; }
+        if (k < s.len) { if (s.ptr[k] == 41u8) { n = n + 1i64; } }
+    }
+    pass n;
+};
+
+// Is it exactly `n` lines, each of them one of the three words?
+pub func:is_answer = bool(string:said, int64:n) never fails {
+    int64:from = 0i64;
+    int64:got = 0i64;
+    for (int64:i in 0i64...said.len) {
+        if (said.ptr[i] != 10u8) { continue; }
+        string:w = raw t_slice(said, from, i);
+        from = i + 1i64;
+        if (!((raw t_eq(w, "sat")) || (raw t_eq(w, "unsat")) || (raw t_eq(w, "unknown")))) { pass false; }
+        got = got + 1i64;
+    }
+    pass ((from == said.len) && (got == n));
+};
+
+func:put = NIL(Buf->:b, string:s) never fails {
+    drop buf_u64(b, s.len);
+    drop buf_str(b, s);
+    pass NIL;
+};
+
+// The name of the file isn't in it, since the answer doesn't hang on it.
+func:key_of = string(Asking->:a, string:solver, string:text) never fails {
+    Buf:b = raw buf_init();
+    drop put(@b, "NPKPRF01");
+    drop put(@b, text);
+    drop put(@b, solver);
+    drop buf_u64(@b, 8i64);
+    drop buf_u64(@b, a.options.count);
+    for (int64:i in 0i64...a.options.count) { drop put(@b, string_from_bytes(a.options[i].ptr, a.options[i].len)); }
+    string:d = raw digest_of(raw buf_view(@b));
+    drop buf_free(@b);
+    pass d;
+};
+
+func:entry_of = string(string:key) never fails { pass string_concat(string_concat(raw DIR(), "/"), raw hex_of(key)); };
+
+// An entry: `NPKPRF01`, its key, the exit code and the length as `u64`, the
+// output, and the digest of all that.
+func:entry_bytes = string(string:key, Answer->:a) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, "NPKPRF01");
+    drop buf_str(@b, key);
+    drop buf_u64(@b, a.code);
+    drop put(@b, string_from_bytes(a.said.ptr, a.said.len));
+    string:sum = raw digest_of(raw buf_view(@b));
+    drop buf_str(@b, sum);
+    pass (raw buf_take(@b));
+};
+
+// What's kept under this key. One that isn't whole, or is another's, is deleted.
+func:look = Answer(string:key, int64:n) never fails {
+    string:path = raw entry_of(key);
+    if ((raw sx_stat(path)).found == Found.No) { pass (raw no_answer("none")); }
+    FileText:t = raw sx_get_file(path);
+    string:s = string_from_bytes(t.text.ptr, t.text.len);
+    if ((t.bad.len == 0i64) && (s.len >= 88i64)) {
+        Answer:a = Answer{ bad: "", said: raw t_slice(s, 56i64, s.len - 32i64), code: s.ptr[40i64] => int64, kept: true };
+        // written out again it has to be the same bytes, which tests every field
+        if ((raw t_eq(raw entry_bytes(key, @a), s)) && (raw is_answer(string_from_bytes(a.said.ptr, a.said.len), n))) { pass a; }
+    }
+    discard(raw sx_unlink(path));
+    pass (raw no_answer("none"));
+};
+
+// The first line of what it said, for a message.
+func:head_of = string(string:said) never fails {
+    int64:to = 0i64;
+    while ((to < said.len) && (to < 160i64)) decreases said.len - to { if (said.ptr[to] == 10u8) { break; } to = to + 1i64; }
+    pass (raw t_slice(said, 0i64, to));
+};
+
+func:run_solver = Answer(Asking->:a, string:file, int64:n) never fails {
+    List<string>:argv = raw list_init::<string>(a.options.count + 2i64);
+    drop l_push(@argv, string_from_bytes(a.solver.ptr, a.solver.len));
+    for (int64:i in 0i64...a.options.count) { drop l_push(@argv, string_from_bytes(a.options[i].ptr, a.options[i].len)); }
+    drop l_push(@argv, file);
+    // no variable of ours reaches it, so none can change an answer without being in the key
+    JobSpec:spec = JobSpec{ program: raw t_copy(string_from_bytes(a.solver.ptr, a.solver.len)), argv: move(argv), env: raw list_init::<string>(1i64),
+                            dir: "", group: false, one_pipe: false, own_errors: false, own_output: false };
+    Started:st = raw job_start(@spec);
+    if (st.fault != StartFault.None) { pass (raw no_answer("the solver can't be started")); }
+    bool:in_time = raw job_until(@st.job, a.limit_ms);
+    Ended:e = raw job_finish(@st.job, false);
+    Answer:r = Answer{ bad: "", said: raw buf_view(@st.job.said), code: e.code, kept: false };
+    string:head = raw head_of(string_from_bytes(r.said.ptr, r.said.len));
+    if (r.said.len == 0i64) { head = raw head_of(raw buf_view(@st.job.said_err)); }
+    drop job_free(@st.job);
+    if (!in_time)  { pass (raw no_answer("the solver took longer than its limit, and that's no answer")); }
+    if (!e.exited) { pass (raw no_answer(string_concat("the solver was ended by signal ", int_to_string(e.code)))); }
+    if (!(raw is_answer(string_from_bytes(r.said.ptr, r.said.len), n))) {
+        string:m = string_concat("the solver's output isn't one answer for each of the ", int_to_string(n));
+        pass (raw no_answer(string_concat(string_concat(m, " questions; it begins: "), head)));
+    }
+    pass r;
+};
+
+// The digest of a file that has to be there. "" when it can't be read.
+func:must_have = string(Stamps->:known, string:path) never fails {
+    FileDigest:d = raw digest_by_stamp(known, path);
+    if (d.state != HashState.Done) { pass ""; }
+    pass (raw t_copy(string_from_bytes(d.digest.ptr, d.digest.len)));
+};
+
+// The solver's answer to one file: a kept one, or a new one that's kept then.
+pub func:ask = Answer(Asking->:a, Stamps->:known, string:file) never fails {
+    string:solver = raw must_have(known, string_from_bytes(a.solver.ptr, a.solver.len));
+    if (solver.len == 0i64) { pass (raw no_answer("the solver can't be read")); }
+    FileText:t = raw sx_get_file(file);
+    string:text = string_from_bytes(t.text.ptr, t.text.len);
+    if ((t.bad.len > 0i64) || (text.len == 0i64)) { pass (raw no_answer("the file isn't there, is empty or can't be read")); }
+    int64:n = raw questions(text);
+    if (n == 0i64) { pass (raw no_answer("the file asks nothing")); }
+    string:key = raw key_of(a, solver, text);
+    if (!a.fresh) {
+        Answer:old_one = raw look(key, n);
+        if (old_one.bad.len == 0i64) { pass old_one; }
+    }
+    Answer:r = raw run_solver(a, file, n);
+    if (r.bad.len > 0i64) { pass r; }
+    // the solver opened both by their names, so they have to be what the key says still
+    if (!(raw t_eq(raw must_have(known, file), raw digest_of(text)))) { pass (raw no_answer("the file changed while the solver read it")); }
+    if (!(raw t_eq(raw must_have(known, string_from_bytes(a.solver.ptr, a.solver.len)), solver))) { pass (raw no_answer("the solver changed while it ran")); }
+    // an answer that can't be kept is an answer
+    if (raw sx_mkdirs(raw DIR())) { discard(raw put_whole(raw entry_of(key), raw entry_bytes(key, @r))); }
+    pass r;
+};
+
+pub struct:Answers = { string:bad; List<Answer>:list; };
+
+// All of a program's files, in their order, up to the first without an answer.
+// None at all is an error: "nothing was asked" must not read as "all proved".
+pub func:ask_all = Answers(Asking->:a, Stamps->:known, List<string>:files) never fails {
+    Answers:r = Answers{ bad: "", list: raw list_init::<Answer>(files.count + 1i64) };
+    if (files.count == 0i64) { r.bad = "there's no file to ask the solver about"; pass r; }
+    for (int64:i in 0i64...files.count) {
+        Answer:x = raw ask(a, known, raw l_view(files, i));
+        if (x.bad.len > 0i64) {
+            r.bad = string_concat(string_concat(raw l_view(files, i), ": "), string_from_bytes(x.bad.ptr, x.bad.len));
+            pass r;
+        }
+        drop list_push(@r.list, move(x));
+    }
+    pass r;
+};

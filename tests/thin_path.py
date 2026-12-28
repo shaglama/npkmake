@@ -349,7 +349,7 @@ def refusals(new):
     c.name = "refusals, command line"
     for idle in ("-j3", "-n", "-q", "-t", "-k", "-S", "-i", "-l2", "-O", "-s", "-w", "-p", "-e", "-r", "-R", "-Ix", "-ox", "-Wx", "--eval=x",
                  "--warn-undefined-variables", "--hash", "--explain-file=x", "--graph=dot", "--trace-file=x", "--fresh-proofs",
-                 "--strict-tools", "--jobserver-auth=3,4", "--no-print-directory", "--no-silent"):
+                 "--jobserver-auth=3,4", "--no-print-directory", "--no-silent"):
         c.run(2, idle, says=["NPKMAKE-CLI-001", "has no effect in this version yet"])
     c.run(2, "--nope", says=["NPKMAKE-CLI-001", "usage:"])
     c.run(2, "-C", "not-there", says=["NPKMAKE-CLI-001", "no such directory"])

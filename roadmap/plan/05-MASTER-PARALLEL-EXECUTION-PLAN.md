@@ -60,7 +60,7 @@
 - **NIKOS** still covers `src/contracts/dag_spec.npk` only.
 - **Planted faults:** 173.
 
-**Stage 3, its second part, as it was built.** `WP-19` to `WP-21`, `AT-12` and `AT-13` are done, and the part of `AT-10` that waited for `WP-21`: a header that's gone, in an `Npkfile`. Its other part is still open, the depfiles that `npkcee` and `npkasm` wrote themselves. `WP-22` and `WP-23` are open, and `WP-23` needs the pinned Z3.
+**Stage 3, its second part, as it was built.** `WP-19` to `WP-21`, `AT-12` and `AT-13` are done, and the part of `AT-10` that waited for `WP-21`: a header that's gone, in an `Npkfile`. Its other part is still open, the depfiles that `npkcee` and `npkasm` wrote themselves. `WP-22` and `WP-23` were open then.
 
 - **Stamps have a file of their own** (doc 02 §2), `src/sys/stamps.npk` holds them, and the state file's format is what it was. The plan had them in the state file, once for each target that reads a file.
 - **An input written during the recipe.** The plan hashed a depfile's inputs after the recipe and didn't say what holds if one was changed meanwhile. Then the trace would have named content that the recipe never saw. Now it isn't written (doc 02 §3).
@@ -70,6 +70,14 @@
 - **Both levels run at the same time** in `tests/run.py`.
 - **`NIKOS`** still covers `src/contracts/dag_spec.npk` only, with the two decisions about times that are new there.
 - **Planted faults:** 212.
+
+**Stage 3, its last part, as it was built.** `WP-22`, `WP-23` and `AT-26` are done, and with them the stage, but for the part of `AT-10` that waits for `npkcee`'s and `npkasm`'s own depfiles.
+
+- **The list for `--strict-tools`** had no form in the plan. It has the one of `sha256sum` now (doc 02 §6).
+- **Nothing asks the cache of answers yet.** `src/cache/proof.npk` is there and tested by itself. Who asks is `npkg`, by a hook that it doesn't have yet (doc 02 §5.2), so `--fresh-proofs` is still refused.
+- **Z3 4.16.0** is pinned by its version, as Nitpick does it. `npkcee`'s questions aren't in the test: its 50 files are what `npkc` writes about `src/npkmake.npk`, with the options in Nitpick's own `nitpick.toml`.
+- **One solver at a time.** That proof jobs take a slot (doc 03 §3.5) begins with Stage 4.
+- **Planted faults:** 237.
 
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 

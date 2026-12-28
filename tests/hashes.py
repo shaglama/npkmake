@@ -858,7 +858,39 @@ def state_tag_7(new):
     return 6
 
 
-FIXED = [stamps, writes_in_one_step, stamps_damage, stopped_commits, depfiles_in_rules, state_tag_7]
+def strict_tools(new):
+    """`--strict-tools`: nothing runs with a tool that npkmake.tools doesn't have as it is."""
+    c = new("strict_tools")
+    c.write("a", "x")
+    c.write("t/x", "1")
+    c.write("w", '#!/bin/sh\necho "$2" >> jobs\ncp "$1" "$2"\n', 0o755)
+    c.write("Npkfile", 'default ["c", "d"]\nrule "b" : ["a"] { run ["./w", "a", "b"] }\nrule "c" : ["b"] { tools = ["t"] run ["./w", "b", "c"] }\n'
+                       'rule "gen" : ["w"] { shell "cp w gen" }\nrule "d" : ["a", "gen"] { run ["./gen", "a", "d"] }\n')
+    strict = lambda *a, **k: c.run(*a[:1], "--strict-tools", *a[1:], **k)  # noqa: E731
+    strict(2, says=["NPKMAKE-TOOL-002", "isn't there"])
+    pins = "# made by sha256sum\n\n" + subprocess.run(["sha256sum", "w", "/bin/sh", "/usr/bin/cp"], cwd=c.dir, capture_output=True, text=True).stdout
+    c.write("npkmake.tools", pins.replace("  w", "  ./w"))
+    strict(1, "c", jobs=["b"], says=["NPKMAKE-TOOL-001", "t has the digest", "doesn't name it; for c"])
+    tree = c.out.split("t has the digest ")[1][:64]
+    pins += tree + " *t\n"
+    c.write("npkmake.tools", pins)
+    strict(0, jobs=["c", "d"])                        # `gen` isn't on the list, and this build made it
+    strict(0, jobs=[], says="nothing to do")
+    c.write("w", c.read("w") + b"# more\n")
+    strict(1, "b", jobs=[], says=["w has the digest " + sha(c.read("w")).hex(), "npkmake.tools has another; for b"])
+    c.run(0, "b", jobs=["b"])                         # without the option it's only a reason to run
+    c.write("t/x", "2")
+    strict(1, "c", jobs=[], says="NPKMAKE-TOOL-001")
+    good = "0" * 64
+    bad = [good[1:] + "  w", good + " w", good + "  ", good[:-1] + "G  w", good[:-1] + "F  w", "\\" + good + "  w", good + "  w\n" + good + "  ./w", good]
+    for i, b in enumerate(bad):
+        c.name = f"strict_tools, list {i}"
+        c.write("npkmake.tools", "#\n" + b + "\n")
+        strict(2, jobs=[], says=["NPKMAKE-TOOL-002", f"npkmake.tools:{3 if i == 6 else 2}: "])
+    return 7 + len(bad)
+
+
+FIXED = [strict_tools, stamps, writes_in_one_step, stamps_damage, stopped_commits, depfiles_in_rules, state_tag_7]
 
 
 def run_all(program, root, many, rows=True):

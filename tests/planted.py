@@ -237,6 +237,32 @@ FAULTS = [
     ("sched/scheduler", "seen.discovered_same = (store.recs[at].has_depfile == has_dep);", "seen.discovered_same = true;"),
     ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = raw same_files(store.recs[at].found, looked.list); }", ""),
     ("sched/scheduler", "if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, makers, which, last)) < 0i64); }", ""),
+    # tools against the list, and the solver's answers
+    ("cache/pin_check", "if (raw t_eq(string_from_bytes(p.digests[n.i].ptr, p.digests[n.i].len), digest)) { pass \"\"; }", "pass \"\";"),
+    ("cache/pin_check", "if (n.i < p.digests.count) { pass string_concat(\"a second line for \", name); }", ""),
+    ("cache/pin_check", "if ((hi < 0i64) || (lo < 0i64)) { pass \"\"; }", ""),
+    ("sched/scheduler", "if ((raw maker_in(makers, raw p_clean(t))) >= 0i64) { continue; }", ""),
+    ("sched/scheduler", "if (fault.len == 0i64) { continue; }", "continue;"),
+    ("npkmake", "if (store.pins.msg.len > 0i64) {", "if (false) {"),
+    ("cache/proof", "    drop put(@b, solver);\n", ""),
+    ("cache/proof", "    drop put(@b, text);\n", ""),
+    ("cache/proof", "{ drop put(@b, string_from_bytes(a.options[i].ptr, a.options[i].len)); }", "{ drop buf_str(@b, string_from_bytes(a.options[i].ptr, a.options[i].len)); }"),
+    ("cache/proof", "(raw t_eq(raw entry_bytes(key, @a), s)) && ", ""),
+    ("cache/proof", " && (raw is_answer(string_from_bytes(a.said.ptr, a.said.len), n))", ""),
+    ("cache/proof", "if (!in_time)  {", "if (false) {"),
+    ("cache/proof", "if (!e.exited) {", "if (false) {"),
+    ("cache/proof", "if (!(raw is_answer(string_from_bytes(r.said.ptr, r.said.len), n))) {", "if (r.said.len == 0i64) {"),
+    ("cache/proof", "pass ((from == said.len) && (got == n));", "pass (got == n);"),
+    ("cache/proof", "pass ((from == said.len) && (got == n));", "pass ((from == said.len) && (got >= n));"),
+    ("cache/proof", "if (!(raw t_eq(raw must_have(known, file), raw digest_of(text)))) {", "if (false) {"),
+    ("cache/proof", "if (!(raw t_eq(raw must_have(known, string_from_bytes(a.solver.ptr, a.solver.len)), solver))) {", "if (false) {"),
+    ("cache/proof", "    if (!a.fresh) {", "    if (true) {"),
+    ("cache/proof", "if (n == 0i64) { pass (raw no_answer(\"the file asks nothing\")); }", ""),
+    ("cache/proof", "if (files.count == 0i64) {", "if (false) {"),
+    ("cache/proof", "if (c == 59u8)  { to = 10u8; }", ""),
+    ("cache/proof", "if (c == 34u8)  { to = 34u8; }", ""),
+    ("cache/proof", "if (c == 124u8) { to = 124u8; }", ""),
+    ("sys/launch", "if (left <= 0i64) { drop job_signal(j, 9i64); pass false; }", "if (left <= 0i64) { pass false; }"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -254,7 +280,8 @@ PARSE = [("tests/drive/makefile_.npk", "makefile", "import makefiles as m, remak
          ("tests/drive/depfile_.npk", "depfile", "import depfiles, makefiles; n, k, bad = depfiles.run_all(program, makefiles, (program.parent / 'makefile', gnu), work); assert not bad, bad[0]")]
 RUNS = [("src/npkmake.npk", "npkmake", "import makeruns as m; bad = m.run_all(program, gnu, work / 'c', m.CASES) + m.own(program, work / 'o')[1] + m.graphs(program, work / 'g'); assert not bad, bad[0]")]
 HASHES = [("src/npkmake.npk", "npkmake", "import hashes; hashes.run_all(program, work / 'h', 40, False)")]
-CHECKS = {"cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3], "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES,
+ANSWERS = [("tests/drive/answers_.npk", "answers", "import answers; answers.run_all(program, work / 'a')")]
+CHECKS = {"cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:], "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3], "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES,
           "parse/depfile": PARSE + HASHES, "contracts/dag_spec": THIN + HASHES, "graph/topo": THIN + PARSE[2:3] + HASHES,
           "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS, "driver/make_main": RUNS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 

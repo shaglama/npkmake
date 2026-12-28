@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs every check up to this stage.
 
-    LLVM_BIN=/path/to/llvm-20.1.8/bin NIKOS_BIN=/path/to/nikos-2.5.2/bin GNU_MAKE=/path/to/make-4.4.1 tests/run.py
+    LLVM_BIN=/path/to/llvm-20.1.8/bin NIKOS_BIN=/path/to/nikos-2.5.2/bin GNU_MAKE=/path/to/make-4.4.1 Z3=/path/to/z3 tests/run.py
 
 --no-nikos leaves the analyzer out. The run then ends with exit code 2 and says
 that AT-02 is open, because a gate that didn't run hasn't passed.
@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
+import answers  # noqa: E402
 import depfiles  # noqa: E402
 import hashes  # noqa: E402
 import makefiles  # noqa: E402
@@ -139,6 +140,19 @@ def gnu_make():
     return program
 
 
+def solver():
+    """The pinned Z3."""
+    program = os.environ.get("Z3")
+    need(program, "AT-26: set Z3 to the solver's program")
+    due = "Z3 version " + tomllib.loads((ROOT / "tests/tools.toml").read_text())["z3"]["version"] + " "
+    try:
+        said = subprocess.run([program, "--version"], capture_output=True, text=True, env={}).stdout
+    except OSError as e:
+        said = str(e)
+    need(said.startswith(due), f"Z3 has to be {due}, and it says {said!r}")
+    return str(Path(program).resolve())
+
+
 def differences(gate, bad):
     for case, gnu, ours in bad[:5]:
         print(f"{gate}: {case!r}\n    due:  {gnu!r}\n    ours: {ours!r}", file=sys.stderr)
@@ -191,7 +205,13 @@ def stage_2(tmp, level, gnu, npkmake):
     print(f"AT-10  passed at {level}: {n} depfiles for an Npkfile, and {k} in a Makefile")
 
 
-def stage_3(tmp, level, gnu, npkmake):
+def stage_3(tmp, level, gnu, npkmake, z3):
+    drive = tmp / f"answers{level}"
+    build(level, "tests/drive/answers_.npk", drive)
+    n = answers.run_all(drive, tmp / f"answers{level}.d")
+    many, said = answers.real(drive, tmp / f"answers{level}.d", z3, ROOT)
+    print(f"AT-26  passed at {level}: {n} cases with a solver of our own, and {many} files asked of Z3 once and answered twice, "
+          f"with {said['unsat']} unsat, {said['sat']} sat and {said['unknown']} unknown")
     fixtures, stops, rows, builds = hashes.run_all(npkmake, tmp / f"hashes{level}.d", 120)
     print(f"AT-12  passed at {level}: {fixtures} cases of stamps, state files and depfiles, and the commit stopped at each of {stops} places")
     print(f"AT-13  passed at {level}: {rows} rows of the model's table, and {builds} builds of random projects, each file and each reason as the model has them")
@@ -212,14 +232,14 @@ def stage_3(tmp, level, gnu, npkmake):
           f"and all but {len(bad)} of {many} random builds")
 
 
-def at_level(tmp, level, gnu):
+def at_level(tmp, level, gnu, z3):
     stage_1(tmp, level, gnu)
     program = tmp / f"npkmake{level}"
     build(level, "src/npkmake.npk", program)
     n = thin_path.run_all(program, tmp / f"work{level}")
     print(f"AT-25  passed at {level}: the five runs, and {n} more cases")
     stage_2(tmp, level, gnu, program)
-    stage_3(tmp, level, gnu, program)
+    stage_3(tmp, level, gnu, program, z3)
 
 
 def main():
@@ -228,7 +248,7 @@ def main():
     nikos = os.environ.get("NIKOS_BIN")
     need(args or nikos, "AT-02: set NIKOS_BIN to the directory with ikos and ikos-analyzer")
     need(os.environ.get("LLVM_BIN"), "set LLVM_BIN to the directory with llc, opt and ld.lld")
-    gnu = gnu_make()
+    gnu, z3 = gnu_make(), solver()
     need((ROOT / "tests/corpus/cache/zlib/Makefile").exists(), "AT-09: run tests/corpus/fetch.sh first")
     with tempfile.TemporaryDirectory(prefix="npkmake-tests-") as t:
         tmp = Path(t)
@@ -237,12 +257,12 @@ def main():
             at_02(tmp, Path(nikos))
         # both levels at once: each has its own programs and directories
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            for j in [pool.submit(at_level, tmp, level, gnu) for level in ("-O0", "-O2")]:
+            for j in [pool.submit(at_level, tmp, level, gnu, z3) for level in ("-O0", "-O2")]:
                 j.result()
     if args:
         print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all gates of the first two parts of stage 3, and those before, passed")
+    print("all gates up to stage 3 passed")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/graph_nodes.npk".*;
 use "../contracts/session.npk".*;
 use "../cache/key.npk".*;
+use "../cache/pin_check.npk".*;
 use "../cache/state.npk".*;
 use "../graph/topo.npk".*;
 use "../parse/depfile.npk".*;
@@ -378,6 +379,17 @@ func:build_one = int64(BuildFile->:f, Makers->:makers, int64:which, List<string>
         drop list_push(@tools.list, PathDigest{
             path: raw t_copy(string_from_bytes(named.list[i].path.ptr, named.list[i].path.len)),
             digest: raw t_copy(string_from_bytes(named.list[i].digest.ptr, named.list[i].digest.len)) });
+    }
+    if (store.pins.wanted) {
+        for (int64:i in 0i64...tools.list.count) {
+            string:t = raw t_copy(string_from_bytes(tools.list[i].path.ptr, tools.list[i].path.len));
+            // one that this build made is as good as what it was made from
+            if ((raw maker_in(makers, raw p_clean(t))) >= 0i64) { continue; }
+            string:fault = raw pin_fault(@store.pins, t, string_from_bytes(tools.list[i].digest.ptr, tools.list[i].digest.len));
+            if (fault.len == 0i64) { continue; }
+            drop report(Diag.ToolNotPinned, string_concat(string_concat(fault, "; for "), target));
+            pass (0i64 - 1i64);
+        }
     }
     List<string>:outputs = raw list_init::<string>(1i64);
     if (!r.phony) { outputs = raw l_copy(r.outputs); }

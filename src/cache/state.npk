@@ -12,12 +12,14 @@ use "../contracts/handles.npk".*;
 use "../eval/strpool.npk".*;
 use "../sys/stamps.npk".*;
 use "../sys/sys_ext.npk".*;
+use "./pin_check.npk".*;
 use "./serialize.npk".*;
 
 pub struct:Store = {
     List<TraceRecord>:recs;    // sorted by target
     List<string>:mine;         // the targets that this build recorded
     Stamps:stamps;
+    Pins:pins;                 // --strict-tools
     bool:stepped;              // the files' clock went on since the build began
 };
 
@@ -99,7 +101,7 @@ func:read_disk = List<TraceRecord>(bool:warn) never fails {
 };
 
 pub func:store_open = Store(bool:rehash) never fails {
-    Store:s = Store{ recs: raw read_disk(true), mine: raw list_init::<string>(8i64), stamps: raw stamps_init(), stepped: false };
+    Store:s = Store{ recs: raw read_disk(true), mine: raw list_init::<string>(8i64), stamps: raw stamps_init(), pins: raw pins_none(), stepped: false };
     // with --rehash each file is read once in this build; what's on the disk stays
     // there until a new stamp takes its place
     if (!rehash) { drop read_stamps(@s.stamps, true); }
@@ -148,10 +150,27 @@ func:clear_left = NIL() never fails {
     Listing:l = raw sx_list(raw DIR());
     for (int64:i in 0i64...l.names.count) {
         string:n = raw l_view(l.names, i);
-        if (!((raw t_starts(n, "state.tmp.")) || (raw t_starts(n, "stamps.tmp.")))) { continue; }
+        bool:left = ((raw t_starts(n, "state.tmp.")) || (raw t_starts(n, "stamps.tmp.")) || (raw t_starts(n, "answer.tmp.")));
+        if (!left) { continue; }
         discard(raw sx_unlink(string_concat(string_concat(raw DIR(), "/"), n)));
     }
     pass NIL;
+};
+
+// A file by itself, whole or not at all, and flushed. It waits for the lock,
+// since `clear_left` takes away what lies there without one.
+pub func:put_whole = bool(string:path, string:data) never fails {
+    Result<fd>:lk = sx_lock(".npkmake/lock");
+    if (lk.is_error) { pass false; }
+    drop clear_left();
+    // beside the state file, so what a stopped build left is found there
+    string:tmp = raw tmp_name(".npkmake/answer");
+    bool:ok = raw write_tmp(tmp, data, true);
+    if (ok) { ok = raw sx_rename(tmp, path); }
+    if (ok) { ok = raw sx_fsync(raw p_dir(path)); }
+    if (!ok) { discard(raw sx_unlink(tmp)); }
+    drop sx_unlock(lk.value);
+    pass ok;
 };
 
 func:commit_records = bool(Store->:s) never fails {

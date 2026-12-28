@@ -199,6 +199,26 @@ pub func:job_signal = NIL(Job->:j, int64:n) never fails {
     pass NIL;
 };
 
+// Waits at most `ms` for the job's end, and kills it then: false. `job_finish`
+// has to come after it.
+pub func:job_until = bool(Job->:j, int64:ms) never fails {
+    int64:from = mono_now();
+    // each turn waits for the job, its pipes or the time that's left
+    while (true) unbounded {
+        drop job_read(j);
+        int64:left = ms - (((mono_now()) - from) / 1000000i64);
+        if (left <= 0i64) { drop job_signal(j, 9i64); pass false; }
+        List<int64>:fds = raw list_init::<int64>(3i64);
+        if (j.out >= 0i64) { drop list_push(@fds, j.out); }
+        if (j.err >= 0i64) { drop list_push(@fds, j.err); }
+        drop list_push(@fds, j.pidfd);
+        Result<List<int64>>:p = sx_poll(fds, left);
+        if (p.is_error) { if (p.err == Interrupted) { continue; } pass true; }
+        if (p.value[fds.count - 1i64] != 0i64) { pass true; }
+    }
+    pass true;
+};
+
 // Waits for the job's end and gives back its place. What it wrote stays in
 // `said` and `said_err`; `job_free` frees that.
 //
