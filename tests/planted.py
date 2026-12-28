@@ -209,7 +209,7 @@ FAULTS = [
     ("cache/serialize", "pass ((high << 32i64) | low);", "pass low;"),
     ("cache/serialize", "if (plen != (body_end - o.r.at)) { o.r.ok = false; }", ""),
     ("cache/serialize", "if (o.r.at != o.r.stop_at) { pass false; }", ""),
-    ("cache/state", "    drop clear_left();\n", ""),
+    ("cache/state", "    drop clear_left();\n    bool:ok = true;\n", "    bool:ok = true;\n"),
     ("cache/state", "    drop read_stamps(@all, false);\n", ""),
     ("cache/state", "all.files[i].have = ((now.found == Found.Yes) && (raw stamp_same(now.stamp, all.files[i].stamp)));", ""),
     ("cache/state", "if (lk.is_error) { pass none; }", "if (lk.is_error) { pass false; }"),
