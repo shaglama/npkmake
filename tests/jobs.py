@@ -146,14 +146,23 @@ def joined_server(b):
             got = out.read().decode()
         need(got == says, f"--jobserver-auth={auth} gives {got!r}")
         n += 1
-    # two processes and one token: `poll` wakes both, and one of them gets it
+    # Four processes each have a slot of their own and race for one token.
+    # Hold the first jobs until five have started. Otherwise a process can
+    # finish its jobs before the last one gets scheduled. Bound the wait so
+    # a lost token still fails the peak count below.
     d = b.dir()
     f = fifo(d, 1)
     log = d / "log"
+    wait = f'i=0; while [ "$i" -lt 200 ] && [ "$(wc -l < {log})" -lt 5 ]; do sleep .02; i=$((i+1)); done'
+    commands = [record(log, .02, wait)] * 2 + [record(log, .02)] * 10
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda _: b.ran("run", 6, f"fifo:{d}/s", "through", "-", "-", *[record(log, .02)] * 12), range(4)))
-    need(most_at_once(log.read_text()) == 5, f"four processes with one token had {most_at_once(log.read_text())} jobs at once")
+        list(pool.map(lambda _: b.ran("run", 6, f"fifo:{d}/s", "through", "-", "-", *commands), range(4)))
+    text = log.read_text()
+    need(text.count("+") == 48, f"four processes started {text.count('+')} of 48 jobs")
+    peak = most_at_once(text)
+    need(peak == 5, f"four processes with one token had {peak} jobs at once")
     need(tokens(f) == b"+", "the token didn't come back")
+    os.close(f)
     n += 1
     # somebody else was quicker: the server is as good as before
     d = b.dir()
