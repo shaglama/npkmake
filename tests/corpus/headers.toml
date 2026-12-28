@@ -1,0 +1,7 @@
+# What the projects of pins.toml need and don't bring along. tests/corpus/fetch.sh
+# gets these too. Their files are copied in before a build, as `extra` in pins.toml says.
+
+[stb]
+repo = "https://github.com/nothings/stb"
+commit = "21866938dc8288aec83f31bb02e655a0d3847cd7"
+license = "MIT or public domain"

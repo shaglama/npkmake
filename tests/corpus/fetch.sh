@@ -1,12 +1,14 @@
 #!/bin/sh
-# Gets the projects of pins.toml into tests/corpus/cache/, each at its commit.
+# Gets the projects of pins.toml, and what headers.toml names, into
+# tests/corpus/cache/, each at its commit.
 # Nothing of theirs is run.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-python3 - "$here/pins.toml" <<'P' | while read -r name repo commit; do
+python3 - "$here/pins.toml" "$here/headers.toml" <<'P' | while read -r name repo commit; do
 import sys, tomllib
-for name, p in tomllib.load(open(sys.argv[1], "rb")).items():
-    print(name, p["repo"], p["commit"])
+for file in sys.argv[1:]:
+    for name, p in tomllib.load(open(file, "rb")).items():
+        print(name, p["repo"], p["commit"])
 P
     dir="$here/cache/$name"
     if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" != "$commit" ]; then

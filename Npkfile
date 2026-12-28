@@ -1,0 +1,16 @@
+# npkmake builds itself. The first one comes from scripts/build.sh, which also
+# checks the versions of the tools; scripts/toolchain.sh has to have run.
+#
+#   LLVM_BIN=/path/to/llvm-20.1.8/bin build/npkmake -j4
+
+let LLVM := env("LLVM_BIN") + "/"
+
+npk_binary "build/npkmake" {
+    entry     = "src/npkmake.npk"
+    compiler  = ".nitpick/build/npkc"
+    optimizer = LLVM + "opt"
+    llc       = LLVM + "llc"
+    linker    = LLVM + "ld.lld"
+    opt       = "-O2"
+    tools     = [".nitpick/lib"]
+}

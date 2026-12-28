@@ -6,7 +6,8 @@
 --no-nikos leaves the analyzer out. The run then ends with exit code 2 and says
 that AT-02 is open, because a gate that didn't run hasn't passed.
 Only Python's own library is used, but for the validator of AT-19. tests/corpus/fetch.sh gets the seven projects
-whose Makefiles are read; none of their commands is run.
+whose Makefiles are read. AT-24 builds them and runs their own tests in a temporary directory, and nothing else
+here runs a command of theirs.
 """
 import concurrent.futures
 import filecmp
@@ -21,18 +22,21 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent / "trophies")]
 sys.dont_write_bytecode = True
 import answers  # noqa: E402
 import depfiles  # noqa: E402
 import hashes  # noqa: E402
+import itself  # noqa: E402
 import jobs  # noqa: E402
 import makejobs  # noqa: E402
 import makefiles  # noqa: E402
 import makeruns  # noqa: E402
+import malformed  # noqa: E402
 import npkfiles  # noqa: E402
 import npkjobs  # noqa: E402
 import options  # noqa: E402
+import projects  # noqa: E402
 import proofs  # noqa: E402
 import remake  # noqa: E402
 import reports  # noqa: E402
@@ -324,6 +328,21 @@ GROUPS = (makejobs_group, npkjobs_group, jobs_group, random_makejobs_group, make
           reports_group, proofs_group, system_group, answers_group, options_group, thin_group)
 
 
+def trophies(tmp, npkmake):
+    """The rungs of the ladder that this release has to stand on, with the program that people would use."""
+    root = tmp / "rung1"
+    size, same = itself.itself(npkmake, root)
+    need(same, "AT-21: npkmake built itself, and scripts/build.sh makes another program")
+    print(f"AT-21  passed: npkmake built itself, {size} bytes, the same as scripts/build.sh makes")
+    built = projects.run_all(npkmake, gnu_make(), tmp)
+    need(not any(bad for _, bad, *_ in built), "AT-24:\n" + "\n".join(f"{name}: {b}" for name, bad, *_ in built for b in bad))
+    print(f"AT-24  passed: {len(built)} projects build as with GNU Make, {sum(b[3] for b in built)} files, and the tests of the {sum(b[4] > 0 for b in built)} that have some pass")
+    ends, bad = malformed.run_all(npkmake, tmp, 100000)
+    need(not bad, f"AT-23: {len(bad)} files, the first is {bad[:1]}")
+    print(f"AT-23  passed: {sum(sum(e.values()) for e in ends.values())} changed files, each ended by itself in its time and memory")
+    print(f"       a build of 1000 files without work takes {itself.idle(npkmake, root, 1000):.1f} ms")
+
+
 def main():
     args = sys.argv[1:]
     need(args in ([], ["--no-nikos"]), "usage: tests/run.py [--no-nikos]")
@@ -343,10 +362,15 @@ def main():
             work = [] if args else [pool.submit(at_02, tmp, Path(nikos))]
             for j in work + [pool.submit(g, tmp, level, tmp / f"npkmake{level}") for g in GROUPS for level in levels]:
                 j.result()
+        # Each of these fills the machine by itself. LLVM writes a file's name into what it
+        # makes, so the program has the name that it gets when it builds itself.
+        (tmp / "first").mkdir()
+        build("-O2", "src/npkmake.npk", tmp / "first/npkmake")
+        trophies(tmp, tmp / "first/npkmake")
     if args:
         print("AT-02 did NOT run (--no-nikos), so this isn't shown to be good")
         raise SystemExit(2)
-    print("all gates up to stage 4 passed")
+    print("all gates of 0.1.0 passed, but for the part of AT-10 that waits for the compiler")
 
 
 if __name__ == "__main__":

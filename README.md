@@ -2,11 +2,11 @@
 
 A build tool written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It rebuilds a target because its content, its command, its environment or its tools changed, and not because of a file's time. If a step gives the same bytes as before, what follows from it doesn't run.
 
-**Status: five stages of six.** It builds from an `Npkfile` or from a Makefile, with up to 16 jobs at once, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1: by times, with pattern rules, files made on the way, the usual options, and sub-makes that share one job server, whichever of the two programs they are. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
+**Status: what version 0.1.0 needs is there.** It builds from an `Npkfile` or from a Makefile, with up to 16 jobs at once, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1: by times, with pattern rules, files made on the way, the usual options, and sub-makes that share one job server, whichever of the two programs they are. It builds itself, and seven projects from the world with the same files as GNU Make: Lua, zlib, LZ4, xxHash, LibTomMath, chibicc and QOI. What's left of the plan waits for other tools of Nitpick. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
 
 ## Build it and test it
 
-You need git, Python 3.11 or later, and LLVM **20.1.8** (`llc`, `opt`, `ld.lld`), for example from [LLVM's release page](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8). For the whole test run you also need [NIKOS](https://github.com/alternative-intelligence-cp/nikos) 2.5.2 and [Z3](https://github.com/Z3Prover/z3) **4.16.0**, [GNU Make](https://ftp.gnu.org/gnu/make/) **4.4.1**, which npkmake is compared with, and a Python with the package `jsonschema` **4.26.0**, which checks the reports; another version gives other answers and is refused. LLVM is looked for in the directory that `LLVM_BIN` names, and nowhere else.
+You need git, Python 3.11 or later, and LLVM **20.1.8** (`llc`, `opt`, `ld.lld`), for example from [LLVM's release page](https://github.com/llvm/llvm-project/releases/tag/llvmorg-20.1.8). For the whole test run you also need [NIKOS](https://github.com/alternative-intelligence-cp/nikos) 2.5.2 and [Z3](https://github.com/Z3Prover/z3) **4.16.0**, [GNU Make](https://ftp.gnu.org/gnu/make/) **4.4.1**, which npkmake is compared with, and a Python with the package `jsonschema` **4.26.0**, which checks the reports; another version gives other answers and is refused. The seven projects need `gcc`, `g++`, `bash`, libpng with its header, and readline's library to build and to test themselves. LLVM is looked for in the directory that `LLVM_BIN` names, and nowhere else.
 
 ```sh
 git clone https://github.com/shaglama/npkmake
@@ -18,12 +18,16 @@ export Z3=/path/to/z3-4.16.0/bin/z3
 python3 -m venv /path/to/venv && /path/to/venv/bin/pip install jsonschema==4.26.0
 export JSONSCHEMA=/path/to/venv/bin/python
 
-tests/corpus/fetch.sh                             # gets the seven projects whose Makefiles the tests read
+tests/corpus/fetch.sh                             # gets the seven projects that the tests read and build
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 900 KB
-tests/run.py                                      # every check up to this stage, a few minutes
+tests/run.py                                      # every check, some ten minutes
 tests/planted.py                                  # plants 310 faults, and the tests must find each: an hour or less
 ```
+
+`tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.
+
+npkmake also builds itself: `build/npkmake -j4` in this directory reads its [`Npkfile`](Npkfile) and gives the same bytes as `scripts/build.sh`.
 
 `tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
 
@@ -172,11 +176,15 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-18` | Signals while jobs run, a job that ignores them, a second signal, sub-makes: no process is left, no half-written file, and no token is missing. |
 | `AT-19` | The reports of 20 and more builds hold to the schema, by a validator that others wrote, and say what the jobs' own record says. |
 | `AT-20` | Z3 proves the job server's counts, that a target starts only when nothing that it needs is open, and that the two readers of files read no byte beside them. Each statement is changed, and the code is, and none of the changed ones goes through. |
+| `AT-21` | npkmake builds itself, the result builds itself again, and all three have the same bytes. |
+| `AT-22` | The builds of `AT-11` and `AT-15`, the model's rows with 8 jobs, and `tests/planted.py`. |
+| `AT-23` | 100,000 damaged Makefiles, `Npkfile`s, depfiles and state files: each run ends by itself in 5 seconds and 512 MiB, and never with exit code 3. |
+| `AT-24` | The seven projects, built with `-j4` by GNU Make and by npkmake: the same output, the same files, the same commands with `-n`, nothing to do the second time, and their own tests pass; QOI has none. |
 | `AT-25` | The thin path's five runs. Around them: each reason to run, each message, the state file read by a second program written from the specification, damaged state files, 1,500 damaged `Npkfile`s, six builds at once, and a kill in the middle of a recipe. What ran is taken from the jobs' own record. |
 | `AT-26` | The cache of solver answers, with a solver of the test's own that gives too few answers, other words, crashes, hangs, or changes its file; damaged entries; other options. Then Z3 on 50 files that Nitpick's compiler wrote about npkmake: the same answers as without the cache, and none asked twice. |
 | `AT-27` | What a job finds when it starts: signals, group, descriptors, directory, environment; 16 jobs at once and the 17th; a job that leaves something in the background. |
 
-The seven projects' Makefiles are read and run with a shell that does nothing, so none of their commands runs. What npkmake really builds of them is a later gate. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
+In `AT-09` and `AT-11` the seven projects' Makefiles are read and run with a shell that does nothing. `AT-24` runs their real commands. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
 
 What this doesn't show: the proofs cover the few functions that are named, and not the program; nothing was run on another machine than Ubuntu 24.04; the model of `AT-13` was written by who wrote the program, where the plan asks for somebody else; and nobody but its author has reviewed the code. Not done are the depfiles that Nitpick's own C compiler and assembler write (a part of `AT-10`), and leaving out checks that were proved (`AT-14`), which waits for Nitpick's package tool.
 
