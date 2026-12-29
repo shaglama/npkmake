@@ -59,6 +59,9 @@ pub struct:RecipeLine = { StrId:text; int64:line; int64:next; };     // as it st
 pub struct:MkRecipe = { Chain:lines; int64:line; int64:file; uint8:prefix; };
 
 #[derive(Copy)]
+pub enum:Pass = { Unsaid; Exported; Kept; };     // what `export` and `unexport` said
+
+#[derive(Copy)]
 pub struct:TargetVar = {
     StrId:name;
     StrId:value;
@@ -66,7 +69,7 @@ pub struct:TargetVar = {
     Origin:origin;
     bool:adds;        // `+=` on a value that somebody else gives
     bool:own_only;      // `private`
-    bool:exported;
+    Pass:pass_on;
     int64:line;
     int64:file;
     int64:next;
@@ -145,7 +148,7 @@ pub func:makes_init = Makes() never fails {
     drop list_push(@m.recipes, MkRecipe{ lines: raw chain_none(), line: 0i64, file: 0i64, prefix: 9u8 });
     drop list_push(@m.lines, RecipeLine{ text: raw str_none(), line: 0i64, next: 0i64 });
     drop list_push(@m.vars, TargetVar{ name: raw str_none(), value: raw str_none(), flavor: Flavor.Recursive, origin: Origin.File, adds: false,
-                                       own_only: false, exported: false, line: 0i64, file: 0i64, next: 0i64 });
+                                       own_only: false, pass_on: Pass.Unsaid, line: 0i64, file: 0i64, next: 0i64 });
     drop list_push(@m.groups, raw chain_none());
     pass m;
 };

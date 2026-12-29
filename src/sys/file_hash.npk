@@ -25,17 +25,21 @@ fixed uint32[8]:START = [
 ];
 
 // `sha_end` frees the storage; one that's given up is freed with `sha_free`.
+// One block holds `h` (32 B), `w` (256 B), `part` (128 B) and `scratch` (512 B).
 pub struct:Sha = {
-    wild uint32->:h;    // the eight words of state
-    wild uint32->:w;    // 64 words of schedule
-    wild uint8->:part;  // a block that isn't whole yet, with room for its padding
-    int64:have;         // bytes that wait for a whole block
+    wild uint32->:h;      // the eight words of state
+    wild uint32->:w;      // 64 words of schedule
+    wild uint8->:part;    // a block that isn't whole yet, with room for its padding
+    wild int8->:scratch;  // staging slice for string input, without extra allocations
+    int64:have;           // bytes that wait for a whole block
     int64:total;
 };
 
 pub func:sha_init = Sha() never fails {
-    Sha:s = Sha{ h: (alloc(32i64)) =>! wild uint32->, w: (alloc(256i64)) =>! wild uint32->,
-                 part: (alloc(128i64)) =>! wild uint8->, have: 0i64, total: 0i64 };
+    wild int8->:mem = alloc(928i64);
+    Sha:s = Sha{ h: mem =>! wild uint32->, w: (#ptr_add<int8>(mem, 32i64)) =>! wild uint32->,
+                 part: (#ptr_add<int8>(mem, 288i64)) =>! wild uint8->,
+                 scratch: #ptr_add<int8>(mem, 416i64), have: 0i64, total: 0i64 };
     for (int64:i in 0i64...8i64) { s.h[i] = START[i]; }
     pass s;
 };
@@ -43,8 +47,6 @@ pub func:sha_init = Sha() never fails {
 pub func:sha_free = NIL(Sha->:s) never fails {
     if (s.have >= 0i64) {
         dalloc(s.h =>! wild int8->);
-        dalloc(s.w =>! wild int8->);
-        dalloc(s.part =>! wild int8->);
         s.have = 0i64 - 1i64;
     }
     pass NIL;
@@ -115,12 +117,20 @@ pub func:sha_add = NIL(Sha->:s, wild int8->:src, int64:n) never fails {
     pass NIL;
 };
 
+pub func:sha_str_slice = NIL(Sha->:s, string:x, int64:lo, int64:hi) never fails {
+    int64:at = lo;
+    while (at < hi) decreases hi - at {
+        int64:n = hi - at;
+        if (n > 512i64) { n = 512i64; }
+        for (int64:k in 0i64...n) { s.scratch[k] = x.ptr[at + k] =>! int8; }
+        drop sha_add(s, s.scratch, n);
+        at = at + n;
+    }
+    pass NIL;
+};
+
 pub func:sha_str = NIL(Sha->:s, string:x) never fails {
-    if (x.len == 0i64) { pass NIL; }
-    wild int8->:b = alloc(x.len);
-    discard(mcpy(b, x.ptr, x.len));
-    drop sha_add(s, b, x.len);
-    dalloc(b);
+    drop sha_str_slice(s, x, 0i64, x.len);
     pass NIL;
 };
 
@@ -137,15 +147,13 @@ pub func:sha_end = string(Sha->:s) never fails {
     }
     drop sha_block(s.h, s.w, s.part);
     if (room == 128i64) { drop sha_block(s.h, s.w, #ptr_add<uint8>(s.part, 64i64)); }
-    wild int8->:o = alloc(32i64);
     for (int64:i in 0i64...8i64) {
-        o[i * 4i64] = ((s.h[i] >> 24u32) & 255u32) =>! int8;
-        o[(i * 4i64) + 1i64] = ((s.h[i] >> 16u32) & 255u32) =>! int8;
-        o[(i * 4i64) + 2i64] = ((s.h[i] >> 8u32) & 255u32) =>! int8;
-        o[(i * 4i64) + 3i64] = (s.h[i] & 255u32) =>! int8;
+        s.part[i * 4i64] = ((s.h[i] >> 24u32) & 255u32) =>! uint8;
+        s.part[(i * 4i64) + 1i64] = ((s.h[i] >> 16u32) & 255u32) =>! uint8;
+        s.part[(i * 4i64) + 2i64] = ((s.h[i] >> 8u32) & 255u32) =>! uint8;
+        s.part[(i * 4i64) + 3i64] = (s.h[i] & 255u32) =>! uint8;
     }
-    string:d = string_concat(string_from_bytes(o, 32i64), "");
-    dalloc(o);
+    string:d = string_concat(string_from_bytes(s.part =>! wild int8->, 32i64), "");
     drop sha_free(s);
     pass d;
 };
@@ -153,6 +161,18 @@ pub func:sha_end = string(Sha->:s) never fails {
 pub func:digest_of = string(string:data) never fails {
     Sha:s = raw sha_init();
     drop sha_str(@s, data);
+    pass (raw sha_end(@s));
+};
+
+pub func:digest_buf = string(Buf->:b) never fails {
+    Sha:s = raw sha_init();
+    if (b.len > 0i64) { drop sha_add(@s, b.ptr, b.len); }
+    pass (raw sha_end(@s));
+};
+
+pub func:digest_slice = string(string:data, int64:lo, int64:hi) never fails {
+    Sha:s = raw sha_init();
+    drop sha_str_slice(@s, data, lo, hi);
     pass (raw sha_end(@s));
 };
 

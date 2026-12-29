@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Live companion to the checked-in AT-10 fixtures.
 
-    python3 tests/trophies/npkcee.py build/npkmake ../npkcee/build/npkcee
+    python3 tests/trophies/npkcee.py build/npkmake ../npkcee/build/npkcee [--ld PATH]
 
 Build a C23 program in two directories, then change only what the depfile
-names. Use GNU as and ld in place of LLVM's assembler and linker.
+names. Use GNU as and ld (or `--ld PATH`, e.g. ../npkld/build/npkld) in place
+of LLVM's assembler and linker.
 """
 import json
 import os
@@ -27,7 +28,7 @@ def need(ok, what):
         raise SystemExit(f"npkcee integration: {what}")
 
 
-def build(make, cc, work):
+def build(make, cc, work, ld="/usr/bin/ld"):
     work.mkdir()
     env = {"PATH": "/usr/bin:/bin", "HOME": str(work), "LC_ALL": "C"}
 
@@ -41,11 +42,11 @@ def build(make, cc, work):
     header.write_text("#define VALUE 3\n")
     data.write_bytes(b"\x04")
     command = [cc, "-std=c23", "-g", f"-ffile-prefix-map={work}=.", "-fno-integrated-as",
-               "--as-path=/usr/bin/as", "--ld-path=/usr/bin/ld", "-MMD", "-MP", "-MF", "app.d", "-MQ", "app", "main.c", "-o", "app"]
+               "--as-path=/usr/bin/as", f"--ld-path={ld}", "-MMD", "-MP", "-MF", "app.d", "-MQ", "app", "main.c", "-o", "app"]
     report = run(*command, "-print-programs")
     tools = dict(line.split(": ", 1) for line in report.splitlines())
     need(list(tools) == ["npkcee_core", "opt", "llc", "assembler", "linker"], report)
-    need(tools["assembler"] == "/usr/bin/as" and tools["linker"] == "/usr/bin/ld", report)
+    need(tools["assembler"] == "/usr/bin/as" and tools["linker"] == ld, report)
 
     def words(values):
         return json.dumps(values, ensure_ascii=False).replace("$", "\\$")
@@ -85,10 +86,15 @@ def build(make, cc, work):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    ld = "/usr/bin/ld"
+    if len(args) == 4 and args[2] == "--ld":
+        ld = str(Path(args[3]).resolve())
+        args = args[:2]
+    elif len(args) != 2:
         raise SystemExit(__doc__)
-    make, cc = (str(Path(p).resolve()) for p in sys.argv[1:])
+    make, cc = (str(Path(p).resolve()) for p in args)
     with tempfile.TemporaryDirectory(prefix="npkmake-cee-") as t:
-        a, b = (build(make, cc, Path(t) / name) for name in ("one", "another"))
+        a, b = (build(make, cc, Path(t) / name, ld=ld) for name in ("one", "another"))
         need(a == b, "the two builds with mapped paths differ")
-    print("npkcee passed: #embed, header edits, -MP, tool pins and identical builds in two directories")
+    print(f"npkcee passed ({Path(ld).name}): #embed, header edits, -MP, tool pins and identical builds in two directories")

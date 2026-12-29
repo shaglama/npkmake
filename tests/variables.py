@@ -89,6 +89,8 @@ def assignments():
         "N := V\n$(N)_x = 1\n$(N)$(N) += 2\n${N}{ := 3\n$(info [$(V_x)][$(VV)][$(V{)])\n",
         "export = 1\noverride = 2\ndefine = 3\nundefine := 4\nunexport = 5\nprivate = 6\n$(info $(export)$(override)$(define)$(undefine)$(unexport)$(private))\n",
         "private A = 1\nexport override B = 2\noverride export C = 3\n$(info $(A) $(B) $(C) $(origin B) $(origin C))\n",
+        "unexport A = 1\nunexport override B = 2\noverride unexport C = 3\nunexport define D\nx\nendef\n$(info $(A) $(B) $(C) $(D) $(origin B) $(origin C))\n",
+        "A != printf 'a\\r\\nb\\r\\n\\r\\n'\n$(info [$(A)][$(shell printf 'x\\r\\ny\\r\\n\\r\\n')])\n",
         "A = 1\nundefine A\n$(info [$(A)][$(origin A)][$(flavor A)])\noverride A = 2\nundefine A\n$(info [$(A)])\noverride undefine A\n$(info [$(origin A)])\n",
         "A = a$\nB := b$\n$(info [$(A)][$(value A)][$(B)])\n", "$(info [$ ][$][$\tx][$$][$$$$x][$(])])\n", "P = (p)\n$(info [$(P)][$(a(b))][$(a$(P)b)])\n",
         "a = 1\nb = a\nc = b\n$(info $($(b)) $($($(c))) $(${c}) ${$(b)} $a$b$(c))\n", "x_1_y = z\nn = 1\n$(info $(x_$(n)_y) $(x_$n_y))\n",
@@ -113,7 +115,8 @@ def exports():
               "export SHELL\n", "export CC\n", "SHELL = /bin/bash\n", "X = 1\nexport V = $(X)\nX = 2\n", "export A = $(shell echo hi)\n",
               "export EV = $(shell echo $$EV)x\n", "export A = 1\nunexport A\n", "N = A B\nA=1\nB=2\nexport $(N)\n", "MAKELEVEL = 5\n",
               "export A\nA ?= x\n$(info $(origin A)$(flavor A))\n", "unexport A\nA ?= x\n$(info $(origin A)$(flavor A))\n",
-              "export define A\none\ntwo\nendef\n", "override export A = 1\n", "export A\n", "unexport A\nexport\nA = 1\n"):
+              "export define A\none\ntwo\nendef\n", "override export A = 1\n", "export A\n", "unexport A\nexport\nA = 1\n",
+              "export\nunexport A = 1\n", "unexport EV = 2\n", "override unexport EV = 3\n"):
         for args, opt in (((), ()), (("A=cmd", "c.d=2"), ()), ((), ("-e",))):
             yield t, args, opt
 

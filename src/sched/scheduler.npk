@@ -9,10 +9,12 @@ use "../contracts/ast_rules.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/graph_nodes.npk".*;
+use "../contracts/handles.npk".*;
 use "../contracts/session.npk".*;
 use "../cache/key.npk".*;
 use "../cache/pin_check.npk".*;
 use "../cache/state.npk".*;
+use "../eval/strpool.npk".*;
 use "../graph/topo.npk".*;
 use "../parse/depfile.npk".*;
 use "../sys/file_hash.npk".*;
@@ -54,14 +56,53 @@ func:recipe_env = List<string>(List<string>->:more) never fails {
 };
 
 // The file that a step starts, from here; `dir` is where it runs.
-func:program_of = string(string:word, string:dir) never fails {
-    if ((dir.len > 0i64) && (raw t_has_byte(word, 47u8)) && (!(raw t_starts(word, "/")))) {
-        pass (raw find_program(string_concat(string_concat(dir, "/"), word), ""));
+func:program_of = string(Build->:b, int64:gen, string:word, string:dir) never fails {
+    if (word.len == 0i64) { pass ""; }
+    bool:rel_slash = ((dir.len > 0i64) && (raw t_has_byte(word, 47u8)) && (!(raw t_starts(word, "/"))));
+    string:key = raw t_copy(word);
+    if (rel_slash) { key = string_concat(string_concat(dir, "/"), word); }
+    StrId:id = raw pool_find(@b.prog_keys, key);
+    if ((id.i > 0i64) && (b.prog_gen[id.i] == gen)) {
+        pass (raw t_copy(string_from_bytes(b.prog_vals[id.i].ptr, b.prog_vals[id.i].len)));
     }
-    EnvVar:p = raw sx_env("PATH");
-    if (!p.set) { p.value = ""; }
-    if (!p.set && !(raw t_has_byte(word, 47u8))) { pass ""; }
-    pass (raw find_program(word, string_from_bytes(p.value.ptr, p.value.len)));
+    string:res = "";
+    if (rel_slash) {
+        res = raw find_program(key, "");
+    } else if (b.has_path || (raw t_has_byte(word, 47u8))) {
+        string:pv = "";
+        if (b.has_path) { pv = string_from_bytes(b.path_env.ptr, b.path_env.len); }
+        res = raw find_program(word, pv);
+    }
+    StrId:slot = raw pool_add(@b.prog_keys, key);
+    if (slot.i == b.prog_vals.count) {
+        drop l_push(@b.prog_vals, res);
+        drop list_push(@b.prog_gen, gen);
+    } else {
+        b.prog_vals[slot.i] = raw t_copy(res);
+        b.prog_gen[slot.i] = gen;
+    }
+    pass res;
+};
+
+func:tree_cached = FileDigest(Build->:b, Stamps->:known, string:dir) never fails {
+    StrId:id = raw pool_find(@b.tree_keys, dir);
+    if ((id.i > 0i64) && (b.tree_gen[id.i] == known.gen)) {
+        FileDigest->:v = @b.tree_vals[id.i];
+        pass FileDigest{ state: v.state, digest: raw t_copy(string_from_bytes(v.digest.ptr, v.digest.len)), stamp: v.stamp };
+    }
+    FileDigest:d = raw tree_digest(known, dir);
+    if (d.state == HashState.Done) {
+        StrId:slot = raw pool_add(@b.tree_keys, dir);
+        FileDigest:cp = FileDigest{ state: d.state, digest: raw t_copy(string_from_bytes(d.digest.ptr, d.digest.len)), stamp: d.stamp };
+        if (slot.i == b.tree_vals.count) {
+            drop list_push(@b.tree_vals, move(cp));
+            drop list_push(@b.tree_gen, known.gen);
+        } else {
+            b.tree_vals[slot.i] = move(cp);
+            b.tree_gen[slot.i] = known.gen;
+        }
+    }
+    pass d;
 };
 
 // A word as a shell would need it, so that a printed line can be tried by hand.
@@ -92,21 +133,22 @@ struct:Files = { bool:ok; bool:all_there; List<PathDigest>:list; List<StatStamp>
 enum:Dirs = { Refused; ByNames; Whole; };
 
 // The digests of files, in order. A missing one has an empty digest.
-func:digest_all = Files(Stamps->:known, List<string>:paths, Dirs:dirs) never fails {
-    Files:f = Files{ ok: true, all_there: true, list: raw list_init::<PathDigest>(paths.count + 1i64),
-                     stamps: raw list_init::<StatStamp>(paths.count + 1i64), bad: "", why: HashState.Done };
-    for (int64:i in 0i64...paths.count) {
-        FileDigest:d = raw digest_by_stamp(known, raw l_view(paths, i));
-        if ((d.state == HashState.Directory) && (dirs == Dirs.ByNames)) { d = raw names_digest(raw l_view(paths, i)); }
-        if ((d.state == HashState.Directory) && (dirs == Dirs.Whole))   { d = raw tree_digest(known, raw l_view(paths, i)); }
+func:digest_all = Files(Build->:b, Stamps->:known, List<string>->:paths, Dirs:dirs) never fails {
+    Files:f = Files{ ok: true, all_there: true, list: raw list_init::<PathDigest>((<-paths).count + 1i64),
+                     stamps: raw list_init::<StatStamp>((<-paths).count + 1i64), bad: "", why: HashState.Done };
+    for (int64:i in 0i64...(<-paths).count) {
+        string:p = string_from_bytes((<-paths)[i].ptr, (<-paths)[i].len);
+        FileDigest:d = raw digest_by_stamp(known, p);
+        if ((d.state == HashState.Directory) && (dirs == Dirs.ByNames)) { d = raw names_digest(p); }
+        if ((d.state == HashState.Directory) && (dirs == Dirs.Whole))   { d = raw tree_cached(b, known, p); }
         if (d.state != HashState.Done) {
             f.all_there = false;
-            if (f.bad.len == 0i64) { f.bad = raw t_copy(raw l_view(paths, i)); f.why = d.state; }
+            if (f.bad.len == 0i64) { f.bad = raw t_copy(p); f.why = d.state; }
             if (d.state != HashState.Missing) { f.ok = false; }
         }
         drop list_push(@f.stamps, d.stamp);
-        drop list_push(@f.list, PathDigest{ path: raw t_copy(raw l_view(paths, i)),
-                                            digest: raw t_copy(string_from_bytes(d.digest.ptr, d.digest.len)) });
+        drop list_push(@f.list, PathDigest{ path: raw t_copy(p),
+                                            digest: move(d.digest) });
     }
     pass f;
 };
@@ -157,7 +199,7 @@ func:plain_word = string(string:text) never fails {
     pass (raw t_slice(text, from, to));
 };
 
-func:programs_of = Files(Stamps->:known, Rule->:r) never fails {
+func:programs_of = Files(Build->:b, Stamps->:known, Rule->:r) never fails {
     List<string>:found = raw list_init::<string>(r.steps.count + 1i64);
     string:dir = string_from_bytes(r.cwd.ptr, r.cwd.len);
     for (int64:i in 0i64...r.steps.count) {
@@ -166,12 +208,12 @@ func:programs_of = Files(Stamps->:known, Rule->:r) never fails {
             // the first word, if it's a plain one that `PATH` leads to; the rest isn't known
             string:first = raw plain_word(raw l_view(r.steps[i].argv, 0i64));
             if (first.len > 0i64) {
-                string:q = raw program_of(first, dir);
+                string:q = raw program_of(b, known.gen, first, dir);
                 if (q.len > 0i64) { drop l_push(@found, q); }
             }
             continue;
         }
-        string:p = raw program_of(raw l_view(r.steps[i].argv, 0i64), dir);
+        string:p = raw program_of(b, known.gen, raw l_view(r.steps[i].argv, 0i64), dir);
         if (p.len == 0i64) {
             pass Files{ ok: false, all_there: false, list: raw list_init::<PathDigest>(1i64),
                         stamps: raw list_init::<StatStamp>(1i64),
@@ -179,7 +221,7 @@ func:programs_of = Files(Stamps->:known, Rule->:r) never fails {
         }
         drop l_push(@found, p);
     }
-    pass (raw digest_all(known, found, Dirs.Refused));
+    pass (raw digest_all(b, known, @found, Dirs.Refused));
 };
 
 // --- what a depfile names (doc 02 section 3) -----------------------------------
@@ -268,7 +310,7 @@ struct:Named = { bool:ok; bool:moved; List<PathDigest>:list; };
 // After the recipe: its depfile, and the digest of each file in it. `began` is
 // when the recipe started, and `last` the depfile's stamp then. `moved`: one of
 // the files was written meanwhile, so which content the recipe read isn't known.
-func:look_in_depfile = Named(Log->:log, BuildFile->:f, Makers->:makers, int64:at, Store->:store, List<PathDigest>:seen, string:here, Moment:began, Stat:last) never fails {
+func:look_in_depfile = Named(Build->:b, Log->:log, BuildFile->:f, Makers->:makers, int64:at, Store->:store, List<PathDigest>:seen, string:here, Moment:began, Stat:last) never fails {
     Named:out = Named{ ok: false, moved: false, list: raw list_init::<PathDigest>(1i64) };
     string:target = raw t_copy(raw l_view(f.rules[at].outputs, 0i64));
     string:dep = raw t_copy(string_from_bytes(f.rules[at].depfile.ptr, f.rules[at].depfile.len));
@@ -297,7 +339,7 @@ func:look_in_depfile = Named(Log->:log, BuildFile->:f, Makers->:makers, int64:at
         drop log_report(log, Diag.EdgeMissing, string_concat(string_concat(m, n), "\" to its inputs or its order_only"), target);
         pass out;
     }
-    Files:now = raw digest_all(@store.stamps, names, Dirs.ByNames);
+    Files:now = raw digest_all(b, @store.stamps, @names, Dirs.ByNames);
     if (!now.all_there) {
         string:b = raw t_copy(string_from_bytes(now.bad.ptr, now.bad.len));
         if (now.why == HashState.Missing) {
@@ -309,9 +351,9 @@ func:look_in_depfile = Named(Log->:log, BuildFile->:f, Makers->:makers, int64:at
     for (int64:i in 0i64...now.list.count) {
         if (!(raw stamp_touched(now.stamps[i], began))) { continue; }
         if (raw had_it_before(f, makers, store, seen, @now.list[i])) { continue; }
-        string:m = string_concat(raw l_view(names, i), " was written while the recipe for ");
-        m = string_concat(string_concat("npkmake: warning: NPKMAKE-RECIPE-006: ", m), target);
-        drop say_err(string_concat(m, " ran, so that runs again next time\n"));
+        string:note_m = string_concat(string_concat(raw l_view(names, i), " was written while the recipe for "), string_concat(target, " ran, so that runs again next time"));
+        drop say_err(string_concat("npkmake: warning: NPKMAKE-RECIPE-006: ", string_concat(note_m, "\n")));
+        drop log_note(log, Diag.InputMoved, true, note_m, target);
         out.moved = true;
         break;
     }
@@ -363,6 +405,12 @@ pub struct:Build = {
     Queue:ready;
     bool:stop; bool:failed; bool:due; bool:told_waiting;
     int64:made;                 // how many recipes ran
+    // Cached for the current `stamps.gen`: PATH, default env, resolved programs, tool trees.
+    string:path_env; bool:has_path;
+    List<string>:base_env; string:base_env_digest;
+    Pool:prog_keys; List<string>:prog_vals; List<int64>:prog_gen;
+    Pool:tree_keys; List<FileDigest>:tree_vals; List<int64>:tree_gen;
+    string:last_tool_path; string:last_tool_dig; string:last_tools_hash;
 };
 
 func:files_none = Files() never fails {
@@ -377,12 +425,26 @@ func:task_none = Task() never fails {
 
 pub func:build_init = Build(BuildFile->:f) never fails {
     int64:n = f.rules.count + 1i64;
+    List<string>:empty = raw list_init::<string>(1i64);
+    List<string>:benv = raw recipe_env(@empty);
+    string:bdig = raw environment_digest(benv);
+    EnvVar:pe = raw sx_env("PATH");
+    string:pv = "";
+    if (pe.set) { pv = raw t_copy(string_from_bytes(pe.value.ptr, pe.value.len)); }
     Build:b = Build{ makers: raw makers_init(f), here: "",
                      how: How{ always: false, explain: false, keep_going: false, silent: false, just_print: false, question: false },
                      crew: raw crew_init(), log: raw log_init(), flags: "", tasks: raw list_init::<Task>(2i64),
                      ran: raw list_init::<bool>(n), lost: raw list_init::<bool>(n), counts: raw list_init::<int64>(n), first: raw list_init::<int64>(n),
                      edges: raw list_init::<Edge>(n), number: raw list_init::<int64>(n), rank: raw list_init::<int64>(n), ready: raw queue_init(),
-                     stop: false, failed: false, due: false, told_waiting: false, made: 0i64 };
+                     stop: false, failed: false, due: false, told_waiting: false, made: 0i64,
+                     path_env: move(pv), has_path: pe.set, base_env: move(benv), base_env_digest: move(bdig),
+                     prog_keys: raw pool_init(), prog_vals: raw list_init::<string>(16i64), prog_gen: raw list_init::<int64>(16i64),
+                     tree_keys: raw pool_init(), tree_vals: raw list_init::<FileDigest>(4i64), tree_gen: raw list_init::<int64>(4i64),
+                     last_tool_path: "", last_tool_dig: "", last_tools_hash: "" };
+    drop l_push(@b.prog_vals, "");
+    drop list_push(@b.prog_gen, 0i64);
+    drop list_push(@b.tree_vals, raw no_digest(HashState.Missing));
+    drop list_push(@b.tree_gen, 0i64);
     drop list_push(@b.edges, Edge{ to: 0i64, next: 0i64 });
     for (int64:i in 0i64...f.rules.count) {
         drop list_push(@b.ran, false);
@@ -448,14 +510,12 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
     string:target = raw t_copy(raw l_view(r.outputs, 0i64));
     bool:prereq_ran = false;
     bool:phony_prereq = false;
-    List<string>:needs = raw list_init::<string>(r.inputs.count + 1i64);
     for (int64:n in 0i64...r.inputs.count) {
         int64:m = raw maker_in(@b.makers, raw l_view(r.inputs, n));
         if (m >= 0i64) {
             if (b.ran[m]) { prereq_ran = true; }
             if (f.rules[m].phony) { phony_prereq = true; continue; }     // there's no file of that name
         }
-        drop l_push(@needs, raw l_view(r.inputs, n));
     }
     for (int64:n in 0i64...r.after.count) {
         string:a = raw l_view(r.after, n);
@@ -474,9 +534,23 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
     }
 
     bool:has_dep = (r.depfile.len > 0i64);
-    List<string>:env = raw recipe_env(@r.env);
+    List<string>:env = raw list_init::<string>(1i64);
+    string:d_env = "";
+    if (r.env.count == 0i64) { d_env = raw t_copy(string_from_bytes(b.base_env_digest.ptr, b.base_env_digest.len)); }
+    else { env = raw recipe_env(@r.env); d_env = raw environment_digest(env); }
     string:dir = raw t_copy(string_from_bytes(r.cwd.ptr, r.cwd.len));
-    Files:inputs = raw digest_all(@store.stamps, needs, Dirs.ByNames);
+    Files:inputs = raw files_none();
+    if (!phony_prereq) {
+        inputs = raw digest_all(b, @store.stamps, @r.inputs, Dirs.ByNames);
+    } else {
+        List<string>:needs = raw list_init::<string>(r.inputs.count + 1i64);
+        for (int64:n in 0i64...r.inputs.count) {
+            int64:m = raw maker_in(@b.makers, raw l_view(r.inputs, n));
+            if (m >= 0i64) { if (f.rules[m].phony) { continue; } }
+            drop l_push(@needs, raw l_view(r.inputs, n));
+        }
+        inputs = raw digest_all(b, @store.stamps, @needs, Dirs.ByNames);
+    }
     if (!inputs.all_there) {
         if (inputs.why == HashState.Missing) {
             string:m = string_concat("no rule makes ", string_from_bytes(inputs.bad.ptr, inputs.bad.len));
@@ -485,7 +559,7 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
         } else { drop cant_read(@b.log, target, string_from_bytes(inputs.bad.ptr, inputs.bad.len), inputs.why); }
         pass Begun.Failed;
     }
-    Files:tools = raw programs_of(@store.stamps, r);
+    Files:tools = raw programs_of(b, @store.stamps, r);
     if (tools.why == HashState.Missing) {
         string:m2 = string_concat("no program to run: ", string_from_bytes(tools.bad.ptr, tools.bad.len));
         drop log_report(@b.log, Diag.ProgramMissing, string_concat(string_concat(m2, ", for "), target), target);
@@ -495,17 +569,19 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
         drop cant_read(@b.log, target, string_from_bytes(tools.bad.ptr, tools.bad.len), tools.why);
         pass Begun.Failed;
     }
-    Files:named = raw digest_all(@store.stamps, r.tools, Dirs.Whole);
-    if (!named.all_there) {
-        if (named.why == HashState.Missing) {
-            drop log_report(@b.log, Diag.ProgramMissing, string_concat("no such tool: ", string_from_bytes(named.bad.ptr, named.bad.len)), target);
-        } else { drop cant_read(@b.log, target, string_from_bytes(named.bad.ptr, named.bad.len), named.why); }
-        pass Begun.Failed;
-    }
-    for (int64:i in 0i64...named.list.count) {
-        drop list_push(@tools.list, PathDigest{
-            path: raw t_copy(string_from_bytes(named.list[i].path.ptr, named.list[i].path.len)),
-            digest: raw t_copy(string_from_bytes(named.list[i].digest.ptr, named.list[i].digest.len)) });
+    if (r.tools.count > 0i64) {
+        Files:named = raw digest_all(b, @store.stamps, @r.tools, Dirs.Whole);
+        if (!named.all_there) {
+            if (named.why == HashState.Missing) {
+                drop log_report(@b.log, Diag.ProgramMissing, string_concat("no such tool: ", string_from_bytes(named.bad.ptr, named.bad.len)), target);
+            } else { drop cant_read(@b.log, target, string_from_bytes(named.bad.ptr, named.bad.len), named.why); }
+            pass Begun.Failed;
+        }
+        for (int64:i in 0i64...named.list.count) {
+            drop list_push(@tools.list, PathDigest{
+                path: raw t_copy(string_from_bytes(named.list[i].path.ptr, named.list[i].path.len)),
+                digest: raw t_copy(string_from_bytes(named.list[i].digest.ptr, named.list[i].digest.len)) });
+        }
     }
     if (store.pins.wanted) {
         for (int64:i in 0i64...tools.list.count) {
@@ -518,22 +594,32 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
             pass Begun.Failed;
         }
     }
-    List<string>:outputs = raw list_init::<string>(1i64);
-    if (!r.phony) { outputs = raw l_copy(r.outputs); }
-    Files:was = raw digest_all(@store.stamps, outputs, Dirs.Refused);
+    Files:was = raw files_none();
+    if (!r.phony) { was = raw digest_all(b, @store.stamps, @r.outputs, Dirs.Refused); }
     if (!was.ok) {
         drop cant_read(@b.log, target, string_from_bytes(was.bad.ptr, was.bad.len), was.why);
         pass Begun.Failed;
     }
 
     string:d_recipe = raw recipe_digest(@r.steps, dir);
-    string:d_env = raw environment_digest(env);
-    string:d_tools = raw tools_digest(tools.list);
+    string:d_tools = "";
+    if ((tools.list.count == 1i64) && (b.last_tools_hash.len > 0i64) &&
+        (raw t_eq(string_from_bytes(tools.list[0i64].path.ptr, tools.list[0i64].path.len), string_from_bytes(b.last_tool_path.ptr, b.last_tool_path.len))) &&
+        (raw t_eq(string_from_bytes(tools.list[0i64].digest.ptr, tools.list[0i64].digest.len), string_from_bytes(b.last_tool_dig.ptr, b.last_tool_dig.len)))) {
+        d_tools = raw t_copy(string_from_bytes(b.last_tools_hash.ptr, b.last_tools_hash.len));
+    } else {
+        d_tools = raw tools_digest(tools.list);
+        if (tools.list.count == 1i64) {
+            b.last_tool_path = raw t_copy(string_from_bytes(tools.list[0i64].path.ptr, tools.list[0i64].path.len));
+            b.last_tool_dig = raw t_copy(string_from_bytes(tools.list[0i64].digest.ptr, tools.list[0i64].digest.len));
+            b.last_tools_hash = raw t_copy(d_tools);
+        }
+    }
     int64:at = raw store_find(store, target);
     Facts:seen = Facts{ always_make: b.how.always, phony: r.phony, phony_prereq: phony_prereq, has_record: (at >= 0i64),
                      outputs_exist: was.all_there, outputs_same: false, recipe_same: false, env_same: false,
                      tools_same: false, inputs_same: false, discovered_same: false, prereq_ran: prereq_ran };
-    Files:looked = raw digest_all(@store.stamps, raw list_init::<string>(1i64), Dirs.ByNames);
+    Files:looked = raw files_none();
     if (at >= 0i64) {
         seen.outputs_same = raw same_files(store.recs[at].outputs, was.list);
         seen.recipe_same = raw t_eq(string_from_bytes(store.recs[at].recipe.ptr, store.recs[at].recipe.len), d_recipe);
@@ -542,11 +628,13 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
         seen.inputs_same = raw same_files(store.recs[at].inputs, inputs.list);
         // One that's gone, or can't be read, is one that changed. So is one that a
         // rule makes by now and this rule doesn't wait for: the recipe runs and says so.
-        List<string>:last = raw paths_of(store.recs[at].found);
         seen.discovered_same = (store.recs[at].has_depfile == has_dep);
-        looked = raw digest_all(@store.stamps, last, Dirs.ByNames);
-        if (seen.discovered_same) { seen.discovered_same = raw same_files(store.recs[at].found, looked.list); }
-        if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, @b.makers, which, last)) < 0i64); }
+        if (store.recs[at].found.count > 0i64) {
+            List<string>:last = raw paths_of(store.recs[at].found);
+            looked = raw digest_all(b, @store.stamps, @last, Dirs.ByNames);
+            if (seen.discovered_same) { seen.discovered_same = raw same_files(store.recs[at].found, looked.list); }
+            if (seen.discovered_same) { seen.discovered_same = ((raw not_waited_for(f, @b.makers, which, last)) < 0i64); }
+        }
     }
     RebuildReason:why = raw decide(seen);
     drop explained(b, r, target, raw reason_name(why));
@@ -564,6 +652,9 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
     if (!(raw must_run(why))) { pass Begun.Fresh; }
     if (b.how.question) { b.due = true; b.stop = true; pass Begun.Printed; }
     if (b.how.just_print) { drop print_only(b, r, false); pass Begun.Printed; }
+    if (r.env.count == 0i64) { env = raw l_copy(b.base_env); }
+    List<string>:outputs = raw list_init::<string>(1i64);
+    if (!r.phony) { outputs = raw l_copy(r.outputs); }
 
     for (int64:o in 0i64...outputs.count) {
         if (!(raw sx_mkdirs(raw p_dir(raw l_view(outputs, o))))) {
@@ -651,9 +742,14 @@ func:next_step = NIL(Build->:b, BuildFile->:f, Store->:store, int64:h) never fai
     for (int64:w in 0i64...r.steps[s].argv.count) { drop l_push(@spec.argv, raw l_view(r.steps[s].argv, w)); }
     if (!b.how.silent) { drop crew_say(@b.crew, h, false, string_concat(raw line_of(@r.steps[s]), "\n")); }
     // looked up again: an earlier step may have made it
-    string:prog = raw program_of(raw l_view(spec.argv, 0i64), dir);
-    // from `dir` its own name leads to it
-    if ((prog.len > 0i64) && (dir.len > 0i64) && (raw t_has_byte(raw l_view(spec.argv, 0i64), 47u8))) { prog = raw t_copy(raw l_view(spec.argv, 0i64)); }
+    string:prog = raw program_of(b, store.stamps.gen, raw l_view(spec.argv, 0i64), dir);
+    // from `dir` its own name leads to it; a relative PATH hit needs the build root
+    if ((prog.len > 0i64) && (dir.len > 0i64)) {
+        if (raw t_has_byte(raw l_view(spec.argv, 0i64), 47u8)) { prog = raw t_copy(raw l_view(spec.argv, 0i64)); }
+        else if ((!(raw t_starts(prog, "/"))) && (b.here.len > 0i64)) {
+            prog = string_concat(string_concat(string_from_bytes(b.here.ptr, b.here.len), "/"), prog);
+        }
+    }
     spec.program = move(prog);
     bool:keep = b.crew.hands[h].kept;
     if ((raw crew_start(@b.crew, h, @spec, keep)) != StartFault.None) {
@@ -667,6 +763,7 @@ func:next_step = NIL(Build->:b, BuildFile->:f, Store->:store, int64:h) never fai
 
 // The process at `h` has ended.
 func:step_ended = NIL(Build->:b, BuildFile->:f, Store->:store, int64:h) never fails {
+    drop stamps_bump(@store.stamps);
     Ended:e = b.crew.hands[h].last;
     if (e.exited && (e.code == 0i64)) {
         if (b.crew.sync == SyncMode.Line) { drop crew_print(@b.crew, h); }
@@ -699,7 +796,7 @@ func:wind_up = NIL(Build->:b, BuildFile->:f, Store->:store, int64:h) never fails
     Rule->:r = @f.rules[which];
     string:target = raw t_target(b, h);
     int64:ms = ((mono_now()) - b.tasks[h].t0) / 1000000i64;
-    Files:made = raw digest_all(@store.stamps, b.tasks[h].outputs, Dirs.Refused);
+    Files:made = raw digest_all(b, @store.stamps, @b.tasks[h].outputs, Dirs.Refused);
     if (!made.all_there) {
         if (made.why == HashState.Missing) {
             string:m4 = string_concat("the recipe ended well and didn't make ", string_from_bytes(made.bad.ptr, made.bad.len));
@@ -711,7 +808,7 @@ func:wind_up = NIL(Build->:b, BuildFile->:f, Store->:store, int64:h) never fails
     bool:has_dep = (r.depfile.len > 0i64);
     Named:found = Named{ ok: true, moved: false, list: raw list_init::<PathDigest>(1i64) };
     if (has_dep && (!r.phony)) {
-        found = raw look_in_depfile(@b.log, f, @b.makers, which, store, b.tasks[h].looked, string_from_bytes(b.here.ptr, b.here.len), b.tasks[h].began, b.tasks[h].old_dep);
+        found = raw look_in_depfile(b, @b.log, f, @b.makers, which, store, b.tasks[h].looked, string_from_bytes(b.here.ptr, b.here.len), b.tasks[h].began, b.tasks[h].old_dep);
     }
     if (!found.ok) { drop give_up(b, f, h, 0i64); pass NIL; }
     drop note_task(b, h, 0i64);

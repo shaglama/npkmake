@@ -93,7 +93,7 @@ func:key_of = string(Asking->:a, string:solver, string:text) never fails {
     drop buf_u64(@b, 8i64);
     drop buf_u64(@b, a.options.count);
     for (int64:i in 0i64...a.options.count) { drop put(@b, string_from_bytes(a.options[i].ptr, a.options[i].len)); }
-    string:d = raw digest_of(raw buf_view(@b));
+    string:d = raw digest_buf(@b);
     drop buf_free(@b);
     pass d;
 };
@@ -108,7 +108,7 @@ func:entry_bytes = string(string:key, Answer->:a) never fails {
     drop buf_str(@b, key);
     drop buf_u64(@b, a.code);
     drop put(@b, string_from_bytes(a.said.ptr, a.said.len));
-    string:sum = raw digest_of(raw buf_view(@b));
+    string:sum = raw digest_buf(@b);
     drop buf_str(@b, sum);
     pass (raw buf_take(@b));
 };
@@ -182,6 +182,7 @@ pub func:ask = Answer(Asking->:a, Stamps->:known, string:file) never fails {
         if (old_one.bad.len == 0i64) { pass old_one; }
     }
     Answer:r = raw run_solver(a, file, n);
+    drop stamps_bump(known);
     if (r.bad.len > 0i64) { pass r; }
     // the solver opened both by their names, so they have to be what the key says still
     if (!(raw t_eq(raw must_have(known, file), raw digest_of(text)))) { pass (raw no_answer("the file changed while the solver read it")); }

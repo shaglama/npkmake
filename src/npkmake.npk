@@ -22,7 +22,7 @@ use "./sys/launch.npk".*;
 use "./sys/sys_ext.npk".*;
 
 func:usage = string() never fails {
-    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\n  -j[N]       run up to N recipes at once, at most 16, or 15 for a Makefile; without N that many\n  -l[N]       begin no other recipe while the machine's load is N or more\n  -O[KIND]    print what a recipe wrote in one piece: target, line, recurse or none\n  -k -S       after an error go on with what doesn't need it, or stop\n  -n -q -s    print what would run, only ask whether anything would, or say less\n  --explain   say for each target why it runs, or that it's up to date\n  --explain-file=FILE, --trace-file=FILE\n              write the same as JSON, or when each recipe ran, for a trace viewer\n  --graph=dot, --graph=json\n              print what needs what, and run nothing\nFor an Npkfile:\n  --rehash    read every file again, also one that looks unchanged\n  --strict-tools\n              stop at a tool that npkmake.tools doesn't have with its SHA-256\nFor a Makefile, as with GNU Make:\n  -t -i       touch the targets instead, or take no notice of errors\n  -w          say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
+    pass "usage: npkmake [options] [NAME=VALUE ...] [target ...]\n       npkmake --help | --version\n\nBuilds the targets from the Npkfile in this directory, or else from its GNUmakefile,\nmakefile or Makefile. Without a target it's the one that the file names as default,\nor its first.\n  -B          run every recipe that the targets need\n  -C DIR      go to this directory first; more than one go one after the other\n  -f FILE     read this file; one that ends in Npkfile or .npkfile is an Npkfile\n  --npkfile=FILE, --makefile=FILE\n              the same, and say which kind it is\n  -j[N]       run up to N recipes at once, at most 16, or 15 for a Makefile; without N that many\n  -l[N]       begin no other recipe while the machine's load is N or more\n  -O[KIND]    print what a recipe wrote in one piece: target, line, recurse or none\n  -k -S       after an error go on with what doesn't need it, or stop\n  -n -q -s    print what would run, only ask whether anything would, or say less\n  --explain   say for each target why it runs, or that it's up to date\n  --explain-file=FILE, --trace-file=FILE\n              write the same as JSON, or when each recipe ran, for a trace viewer\n  --graph=dot, --graph=json\n              print what needs what, and run nothing\nFor an Npkfile (or a Makefile with --hash):\n  --rehash    read every file again, also one that looks unchanged\n  --strict-tools\n              stop at a tool that npkmake.tools doesn't have with its SHA-256\nFor a Makefile, as with GNU Make:\n  --hash      decide by content hashes, early cutoff and .npkmake/state instead of times\n  -p          print the data base of variables, rules and targets\n  -t -i       touch the targets instead, or take no notice of errors\n  -w          say where we are\n  -e -r -R -I DIR -o FILE -W FILE --eval=TEXT --warn-undefined-variables\n";
 };
 
 // The first option that's known and does nothing yet, or "". One that did
@@ -128,7 +128,10 @@ func:main = int32(cstring[]:argv) {
         file = raw t_copy(raw l_view(o.files, 0i64));
         // names in the file start from where it lies, so that's where we go
         string:dir = raw p_dir(file);
-        if (dir.len > 0i64) {
+        if ((dir.len == 0i64) && (raw t_starts(file, "/"))) {
+            if (!(raw sx_chdir("/"))) { drop report(Diag.NoBuildFile, "no such directory: /"); exit EXIT_USAGE; }
+            file = raw t_slice(file, 1i64, file.len);
+        } else if (dir.len > 0i64) {
             if (!(raw sx_chdir(dir))) { drop report(Diag.NoBuildFile, string_concat("no such directory: ", dir)); exit EXIT_USAGE; }
             file = raw t_slice(file, dir.len + 1i64, file.len);
         }
@@ -148,7 +151,7 @@ func:main = int32(cstring[]:argv) {
         string:m = string_concat(string_concat(file, ":"), int_to_string(p.line));
         m = string_concat(m, ": ");
         drop log_report(@early, p.diag, string_concat(m, string_from_bytes(p.msg.ptr, p.msg.len)), "");
-        discard(raw reports_out(@early, explain_file, trace_file, said_file, false, EXIT_USAGE));
+        discard(raw reports_out(@early, explain_file, trace_file, said_file, false, true, EXIT_USAGE));
         exit EXIT_USAGE;
     }
 
@@ -171,7 +174,7 @@ func:main = int32(cstring[]:argv) {
         int32:bad = EXIT_USAGE;
         if (plan.diag == Diag.NoRule) { bad = EXIT_BUILD; }
         drop log_report(@early, plan.diag, string_from_bytes(plan.msg.ptr, plan.msg.len), "");
-        discard(raw reports_out(@early, explain_file, trace_file, said_file, false, bad));
+        discard(raw reports_out(@early, explain_file, trace_file, said_file, false, true, bad));
         exit bad;
     }
 
@@ -205,7 +208,7 @@ func:main = int32(cstring[]:argv) {
     if ((code == EXIT_OK) && (!kept)) { code = EXIT_BUILD; }
     if (b.log.wanted) {
         if (!kept) { drop log_note(@b.log, Diag.StateWrite, false, ".npkmake/state can't be written", ""); }
-        bool:put = raw reports_out(@b.log, explain_file, trace_file, said_file, false, code);
+        bool:put = raw reports_out(@b.log, explain_file, trace_file, said_file, false, true, code);
         if ((code == EXIT_OK) && (!put)) { code = EXIT_BUILD; }
     }
     if (b.crew.signal != 0i64) { drop sx_die_of(b.crew.signal); }      // whoever started us sees what it was

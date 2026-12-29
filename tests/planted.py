@@ -117,7 +117,8 @@ FAULTS = [
     ("parse/makefile", "if (e < 0i64) { pass (0i64 - 1i64); }     // it takes", "if (e < 0i64) { e = i + 1i64; }     // it takes"),
     ("parse/target_vars", "if ((!v.failed) && for_some && (g.name.len == 0i64))", "if ((!v.failed) && (g.name.len == 0i64))"),
     ("parse/target_vars", "if (raw t_eq(word, \"private\"))  { g.own_only = true; continue; }", "if (raw t_eq(word, \"private\"))  { continue; }"),
-    ("parse/target_vars", "    if (x.exported) { v.all[e].pass_on = Pass.Exported; }\n", ""),
+    ("parse/target_vars", "    if (x.pass_on != Pass.Unsaid) { v.all[e].pass_on = x.pass_on; }\n", ""),
+    ("parse/target_vars", "    if (x.pass_on != Pass.Unsaid) { v.all[e].pass_on = x.pass_on; }\n", "    if (x.pass_on != Pass.Unsaid) { v.all[e].pass_on = Pass.Exported; }\n"),
     ("parse/remake", "if (!x.may_miss) { may[at] = false; } continue;", "continue;"),
     ("parse/remake", "        drop v_pass_on(v, \"MAKE_RESTARTS\", Pass.Kept);\n", ""),
     ("parse/npkfile", "if ((raw lookup(x, name)) >= 0i64) {", "if (false) {"),
@@ -345,6 +346,13 @@ FAULTS = [
     ("cache/serialize", "pass 1073741824i64;", "pass 16777216i64;"),
     ("sys/sys_ext", "pass ((path.len - from) > 255i64);", "pass false;"),
     ("sys/sys_ext", "if (path.len >= 4096i64) { pass true; }", ""),
+    # new faults for bug fixes, -p, -f -, and --hash on Makefiles
+    ("graph/instantiate", "drop v_hide_privates(v);", ""),
+    ("sched/make_run", "if (r.hash) { drop finish_hash(v, r); pass NIL; }", ""),
+    ("sched/make_run", "if (color[c] == 1i64) {", "if (color[c] == 1i64) { continue; }\n            if (false) {"),
+    ("sched/make_run", "        if (r.hash) {\n            drop hash_remove_changed(v, r, @r.works[h].hash_was);", "        if (r.hash) {"),
+    ("driver/make_main", "if (o.print_data && (o.graph.len == 0i64)) {", "if (false) {"),
+    ("parse/remake", "if (more.print_data) { o.print_data = true; }", ""),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -360,7 +368,7 @@ PARSE = [("tests/drive/makefile_.npk", "makefile", "import makefiles as m, remak
          # the last one built is there too, so the builds can be run
          ("tests/drive/npkfile_.npk", "npkfile", "import npkfiles; n, bad, runs = npkfiles.run_all(program, program.parent / 'npkmake', work); assert not bad, bad[0]"),
          ("tests/drive/depfile_.npk", "depfile", "import depfiles, makefiles; n, k, bad = depfiles.run_all(program, makefiles, (program.parent / 'makefile', gnu), work); assert not bad, bad[0]")]
-RUNS = [("src/npkmake.npk", "npkmake", "import makeruns as m; bad = m.run_all(program, gnu, work / 'c', m.CASES) + m.own(program, work / 'o')[1] + m.graphs(program, work / 'g'); assert not bad, bad[0]")]
+RUNS = [("src/npkmake.npk", "npkmake", "import makeruns as m; bad = m.run_all(program, gnu, work / 'c', m.CASES) + m.own(program, work / 'o')[1] + m.hash_and_p(program, work / 'hp')[1] + m.graphs(program, work / 'g'); assert not bad, bad[0]")]
 HASHES = [("src/npkmake.npk", "npkmake", "import hashes; hashes.run_all(program, work / 'h', 40, False)")]
 ANSWERS = [("tests/drive/answers_.npk", "answers", "import answers; answers.run_all(program, work / 'a')")]
 JOBS = [("tests/drive/jobs_.npk", "jobs", "import jobs; jobs.run_all(program, work)")]

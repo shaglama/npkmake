@@ -2,6 +2,7 @@
 mod:functions;
 
 use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../sys/launch.npk".*;
 use "../sys/path_tool_hash.npk".*;
@@ -127,8 +128,13 @@ pub func:function_call = string(Vars->:v, Function->:f, string:rest, uint8:open)
 pub func:v_say = NIL(Vars->:v, int64:to, string:text) never fails {
     drop v_room(v);
     if (to == 1i64) { drop say(string_concat(text, "\n")); pass NIL; }
-    string:m = string_concat(string_from_bytes(v.file.ptr, v.file.len), ":");
-    m = string_concat(string_concat(m, int_to_string(v.line)), ": ");
+    string:m = "";
+    if ((v.file.len == 0i64) && (v.line == 0i64)) {
+        m = string_concat(string_from_bytes(v.program_name.ptr, v.program_name.len), ": ");
+    } else {
+        m = string_concat(string_from_bytes(v.file.ptr, v.file.len), ":");
+        m = string_concat(string_concat(m, int_to_string(v.line)), ": ");
+    }
     drop say_err(string_concat(string_concat(m, text), "\n"));
     pass NIL;
 };
@@ -218,13 +224,21 @@ pub func:run_shell = string(Vars->:v, string:text, int64:ends) never fails {
     }
     drop v_set(v, ".SHELLSTATUS", int_to_string(status), Flavor.Simple, Origin.Override);
     int64:end_ = out.len;
-    while ((end_ > 0i64) && ((out.len - end_) < ends)) decreases end_ {
+    int64:cut = 0i64;
+    while ((end_ > 0i64) && (cut < ends)) decreases end_ {
         if (out.ptr[end_ - 1i64] != 10u8) { break; }
         end_ = end_ - 1i64;
+        if (end_ > 0i64) { if (out.ptr[end_ - 1i64] == 13u8) { end_ = end_ - 1i64; } }
+        cut = cut + 1i64;
     }
     Buf:b = raw buf_init();
-    for (int64:i in 0i64...end_) {
+    int64:i = 0i64;
+    while (i < end_) decreases end_ - i {
+        if ((out.ptr[i] == 13u8) && ((i + 1i64) < end_)) {
+            if (out.ptr[i + 1i64] == 10u8) { drop buf_byte(@b, 32u8); i = i + 2i64; continue; }
+        }
         if (out.ptr[i] == 10u8) { drop buf_byte(@b, 32u8); } else { drop buf_byte(@b, out.ptr[i]); }
+        i = i + 1i64;
     }
     pass (raw buf_take(@b));
 };

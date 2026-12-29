@@ -100,14 +100,16 @@ pub func:write_report = bool(string:path, string:text) never fails {
 
 // --- why ----------------------------------------------------------------------------
 
-pub func:explain_json = string(Log->:l, string:file, bool:makefile, int64:code) never fails {
+pub func:explain_json = string(Log->:l, string:file, bool:makefile, bool:hash_mode, int64:code) never fails {
     Buf:b = raw buf_init();
     drop buf_str(@b, "{");
     drop json_string(@b, true, "report", "explain");
     drop json_string(@b, false, "npkmakeVersion", raw VERSION());
     drop json_string(@b, false, "buildFile", file);
-    if (makefile) { drop json_string(@b, false, "buildFileKind", "Makefile"); drop json_string(@b, false, "evalMode", "Gnu"); }
-    else { drop json_string(@b, false, "buildFileKind", "Npkfile"); drop json_string(@b, false, "evalMode", "Hash"); }
+    if (makefile) { drop json_string(@b, false, "buildFileKind", "Makefile"); }
+    else { drop json_string(@b, false, "buildFileKind", "Npkfile"); }
+    if (hash_mode) { drop json_string(@b, false, "evalMode", "Hash"); }
+    else { drop json_string(@b, false, "evalMode", "Gnu"); }
     drop json_number(@b, false, "exitCode", code);
     drop json_name(@b, false, "decisions");
     drop buf_str(@b, "[");

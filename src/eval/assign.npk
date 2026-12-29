@@ -5,6 +5,7 @@
 mod:assign;
 
 use "../base/text.npk".*;
+use "../contracts/ast_rules.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "./expand.npk".*;
 use "./functions.npk".*;
@@ -216,6 +217,26 @@ pub func:take_line = string(Vars->:v, Lines->:l) never fails {
     pass s;
 };
 
+// Does this line begin a `define` (with optional leading modifiers), and not an
+// assignment to a variable named `define`?
+pub func:starts_define = bool(string:s) never fails {
+    int64:at = 0i64;
+    while (at < s.len) decreases s.len - at {
+        Span:w = raw next_word(s, at);
+        if (w.lo >= w.hi) { pass false; }
+        string:word = raw t_slice(s, w.lo, w.hi);
+        if ((raw t_eq(word, "override")) || (raw t_eq(word, "export")) || (raw t_eq(word, "unexport")) || (raw t_eq(word, "private"))) {
+            at = w.hi;
+            continue;
+        }
+        if (!(raw t_eq(word, "define"))) { pass false; }
+        Assign:a = raw assign_at(s, w.lo);
+        if ((a.op != Op.None) && (a.name_end == w.hi)) { pass false; }
+        pass true;
+    }
+    pass false;
+};
+
 // The body of a `define` up to its `endef`.
 pub func:define_body = string(Vars->:v, Lines->:l) never fails {
     int64:began = v.line;
@@ -250,7 +271,7 @@ pub func:define_body = string(Vars->:v, Lines->:l) never fails {
 pub func:variable_line = bool(Vars->:v, Lines->:l, string:s) never fails {
     int64:at = 0i64;
     Origin:o = Origin.File;
-    bool:passed = false;
+    Pass:pass_on = Pass.Unsaid;
     bool:marked = false;
     bool:own_only = false;
     // each turn takes one word off
@@ -260,13 +281,14 @@ pub func:variable_line = bool(Vars->:v, Lines->:l, string:s) never fails {
         if (a.op != Op.None) {
             string:name = raw trim(raw expand(v, raw t_slice(s, at, a.name_end)));
             drop assign(v, name, a.op, raw t_slice(s, a.value_at, s.len), o);
-            if (own_only && (!v.failed)) { v.all[raw v_global(v, name)].own_only = true; }
-            if (passed && (!v.failed)) { drop v_pass_on(v, name, Pass.Exported); }
+            if (own_only && (!v.failed)) { drop v_mark_private(v, raw v_global(v, name)); }
+            if ((pass_on != Pass.Unsaid) && (!v.failed)) { drop v_pass_on(v, name, pass_on); }
             pass true;
         }
         Span:w = raw next_word(s, at);
         string:word = raw t_slice(s, w.lo, w.hi);
-        if (raw t_eq(word, "export"))   { passed = true; marked = true; at = w.hi; continue; }
+        if (raw t_eq(word, "export"))   { pass_on = Pass.Exported; marked = true; at = w.hi; continue; }
+        if (raw t_eq(word, "unexport")) { pass_on = Pass.Kept; marked = true; at = w.hi; continue; }
         if (raw t_eq(word, "override")) { o = Origin.Override; marked = true; at = w.hi; continue; }
         if (raw t_eq(word, "private"))  { own_only = true; marked = true; at = w.hi; continue; }
         if (raw t_eq(word, "undefine")) {
@@ -298,28 +320,21 @@ pub func:variable_line = bool(Vars->:v, Lines->:l, string:s) never fails {
                 int64:i = raw v_global(v, name);
                 if ((v.all[i].line == ended) && (v.all[i].file == v.file_no)) { v.all[i].line = began; }
             }
-            if (own_only && (!v.failed)) { v.all[raw v_global(v, name)].own_only = true; }
-            if (passed && (!v.failed)) { drop v_pass_on(v, name, Pass.Exported); }
+            if (own_only && (!v.failed)) { drop v_mark_private(v, raw v_global(v, name)); }
+            if ((pass_on != Pass.Unsaid) && (!v.failed)) { drop v_pass_on(v, name, pass_on); }
             pass true;
         }
         break;
     }
-    if (passed) {
-        // `export` with names, or by itself for all
+    if (pass_on != Pass.Unsaid) {
+        // `export` or `unexport` with names, or by itself for all
         List<string>:names = raw words_of(raw expand(v, raw t_slice(s, at, s.len)));
         if ((names.count == 0i64) && (!v.failed)) {
-            if ((raw trim(raw t_slice(s, at, s.len))).len == 0i64) { v.pass_all = true; }
+            if ((raw trim(raw t_slice(s, at, s.len))).len == 0i64) { v.pass_all = (pass_on == Pass.Exported); }
         }
-        for (int64:i in 0i64...names.count) { drop v_pass_on(v, raw l_view(names, i), Pass.Exported); }
+        for (int64:i in 0i64...names.count) { drop v_pass_on(v, raw l_view(names, i), pass_on); }
         pass true;
     }
     if (marked) { pass false; }
-    if (raw first_word_is(s, 0i64, "unexport")) {
-        Span:u = raw next_word(s, 0i64);
-        List<string>:names = raw words_of(raw expand(v, raw t_slice(s, u.hi, s.len)));
-        if ((raw trim(raw t_slice(s, u.hi, s.len))).len == 0i64) { v.pass_all = false; }
-        for (int64:i in 0i64...names.count) { drop v_pass_on(v, raw l_view(names, i), Pass.Kept); }
-        pass true;
-    }
     pass false;
 };

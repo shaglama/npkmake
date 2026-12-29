@@ -40,9 +40,9 @@ pub func:trace_json = string(Log->:l) never fails {
 
 // Writes the files that were asked for, each at its own path or none at "".
 // False: one of them couldn't be written.
-pub func:reports_out = bool(Log->:l, string:explain, string:trace, string:file, bool:makefile, int32:code) never fails {
+pub func:reports_out = bool(Log->:l, string:explain, string:trace, string:file, bool:makefile, bool:hash_mode, int32:code) never fails {
     bool:ok = true;
-    if (explain.len > 0i64) { ok = raw write_report(explain, raw explain_json(l, file, makefile, code => int64)); }
+    if (explain.len > 0i64) { ok = raw write_report(explain, raw explain_json(l, file, makefile, hash_mode, code => int64)); }
     if (trace.len > 0i64) { if (!(raw write_report(trace, raw trace_json(l)))) { ok = false; } }
     pass ok;
 };

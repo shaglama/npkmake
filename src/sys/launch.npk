@@ -94,39 +94,38 @@ pub func:job_start = Started(JobSpec->:s) never fails {
     if (nul.is_error) { pass (raw no_job(StartFault.NoPipe)); }
     int64:nul_fd = nul.value;
     defer { drop shut(nul_fd); }
-    Result<FdPair>:po = capture_pipe();
-    if (po.is_error) { pass (raw no_job(StartFault.NoPipe)); }
-    int64:out_child = po.value.child;
+    int64:out_ours = 0i64 - 1i64;
+    int64:out_fd = 0i64 - 1i64;
+    int64:out_child = 0i64 - 1i64;
     defer { drop shut(out_child); }
     int64:err_ours = 0i64 - 1i64;
-    int64:err_child = po.value.child;
-    if (!s.one_pipe) {
+    int64:err_child = 0i64 - 1i64;
+    if (s.own_output) {
+        Result<int64>:dup = sys(raw SYS_FCNTL(), 1i64, raw fcntl_cmd(Fcmd.DupFdCloexec), 4i64);
+        if (dup.is_error) { pass (raw no_job(StartFault.NoPipe)); }
+        out_child = dup.value;
+        out_fd = out_child;
+    } else {
+        Result<FdPair>:po = capture_pipe();
+        if (po.is_error) { pass (raw no_job(StartFault.NoPipe)); }
+        out_ours = po.value.ours;
+        out_child = po.value.child;
+        out_fd = out_child;
+    }
+    if (s.one_pipe && (!s.own_output)) {
+        err_child = out_child;
+    } else {
         if (s.own_errors) {
             // a copy of our own, above the first four
             Result<int64>:dup = sys(raw SYS_FCNTL(), 2i64, raw fcntl_cmd(Fcmd.DupFdCloexec), 4i64);
-            if (dup.is_error) { drop shut(po.value.ours); pass (raw no_job(StartFault.NoPipe)); }
+            if (dup.is_error) { drop shut(out_ours); pass (raw no_job(StartFault.NoPipe)); }
             err_child = dup.value;
         } else {
             Result<FdPair>:pe = capture_pipe();
-            if (pe.is_error) { drop shut(po.value.ours); pass (raw no_job(StartFault.NoPipe)); }
+            if (pe.is_error) { drop shut(out_ours); pass (raw no_job(StartFault.NoPipe)); }
             err_ours = pe.value.ours;
             err_child = pe.value.child;
         }
-    }
-
-    int64:out_fd = po.value.child;
-    int64:out_own = 0i64 - 1i64;
-    defer { drop shut(out_own); }
-    if (s.own_output) {
-        Result<int64>:dup = sys(raw SYS_FCNTL(), 1i64, raw fcntl_cmd(Fcmd.DupFdCloexec), 4i64);
-        if (dup.is_error) {
-            drop shut(po.value.ours);
-            drop shut(err_ours);
-            if (err_child != po.value.child) { drop shut(err_child); }
-            pass (raw no_job(StartFault.NoPipe));
-        }
-        out_own = dup.value;
-        out_fd = out_own;
     }
 
     // The child reads these through its own copy of our memory.
@@ -146,15 +145,15 @@ pub func:job_start = Started(JobSpec->:s) never fails {
     b.fd_more = 0i64 - 1i64;
     b.parent = me.value;
     Result<int64>:child = clone_exec(mem);
-    if (err_child != po.value.child) { drop shut(err_child); }
+    if (err_child != out_child) { drop shut(err_child); }
     if (child.is_error) {
-        drop shut(po.value.ours);
+        drop shut(out_ours);
         drop shut(err_ours);
         if (child.err == WouldBlock) { pass (raw no_job(StartFault.Full)); }
         pass (raw no_job(StartFault.NoChild));
     }
     pass Started{ fault: StartFault.None,
-                  job: Job{ child: child.value, pidfd: b.pidfd, slot: b.slot, out: po.value.ours, err: err_ours,
+                  job: Job{ child: child.value, pidfd: b.pidfd, slot: b.slot, out: out_ours, err: err_ours,
                             said: raw buf_init(), said_err: raw buf_init() } };
 };
 

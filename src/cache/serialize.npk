@@ -59,7 +59,7 @@ func:wrapped = string(string:magic, string:body, int64:n) never fails {
     drop buf_u64(@f, body.len);
     drop buf_u64(@f, n);
     drop buf_str(@f, body);
-    string:sum = raw digest_of(raw buf_view(@f));
+    string:sum = raw digest_buf(@f);
     drop buf_str(@f, sum);
     pass (raw buf_take(@f));
 };
@@ -211,7 +211,7 @@ func:unwrapped = Opened(string:s, string:magic) never fails {
     if (s.len < least) { pass o; }
     int64:body_end = s.len - (raw SUM_LEN());
     if (!(raw t_eq(raw t_slice(s, 0i64, 8i64), magic))) { pass o; }
-    if (!(raw t_eq(raw digest_of(raw t_slice(s, 0i64, body_end)), raw t_slice(s, body_end, s.len)))) { pass o; }
+    if (!(raw t_eq(raw digest_slice(s, 0i64, body_end), raw t_slice(s, body_end, s.len)))) { pass o; }
     o.r = Scan{ s: raw t_copy(s), at: 8i64, stop_at: body_end, ok: true };
     int64:version = raw rd_uint(@o.r, 4i64);
     int64:zero = raw rd_uint(@o.r, 4i64);
@@ -231,7 +231,9 @@ pub func:state_decode = Decoded(string:s) never fails {
     Decoded:none = Decoded{ ok: false, recs: raw list_init::<TraceRecord>(1i64) };
     Opened:o = raw unwrapped(s, "NPKMK01\n");
     if (!o.r.ok) { pass none; }
-    Decoded:d = Decoded{ ok: true, recs: raw list_init::<TraceRecord>(8i64) };
+    int64:cap = o.count + 1i64;
+    if (cap > 4096i64) { cap = 4096i64; }
+    Decoded:d = Decoded{ ok: true, recs: raw list_init::<TraceRecord>(cap) };
     string:prev = "";
     for (int64:i in 0i64...o.count) {
         TraceRecord:t = raw rd_record(@o.r);

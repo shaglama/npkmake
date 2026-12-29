@@ -119,10 +119,28 @@ pub func:l_sort = NIL(List<string>->:l) never fails {
 // A name with `./` and doubled slashes taken out, so that one file has one
 // name in the graph. `..` stays: behind a symbolic link it isn't the parent of
 // what's written before it.
+pub func:p_is_clean = bool(string:p) never fails {
+    if (p.len == 0i64) { pass true; }
+    if ((p.len > 1i64) && (p.ptr[p.len - 1i64] == 47u8)) { pass false; }
+    int64:seg = 0i64;
+    for (int64:j in 0i64..p.len) {
+        bool:sep = (j == p.len);
+        if (!sep) { sep = (p.ptr[j] == 47u8); }
+        if (!sep) { continue; }
+        int64:n = j - seg;
+        if ((n == 0i64) && (j > 0i64)) { pass false; }
+        if ((n == 1i64) && (p.ptr[seg] == 46u8)) { pass false; }
+        seg = j + 1i64;
+    }
+    pass true;
+};
+
 pub func:p_clean = string(string:p) never fails {
+    if (p.len == 0i64) { pass ""; }
+    if (raw p_is_clean(p)) { pass (raw t_copy(p)); }
     Buf:b = raw buf_init();
     int64:i = 0i64;
-    if (p.len > 0i64) { if (p.ptr[0i64] == 47u8) { drop buf_byte(@b, 47u8); } }
+    if (p.ptr[0i64] == 47u8) { drop buf_byte(@b, 47u8); }
     while (i < p.len) decreases p.len - i {
         int64:start = i;
         while (i < p.len) decreases p.len - i {

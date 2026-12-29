@@ -555,9 +555,37 @@ def changed_build_files(new):
     return n
 
 
+def edge_cases(new):
+    """Regressions: cwd=".", relative PATH with cwd, CRLF-only shell, absolute -f, RECIPE-006 in --explain-file."""
+    c = new("edge_cases")
+    c.write("in", "hi\n")
+    c.write("Npkfile", 'rule "out" : ["in"] { cwd = "." run ["cp", "in", "out"] }\n')
+    c.run(0)
+    c.want(c.read("out") == b"hi\n", 'cwd = "." failed')
+    c.run(0, says="nothing to do")
+    # Relative PATH entry with non-empty cwd resolves against build root
+    c.write("tools/mycp", '#!/bin/sh\ncp "$1" "$2"\n', 0o755)
+    c.write("sub/src", "rel\n")
+    c.write("Npkfile", 'rule "sub/dst" : ["sub/src"] { cwd = "sub" run ["mycp", "src", "dst"] }\n')
+    c.run(0, env={**ENV, "PATH": "tools:/usr/bin:/bin"})
+    c.want(c.read("sub/dst") == b"rel\n", "relative PATH with cwd failed")
+    # CR-only shell command is rejected as empty
+    c.write("Npkfile", 'rule "x" : [] { shell "\r" }\n')
+    c.run(2, says=["NPKMAKE-PARSE-001", "shell needs a command"])
+    # NPKMAKE-RECIPE-006 recorded in --explain-file
+    c.write("h", "1\n")
+    c.write("w", '#!/bin/sh\ncat h > o\necho 2 > h\necho "o: h" > o.d\n', 0o755)
+    c.write("Npkfile", 'rule "o" : ["in"] { depfile = "o.d" run ["./w"] }\n')
+    c.run(0, "--explain-file=exp.json", says="NPKMAKE-RECIPE-006")
+    import json as _json
+    exp = _json.loads(c.read("exp.json").decode())
+    c.want(any(d["code"] == "NPKMAKE-RECIPE-006" and d["severity"] == "Warning" for d in exp["diagnostics"]),
+           f"RECIPE-006 missing from explain-file: {exp['diagnostics']}")
+
+
 CASES = [reasons, old_times_put_back, named_tools, directories, build_file_elsewhere, several_outputs, failures_clean_up, finished_work_is_kept,
          order_and_stop, output_and_words, refusals, deep_graph, file_that_never_rests, state_bytes, state_damage, state_cant_be_written,
-         two_builds_at_once, killed_in_a_recipe, changed_build_files]
+         two_builds_at_once, killed_in_a_recipe, edge_cases, changed_build_files]
 
 
 def run_all(program, root):

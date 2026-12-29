@@ -109,7 +109,9 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
     List<int64>:path = raw list_init::<int64>(16i64);         // the rules being walked, outermost first
     List<int64>:next = raw list_init::<int64>(16i64);         // the input to look at, one for each of those
     for (int64:g in 0i64...goals.count) {
-        int64:root = raw maker_of(f, raw l_view(goals, g));
+        StrId:gs = raw pool_find(@names, raw l_view(goals, g));
+        int64:root = 0i64 - 1i64;
+        if ((gs.i > 0i64) && (gs.i < made)) { root = maker[gs.i]; }
         if (root < 0i64) {
             pass (raw plan_bad(Diag.NoRule, string_concat("no rule makes ", raw l_view(goals, g))));
         }

@@ -75,6 +75,19 @@ func:peek_byte = uint8(Lexer->:x, int64:off) never fails {
 // `x.at` stands behind the opening quote.
 func:lex_string = NIL(Lexer->:x) never fails {
     int64:start_line = x.line;
+    // Fast path: plain string without escapes, `${...}`, newlines, or NUL.
+    int64:plain = x.at;
+    while (plain < x.src.len) decreases x.src.len - plain {
+        uint8:pc = x.src.ptr[plain];
+        if (pc == 34u8) {
+            x.text = raw t_slice(string_from_bytes(x.src.ptr, x.src.len), x.at, plain);
+            x.at = plain + 1i64;
+            x.kind = Tok.Str;
+            pass NIL;
+        }
+        if ((pc == 92u8) || (pc == 36u8) || (pc == 10u8) || (pc == 0u8)) { break; }
+        plain = plain + 1i64;
+    }
     Buf:b = raw buf_init();
     defer { drop buf_free(@b); }
     while (x.at < x.src.len) decreases x.src.len - x.at {
@@ -258,8 +271,8 @@ func:term = Value(Lexer->:x) never fails {
 };
 
 // Terms with `+` between them: strings to a string, or lists to a list.
-func:expr = Value(Lexer->:x) never fails {
-    Value:v = raw term(x);
+func:expr_rest = Value(Lexer->:x, move Value:first) never fails {
+    Value:v = move(first);
     while ((!x.failed) && (raw mark(x, "+"))) decreases x.src.len - x.at {
         int64:line = x.tok_line;
         drop advance(x);
@@ -275,12 +288,17 @@ func:expr = Value(Lexer->:x) never fails {
     pass v;
 };
 
+func:expr = Value(Lexer->:x) never fails {
+    Value:v = raw term(x);
+    pass (raw expr_rest(x, move(v)));
+};
+
 func:text_of = string(Lexer->:x, string:what) never fails {
     int64:line = x.tok_line;
     Value:v = raw expr(x);
     if (x.failed) { pass ""; }
     if (v.kind != Kind.Text) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is a string")); pass ""; }
-    pass (raw t_copy(string_from_bytes(v.text.ptr, v.text.len)));
+    pass move(v.text);
 };
 
 func:list_of = List<string>(Lexer->:x, string:what) never fails {
@@ -288,7 +306,7 @@ func:list_of = List<string>(Lexer->:x, string:what) never fails {
     Value:v = raw expr(x);
     if ((!x.failed) && (v.kind != Kind.Many)) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is a list")); }
     if (x.failed) { pass (raw list_init::<string>(1i64)); }
-    pass (raw l_copy(v.many));
+    pass move(v.many);
 };
 
 func:flag_of = bool(Lexer->:x, string:what) never fails {
@@ -309,10 +327,24 @@ func:str_list = List<string>(Lexer->:x) never fails {
     while (!x.failed) decreases x.src.len - x.at {
         if (raw mark(x, "]")) { break; }
         int64:line = x.tok_line;
+        if (x.kind == Tok.Str) {
+            string:s = raw here(x);
+            drop advance(x);
+            if (!(raw mark(x, "+"))) {
+                drop list_push(@l, move(s));
+                if (raw mark(x, ",")) { drop advance(x); continue; }
+                break;
+            }
+            Value:v = raw expr_rest(x, Value{ kind: Kind.Text, text: move(s), many: raw list_init::<string>(1i64), flag: false });
+            if (x.failed) { break; }
+            drop list_push(@l, move(v.text));
+            if (raw mark(x, ",")) { drop advance(x); continue; }
+            break;
+        }
         Value:v = raw expr(x);
         if (x.failed) { break; }
         if (v.kind == Kind.Flag) { drop give_up(x, Diag.Syntax, line, "a list holds strings"); break; }
-        if (v.kind == Kind.Text) { drop l_push(@l, string_from_bytes(v.text.ptr, v.text.len)); }
+        if (v.kind == Kind.Text) { drop list_push(@l, move(v.text)); }
         else { for (int64:i in 0i64...v.many.count) { drop l_push(@l, string_from_bytes(v.many[i].ptr, v.many[i].len)); } }
         if (raw mark(x, ",")) { drop advance(x); continue; }
         break;
@@ -345,10 +377,16 @@ func:parse_let = NIL(Lexer->:x) never fails {
     pass NIL;
 };
 
-func:clean_list = List<string>(List<string>:l) never fails {
-    List<string>:out = raw list_init::<string>(l.count + 1i64);
-    for (int64:i in 0i64...l.count) { drop l_push(@out, raw p_clean(raw l_view(l, i))); }
-    pass out;
+func:clean_list = List<string>(move List<string>:in_l) never fails {
+    List<string>:l = move(in_l);
+    for (int64:i in 0i64...l.count) {
+        bool:ok = raw p_is_clean(string_from_bytes(l[i].ptr, l[i].len));
+        if (!ok) {
+            string:c = raw p_clean(string_from_bytes(l[i].ptr, l[i].len));
+            l[i] = move(c);
+        }
+    }
+    pass l;
 };
 
 // `NAME =`, where a rule or a binary may say each name once.
@@ -388,7 +426,7 @@ func:parse_step = Step(Lexer->:x, bool:shell) never fails {
 // How many bytes aren't white space.
 func:trim_len = int64(string:s) never fails {
     int64:n = 0i64;
-    for (int64:i in 0i64...s.len) { if ((s.ptr[i] != 32u8) && (s.ptr[i] != 9u8) && (s.ptr[i] != 10u8)) { n = n + 1i64; } }
+    for (int64:i in 0i64...s.len) { if ((s.ptr[i] != 32u8) && (s.ptr[i] != 9u8) && (s.ptr[i] != 10u8) && (s.ptr[i] != 13u8)) { n = n + 1i64; } }
     pass n;
 };
 
@@ -433,7 +471,7 @@ func:parse_rule = Rule(Lexer->:x) never fails {
     Value:o = raw expr(x);
     if (o.kind == Kind.Flag) { drop give_up(x, Diag.Syntax, line, "what a rule makes is a string or a list"); }
     if (o.kind == Kind.Text) { drop l_push(@o.many, string_from_bytes(o.text.ptr, o.text.len)); }
-    r.outputs = raw clean_list(o.many);
+    r.outputs = raw clean_list(move(o.many));
     drop want_mark(x, ":", "after what the rule makes");
     r.inputs = raw clean_list(raw list_of(x, "what a rule needs"));
     while (raw mark(x, "@")) decreases x.src.len - x.at {
@@ -453,7 +491,8 @@ func:parse_rule = Rule(Lexer->:x) never fails {
         string:w = raw here(x);
         if (raw t_eq(w, "run"))   { drop list_push(@r.steps, raw parse_step(x, false)); continue; }
         if (raw t_eq(w, "shell")) { drop list_push(@r.steps, raw parse_step(x, true)); continue; }
-        if ((raw l_find(raw words6("tools", "env", "depfile", "order_only", "cwd", "outside"), w)) < 0i64) {
+        if (!((raw t_eq(w, "tools")) || (raw t_eq(w, "env")) || (raw t_eq(w, "depfile")) ||
+              (raw t_eq(w, "order_only")) || (raw t_eq(w, "cwd")) || (raw t_eq(w, "outside")))) {
             drop give_up(x, Diag.Syntax, x.tok_line, string_concat("a rule has no attribute ", w));
             break;
         }
@@ -463,7 +502,11 @@ func:parse_rule = Rule(Lexer->:x) never fails {
         if (raw t_eq(w, "order_only")) { r.after = raw clean_list(raw list_of(x, w)); }
         if (raw t_eq(w, "outside"))    { r.outside = raw flag_of(x, w); }
         if (raw t_eq(w, "depfile"))    { r.depfile = raw p_clean(raw some_text(x, w)); }
-        if (raw t_eq(w, "cwd"))        { r.cwd = raw p_clean(raw some_text(x, w)); }
+        if (raw t_eq(w, "cwd")) {
+            string:c = raw p_clean(raw some_text(x, w));
+            if (raw t_eq(c, ".")) { c = ""; }
+            r.cwd = move(c);
+        }
     }
     drop want_mark(x, "}", "after the rule's steps");
     if (!x.failed) { drop check_rule(x, @r); }
@@ -475,13 +518,6 @@ func:some_text = string(Lexer->:x, string:what) never fails {
     string:s = raw text_of(x, what);
     if ((!x.failed) && (s.len == 0i64)) { drop give_up(x, Diag.Syntax, line, string_concat(what, " is empty")); }
     pass s;
-};
-
-func:words6 = List<string>(string:a, string:b, string:c, string:d, string:e, string:f) never fails {
-    List<string>:l = raw list_init::<string>(6i64);
-    drop l_push(@l, a); drop l_push(@l, b); drop l_push(@l, c);
-    drop l_push(@l, d); drop l_push(@l, e); drop l_push(@l, f);
-    pass l;
 };
 
 // --- npk_binary -------------------------------------------------------------------
@@ -580,8 +616,9 @@ func:parse_binary = NIL(Lexer->:x, BuildFile->:f) never fails {
         if (raw mark(x, "}")) { break; }
         if (x.kind != Tok.Word) { drop give_up(x, Diag.Syntax, x.tok_line, "an attribute or } is due"); break; }
         string:w = raw here(x);
-        bool:known = ((raw l_find(raw words6("entry", "compiler", "optimizer", "llc", "linker", "runtime"), w)) >= 0i64);
-        if (!known) { known = ((raw l_find(raw words6("opt", "tools", "elide", "", "", ""), w)) >= 0i64); }
+        bool:known = ((raw t_eq(w, "entry")) || (raw t_eq(w, "compiler")) || (raw t_eq(w, "optimizer")) ||
+                      (raw t_eq(w, "llc")) || (raw t_eq(w, "linker")) || (raw t_eq(w, "runtime")) ||
+                      (raw t_eq(w, "opt")) || (raw t_eq(w, "tools")) || (raw t_eq(w, "elide")));
         if (!known) { drop give_up(x, Diag.Syntax, x.tok_line, string_concat("npk_binary has no attribute ", w)); break; }
         int64:at = x.tok_line;
         drop attribute(x, @had, w, "npk_binary");

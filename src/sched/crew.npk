@@ -28,6 +28,7 @@ pub struct:Crew = {
     int64:busy;
     Jobserver:server;
     int64:load;            // `-l` in hundredths, or -1
+    bool:load_blocked;     // the last `crew_place` held back because of `-l`
     SyncMode:sync;
     int64:lock;            // the file of `--sync-mutex`, or -1
     string:lock_path;      // it's ours, and goes at the end
@@ -54,7 +55,7 @@ func:hand_none = Hand() never fails {
 };
 
 pub func:crew_init = Crew() never fails {
-    Crew:c = Crew{ hands: raw list_init::<Hand>(16i64), busy: 0i64, server: raw server_none(1i64), load: 0i64 - 1i64,
+    Crew:c = Crew{ hands: raw list_init::<Hand>(16i64), busy: 0i64, server: raw server_none(1i64), load: 0i64 - 1i64, load_blocked: false,
                    sync: SyncMode.None, lock: 0i64 - 1i64, lock_path: "", mutex: "", warned: false, one_file: raw one_file(), groups: false, enter: "", leave: "", apart: false,
                    signals: 0i64 - 1i64, old_mask: 0i64, signal: 0i64, zero: mono_now() };
     drop list_push(@c.hands, raw hand_none());
@@ -113,9 +114,10 @@ pub func:crew_end = int64(Crew->:c) never fails {
 // A place for one more job, or -1 when it has to wait: all places are taken, no
 // token is to be had, or the machine is too busy. One job may always run.
 pub func:crew_place = int64(Crew->:c) never fails {
+    c.load_blocked = false;
     if (c.busy >= c.hands.count) { pass (0i64 - 1i64); }
     if ((c.busy > 0i64) && (c.load >= 0i64)) {
-        if ((raw load_now(raw LOAD_FILE())) >= c.load) { pass (0i64 - 1i64); }
+        if ((raw load_now(raw LOAD_FILE())) >= c.load) { c.load_blocked = true; pass (0i64 - 1i64); }
     }
     if (c.server.open) { if (!(raw server_may_start(@c.server))) { pass (0i64 - 1i64); } }
     int64:at = 0i64;
@@ -124,8 +126,7 @@ pub func:crew_place = int64(Crew->:c) never fails {
     c.hands[at].busy = true;
     c.hands[at].make = false;
     c.hands[at].kept = false;
-    int64:now = raw crew_clock(c);
-    c.hands[at].began = now;
+    c.hands[at].began = 0i64 - 1i64;
     c.hands[at].utime_us = 0i64;
     c.hands[at].stime_us = 0i64;
     c.hands[at].maxrss_kb = 0i64;
@@ -162,6 +163,7 @@ pub func:crew_start = StartFault(Crew->:c, int64:h, JobSpec->:s, bool:keep) neve
     s.own_output = (!keep);
     s.own_errors = (!keep);
     s.one_pipe = (keep && c.one_file);
+    if (c.hands[h].began < 0i64) { int64:now = raw crew_clock(c); c.hands[h].began = now; }
     Started:st = raw job_start(s);
     if (st.fault != StartFault.None) { pass st.fault; }
     c.hands[h].job = move(st.job);
@@ -215,7 +217,7 @@ pub func:crew_wait = Event(Crew->:c, bool:more, int64:ms) never fails {
         int64:left = 0i64 - 1i64;
         bool:room = (more && (c.busy < c.hands.count));
         if (room && c.server.open && (!c.server.broken)) { drop list_push(@fds, c.server.rd); drop list_push(@whose, 0i64 - 2i64); }
-        if (room && (c.load >= 0i64)) {
+        if (room && c.load_blocked) {
             // the load is looked at again after a while, and a token that's there is no news meanwhile
             left = 500i64;
             if (c.server.open && (!c.server.broken)) { discard(raw list_pop(@fds)); discard(raw list_pop(@whose)); }
@@ -250,7 +252,7 @@ pub func:crew_wait = Event(Crew->:c, bool:more, int64:ms) never fails {
         if (token) { pass Event{ what: Woke.Room, hand: 0i64 }; }
         if ((!some) && (left >= 0i64)) {
             if (ms >= 0i64) { if ((((mono_now()) - from) / 1000000i64) >= ms) { pass Event{ what: Woke.Nothing, hand: 0i64 }; } }
-            if (room && (c.load >= 0i64)) { pass Event{ what: Woke.Room, hand: 0i64 }; }
+            if (room && c.load_blocked) { pass Event{ what: Woke.Room, hand: 0i64 }; }
         }
     }
     pass Event{ what: Woke.Nothing, hand: 0i64 };

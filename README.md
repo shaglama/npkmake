@@ -2,7 +2,7 @@
 
 A build tool written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It rebuilds a target because its content, its command, its environment or its tools changed, and not because of a file's time. If a step gives the same bytes as before, what follows from it doesn't run.
 
-**Status: what version 0.1.0 needs is there.** It builds from an `Npkfile` or from a Makefile, with up to 16 jobs at once, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1: by times, with pattern rules, files made on the way, the usual options, and sub-makes that share one job server, whichever of the two programs they are. It builds itself, and seven projects from the world with the same files as GNU Make: Lua, zlib, LZ4, xxHash, LibTomMath, chibicc and QOI. What's left of the plan waits for other tools of Nitpick. The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
+**Status: what version 0.1.0 needs is there, plus `-p`, `-f -`, `--hash` for Makefiles, and live `npkld` integration.** It builds from an `Npkfile` or from a Makefile, with up to 16 jobs at once, on Linux x86-64. A Makefile runs as with GNU Make 4.4.1 by default (by times, with pattern rules, files made on the way, `-p`, `-f -`, the usual options, and sub-makes that share one job server, whichever of the two programs they are), or with `--hash` using content hashes, early cutoff, and `.npkmake/state`. It builds itself (with `ld.lld` or `npkld`), and seven projects from the world with the same files as GNU Make: Lua, zlib, LZ4, xxHash, LibTomMath, chibicc and QOI. What's left of the plan waits for other tools of Nitpick (`npkasm` depfiles and `npkg` manifest generation). The plan is in [`roadmap/plan/`](roadmap/plan/README.md).
 
 ## Build it and test it
 
@@ -20,9 +20,9 @@ export JSONSCHEMA=/path/to/venv/bin/python
 
 tests/corpus/fetch.sh                             # gets the seven projects that the tests read and build
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
-scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 900 KB
-tests/run.py                                      # every check, some ten minutes
-tests/planted.py                                  # plants 310 faults, and the tests must find each: an hour or less
+scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 1 MB
+tests/run.py                                      # every check, some eight minutes
+tests/planted.py                                  # plants 317 faults, and the tests must find each: an hour or less
 ```
 
 `tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.
@@ -31,10 +31,11 @@ npkmake also builds itself: `build/npkmake -j4` in this directory reads its [`Np
 
 `tests/run.py --no-nikos` leaves the analyzer out. It then ends with exit code 2 and says which gate is open, because a gate that didn't run hasn't passed.
 
-The regular suite reads [dependency files](tests/depfiles/) written by three compilers. For a live check with a built [npkcee](https://github.com/shaglama/npkcee) checkout, run either of these from here. The first checks rebuilds, tool pins and reproducibility using GNU `as` and `ld`. The second runs the seven projects with npkcee under both make programs, including zlib's `configure`.
+The regular suite reads [dependency files](tests/depfiles/) written by three compilers. For live checks with built [npkcee](https://github.com/shaglama/npkcee) and [npkld](https://github.com/shaglama/npkld) checkouts, run any of these from here. The first checks rebuilds, tool pins and two-directory reproducibility using GNU `as` and `ld` (or `npkld` with `--ld`). The second checks a two-generation bit-for-bit self-build of `npkmake` linked by `npkld`, early cutoff, `--strict-tools`, and (when `npkcee` is also given) `npkcee + npkld` together. The third runs the seven projects with `npkcee` under both make programs, including zlib's `configure`.
 
 ```sh
-python3 tests/trophies/npkcee.py build/npkmake ../npkcee/build/npkcee
+python3 tests/trophies/npkcee.py build/npkmake ../npkcee/build/npkcee [--ld ../npkld/build/npkld]
+python3 tests/trophies/npkld.py build/npkmake ../npkld/build/npkld [../npkcee/build/npkcee]
 python3 tests/trophies/projects.py --cc ../npkcee/build/npkcee build/npkmake
 ```
 
@@ -100,13 +101,15 @@ rule "app" : ["main.c"] {
 }
 ```
 
-Set `NPKCEE` to the absolute path of the compiler. Check the five example paths with `"$NPKCEE" -print-programs` using the same options and environment as the recipe. If you set `NPKCEE_HOME` or `NPKCEE_LLVM`, pass them through the rule's `env` too. Update `tools` when you change the selection, for example with `--as-path` or `--ld-path`. The driver counts automatically. For `--strict-tools`, record the driver and the declared helpers in `npkmake.tools` using `sha256sum`. The [live test](tests/trophies/npkcee.py) shows how to get the paths from the compiler.
+Set `NPKCEE` to the absolute path of the compiler. Check the five example paths with `"$NPKCEE" -print-programs` using the same options and environment as the recipe. If you set `NPKCEE_HOME` or `NPKCEE_LLVM`, pass them through the rule's `env` too. Update `tools` when you change the selection, for example with `--as-path` or `--ld-path` (including `--ld-path=/path/to/npkld`). The driver counts automatically. For `--strict-tools`, record the driver and the declared helpers in `npkmake.tools` using `sha256sum`. The [live tests](tests/trophies/npkcee.py) ([npkld.py](tests/trophies/npkld.py)) show how to get and pin the paths from the compiler and linker.
 
 ## A Makefile
 
-Without `-f`, npkmake looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. A Makefile is built by GNU Make's rules: a target runs when it's missing or phony, or when something that it needs is newer. Nothing is recorded, and nothing of what's below under "What it promises" holds for it.
+Without `-f`, npkmake looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefile`, in this order. `-f -` reads a Makefile from standard input. By default (`gnu` mode) a Makefile is built by GNU Make's rules: a target runs when it's missing or phony, or when something that it needs is newer, and nothing is recorded.
 
-These options work: `-B -C -e -f -i -I -j -k -l -n -o -O -q -r -R -s -S -t -w -W --eval --no-print-directory --no-silent --warn-undefined-variables`, `NAME=VALUE`, and the same ones in `MAKEFLAGS`, from outside or in the Makefile. `-p` and what else GNU Make has is refused by name. `--explain`, `--explain-file`, `--graph` and `--trace-file` are ours and work here too. Exit codes are GNU Make's: 0, 2 for any error, and 1 only with `-q`.
+With **`--hash`**, a Makefile runs in content-addressed `hash` mode instead: targets are decided by SHA-256 content digests of inputs, outputs, expanded recipes, exported environments (excluding jobserver/flag plumbing in `MAKEFLAGS`), and resolved tools, with early cutoff, `.npkmake/state` / `.npkmake/stamps`, `--rehash`, `--strict-tools`, `-Otarget` by default in parallel, upfront cycle rejection (exit 2), automatic deletion of half-made outputs on failure unless `.PRECIOUS`, and `hash`-mode exit codes (0 up to date, 1 build/missing/tool-pin/`-q` due, 2 syntax/cycle/option/tool-list). `-t` cannot be combined with `--hash`.
+
+These options work: `-B -C -e -f -i -I -j -k -l -n -o -O -p -q -r -R -s -S -t -w -W --eval --no-print-directory --no-silent --warn-undefined-variables`, `NAME=VALUE`, and the same ones in `MAKEFLAGS`, from outside or in the Makefile. Other GNU Make options outside this subset are refused by name. `--hash`, `--rehash`, `--strict-tools` (with `--hash`), `--explain`, `--explain-file`, `--graph` and `--trace-file` are ours and work here too. Exit codes in `gnu` mode are GNU Make's: 0, 2 for any error, and 1 only with `-q`.
 
 With `-j`, npkmake opens a job server of the kind that GNU Make has since 4.4, or takes part in the one that a make above it opened, also in the older kind. So a tree of makes never has more jobs than the first one was given, whichever program each of them is.
 
@@ -185,20 +188,20 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-02` | NIKOS reaches every function of the seed but `main` and warns of nothing. It covers the decisions in `src/contracts/dag_spec.npk` and not the rest of the program. |
 | `AT-03` | 708 command lines and `MAKEFLAGS` values, read and written as GNU Make 4.4.1 does. |
 | `AT-04` | Each system call with a success and an error, NIST's vectors for SHA-256, a file over 4 GiB, a file that changes while it's read, and directories as tools. |
-| `AT-05` | Every operator with every flavor and origin, `export`, `define`, line numbers and errors, compared with GNU Make 4.4.1. |
-| `AT-06` | The 37 functions, each by itself and 3,000 random mixtures, compared with GNU Make 4.4.1, and `wildcard` on two file systems. The few cases where GNU Make itself crashes are counted and left out. |
+| `AT-05` | 689 cases covering every operator with every flavor and origin, `export`/`unexport`/`private`, `define`, line numbers and errors, compared with GNU Make 4.4.1. |
+| `AT-06` | The 37 functions (3,821 cases), each by itself and 3,000 random mixtures, compared with GNU Make 4.4.1, and `wildcard` on two file systems. The few cases where GNU Make itself crashes are counted and left out. |
 | `AT-07` | 109 `Npkfile`s: each form of the grammar with the rules that it means, also with other white space, and each error with its line. Rules that use all of it are built, and `npk_binary` builds the seed with the real compiler. |
 | `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
-| `AT-09` | 326 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
+| `AT-09` | 328 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
 | `AT-10` | 20 depfiles from GCC 13.3, Clang 18.1.3 and npkcee `4da0a2f`, covering 30 awkward header names and C23 `#embed`. The `Npkfile` reader checks the names or expected errors. The Makefile reader is compared with GNU Make. There are also 36 handwritten cases and three file errors. |
-| `AT-11` | 555 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. The seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
+| `AT-11` | 569 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. Plus 29 checks of `-f -`, `-p` and `--hash` mode, the seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
 | `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls, and each of them failing for want of room on the disk; wrong and misleading depfiles. |
 | `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. |
 | `AT-15` | The job server, made and taken over, as a FIFO and as a pipe, with odd tokens and lost ones, and `-l`. 87 builds from Makefiles with several jobs, compared with GNU Make 4.4.1, and 600 random ones that must end as with one job. How many jobs run at once is counted by the jobs. |
 | `AT-16` | What 8 jobs write at once comes out whole and in one piece, 100 MiB from one of them, and two sub-makes that share a lock with GNU Make. |
 | `AT-17` | GNU Make and npkmake over three levels in each order, with both kinds of build file: never a job too many, and every token back at the end. |
 | `AT-18` | Signals while jobs run, a job that ignores them, a second signal, sub-makes: no process is left, no half-written file, and no token is missing. |
-| `AT-19` | The reports of 20 and more builds hold to the schema, by a validator that others wrote, and say what the jobs' own record says. |
+| `AT-19` | The reports of 120 builds (337 JSON reports, including `Npkfile`, `Makefile` in `Gnu` mode, and `Makefile` in `Hash` mode) hold to the schema, by a validator that others wrote, and say what the jobs' own record says. |
 | `AT-20` | Z3 proves the job server's counts, that a target starts only when nothing that it needs is open, and that the two readers of files read no byte beside them. Each statement is changed, and the code is, and none of the changed ones goes through. |
 | `AT-21` | npkmake builds itself, the result builds itself again, and all three have the same bytes. |
 | `AT-22` | The builds of `AT-11` and `AT-15`, the model's rows with 8 jobs, and `tests/planted.py`. |

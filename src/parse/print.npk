@@ -104,13 +104,25 @@ func:target = NIL(Vars->:v, Buf->:b, int64:t) never fails {
     pass NIL;
 };
 
-func:variable = NIL(Vars->:v, Buf->:b, int64:i) never fails {
+func:variable = NIL(Vars->:v, Buf->:b, int64:i, bool:all_vars) never fails {
     if (!v.all[i].defined) { pass NIL; }
     string:s = "";
-    pick (v.all[i].origin) {
-        (Origin.File)     { s = "\n# makefile"; },
-        (Origin.Override) { s = "\n# 'override' directive"; },
-        (*)               { pass NIL; }
+    if (all_vars) {
+        pick (v.all[i].origin) {
+            (Origin.Default)             { s = "\n# default"; },
+            (Origin.Environment)         { s = "\n# environment"; },
+            (Origin.File)                { s = "\n# makefile"; },
+            (Origin.EnvironmentOverride) { s = "\n# environment override"; },
+            (Origin.CommandLine)         { s = "\n# command line"; },
+            (Origin.Override)            { s = "\n# 'override' directive"; },
+            (Origin.Automatic)           { s = "\n# automatic"; }
+        }
+    } else {
+        pick (v.all[i].origin) {
+            (Origin.File)     { s = "\n# makefile"; },
+            (Origin.Override) { s = "\n# 'override' directive"; },
+            (*)               { pass NIL; }
+        }
     }
     if (v.all[i].own_only) { s = string_concat(s, " private"); }
     if (v.all[i].line > 0i64) { s = string_concat(string_concat(s, " "), raw place(v, v.all[i].file, v.all[i].line)); }
@@ -133,23 +145,22 @@ func:variable = NIL(Vars->:v, Buf->:b, int64:i) never fails {
     pass NIL;
 };
 
-pub func:print_read = NIL(Vars->:v) never fails {
-    Buf:b = raw buf_init();
-    drop buf_str(@b, "# Variables\n");
-    for (int64:i in 1i64...v.all.count) { drop variable(v, @b, i); }
-    drop buf_str(@b, "\n# Pattern-specific Variable Values\n");
+func:print_body = NIL(Vars->:v, Buf->:b, bool:all_vars) never fails {
+    drop buf_str(b, "# Variables\n");
+    for (int64:i in 1i64...v.all.count) { drop variable(v, b, i, all_vars); }
+    drop buf_str(b, "\n# Pattern-specific Variable Values\n");
     for (int64:i in 0i64...v.mk.pattern_vars.count) {
         PatternVar:p = v.mk.pattern_vars[i];
         TargetVar:x = v.mk.vars[p.tvar];
-        drop buf_str(@b, string_concat(string_concat("\n", raw text(v, p.pattern.i)), " :\n"));
-        drop buf_str(@b, raw var_head(v, x));
-        drop buf_str(@b, string_concat(string_concat(string_concat("# ", raw text(v, x.name.i)), " := "), string_concat(raw text(v, x.value.i), "\n")));
+        drop buf_str(b, string_concat(string_concat("\n", raw text(v, p.pattern.i)), " :\n"));
+        drop buf_str(b, raw var_head(v, x));
+        drop buf_str(b, string_concat(string_concat(string_concat("# ", raw text(v, x.name.i)), " := "), string_concat(raw text(v, x.value.i), "\n")));
     }
-    drop buf_str(@b, string_concat(string_concat("\n# ", int_to_string(v.mk.pattern_vars.count)), " pattern-specific variable values\n\n# Implicit Rules\n"));
+    drop buf_str(b, string_concat(string_concat("\n# ", int_to_string(v.mk.pattern_vars.count)), " pattern-specific variable values\n\n# Implicit Rules\n"));
     for (int64:i in 0i64...v.mk.patterns.count) {
         PatternRule:p = v.mk.patterns[i];
         if (p.gone) { continue; }
-        drop buf_byte(@b, 10u8);
+        drop buf_byte(b, 10u8);
         Buf:t = raw buf_init();
         int64:n = p.targets.first;
         while (n != 0i64) unbounded {     // to the end of the chain
@@ -159,20 +170,45 @@ pub func:print_read = NIL(Vars->:v) never fails {
             n = v.mk.deps[n].next;
         }
         string:names = raw buf_take(@t);
-        drop buf_str(@b, raw t_slice(names, 1i64, names.len));
-        drop buf_byte(@b, 58u8);
-        if (p.terminal) { drop buf_byte(@b, 58u8); }
-        drop needs(v, @b, p.deps);
-        drop recipe(v, @b, p.recipe);
+        drop buf_str(b, raw t_slice(names, 1i64, names.len));
+        drop buf_byte(b, 58u8);
+        if (p.terminal) { drop buf_byte(b, 58u8); }
+        drop needs(v, b, p.deps);
+        drop recipe(v, b, p.recipe);
     }
-    drop buf_str(@b, "\n# Files\n");
-    for (int64:i in 1i64...v.mk.targets.count) { drop target(v, @b, i); }
-    drop buf_str(@b, "\n# files hash-table stats:\n# VPATH Search Paths\n\n");
+    drop buf_str(b, "\n# Files\n");
+    for (int64:i in 1i64...v.mk.targets.count) { drop target(v, b, i); }
+    drop buf_str(b, "\n# files hash-table stats:\n# VPATH Search Paths\n\n");
     for (int64:i in 0i64...v.mk.paths.count) {
         SearchPath:p = v.mk.paths[i];
-        drop buf_str(@b, string_concat(string_concat("vpath ", raw text(v, p.pattern.i)), " "));
-        drop buf_str(@b, string_concat(raw text(v, p.dirs.i), "\n"));
+        drop buf_str(b, string_concat(string_concat("vpath ", raw text(v, p.pattern.i)), " "));
+        drop buf_str(b, string_concat(raw text(v, p.dirs.i), "\n"));
     }
+    pass NIL;
+};
+
+pub func:print_read = NIL(Vars->:v) never fails {
+    Buf:b = raw buf_init();
+    drop print_body(v, @b, false);
+    drop say(raw buf_view(@b));
+    drop buf_free(@b);
+    pass NIL;
+};
+
+// Full `-p` (`--print-data-base`) output for Makefiles.
+pub func:print_database = NIL(Vars->:v, string:version) never fails {
+    Buf:b = raw buf_init();
+    drop buf_str(@b, string_concat(string_concat("# npkmake ", version), "\n\n# Make data base\n\n"));
+    drop print_body(v, @b, true);
+    if (v.mk.paths.count == 0i64) { drop buf_str(@b, "# No 'vpath' search paths.\n"); }
+    else { drop buf_str(@b, string_concat(string_concat("\n# ", int_to_string(v.mk.paths.count)), " 'vpath' search paths.\n")); }
+    int64:vp = raw v_find(v, "VPATH");
+    if ((vp != 0i64) && ((raw v_value(v, vp)).len > 0i64)) {
+        drop buf_str(@b, string_concat(string_concat("\n# General ('VPATH' variable) search path:\n# ", raw v_value(v, vp)), "\n"));
+    } else {
+        drop buf_str(@b, "\n# No general ('VPATH' variable) search path.\n");
+    }
+    drop buf_str(@b, "\n# Finished Make data base\n");
     drop say(raw buf_view(@b));
     drop buf_free(@b);
     pass NIL;

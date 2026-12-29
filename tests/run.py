@@ -266,11 +266,13 @@ def makeruns_group(tmp, level, npkmake):
     differences("AT-11", makeruns.run_all(npkmake, gnu, root / "cases", makeruns.CASES))
     own, bad = makeruns.own(npkmake, root / "own")
     differences("AT-11", bad)
+    hp, bad = makeruns.hash_and_p(npkmake, root / "hash_p")
+    differences("AT-11", bad)
     differences("AT-11", makeruns.graphs(npkmake, root / "graphs"))
     n, bad = makeruns.real(npkmake, gnu, root / "real", ROOT / "tests/corpus/cache")
     differences("AT-11", bad)
     print(f"AT-11  passed at {level}: {len(makeruns.CASES)} builds from Makefiles end as with GNU Make, {own} that are meant to differ, "
-          f"{n} runs of the seven projects' Makefiles, circles of 1, 2 and 50, and {makeruns.LINE} targets in a line")
+          f"{hp} checks of -f -, -p and --hash, {n} runs of the seven projects' Makefiles, circles of 1, 2 and 50, and {makeruns.LINE} targets in a line")
 
 
 def random_makeruns_group(tmp, level, npkmake):

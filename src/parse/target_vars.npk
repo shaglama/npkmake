@@ -13,11 +13,11 @@ use "../eval/vars.npk".*;
 use "../eval/words.npk".*;
 use "./makefile.npk".*;
 
-struct:Given = { bool:set; string:name; Op:op; string:value; Origin:origin; bool:own_only; bool:exported; };
+struct:Given = { bool:set; string:name; Op:op; string:value; Origin:origin; bool:own_only; Pass:pass_on; };
 
 // Is what stands behind the colon an assignment?
 func:given_in = Given(Vars->:v, string:s, bool:for_some) never fails {
-    Given:g = Given{ set: false, name: "", op: Op.None, value: "", origin: Origin.File, own_only: false, exported: false };
+    Given:g = Given{ set: false, name: "", op: Op.None, value: "", origin: Origin.File, own_only: false, pass_on: Pass.Unsaid };
     int64:at = 0i64;
     int64:semi = raw find_mark(s, 0i64, ";");
     // each turn takes one word off
@@ -36,8 +36,8 @@ func:given_in = Given(Vars->:v, string:s, bool:for_some) never fails {
         Span:w = raw next_word(s, at);
         string:word = raw t_slice(s, w.lo, w.hi);
         at = w.hi;
-        if (raw t_eq(word, "export"))   { g.exported = true; continue; }
-        if (raw t_eq(word, "unexport")) { g.exported = false; continue; }
+        if (raw t_eq(word, "export"))   { g.pass_on = Pass.Exported; continue; }
+        if (raw t_eq(word, "unexport")) { g.pass_on = Pass.Kept; continue; }
         if (raw t_eq(word, "override")) { g.origin = Origin.Override; continue; }
         if (raw t_eq(word, "private"))  { g.own_only = true; continue; }
         pass g;
@@ -74,7 +74,7 @@ func:push_one = NIL(Vars->:v, TargetVar->:x, string:text) never fails {
     }
     int64:e = raw v_push_as(v, name, value, f, x.origin);
     if (outer != 0i64) { v.all[e].pass_on = v.all[outer].pass_on; v.all[e].from_env = v.all[outer].from_env; }
-    if (x.exported) { v.all[e].pass_on = Pass.Exported; }
+    if (x.pass_on != Pass.Unsaid) { v.all[e].pass_on = x.pass_on; }
     v.all[e].line = x.line;
     v.all[e].file = x.file;
     pass NIL;
@@ -125,7 +125,7 @@ func:give_one = NIL(Vars->:v, int64:t, Given->:g) never fails {
     }
     string:text = string_from_bytes(g.value.ptr, g.value.len);
     TargetVar:x = TargetVar{ name: raw m_str(@v.mk, name), value: raw str_none(), flavor: Flavor.Recursive, origin: g.origin, adds: false,
-                             own_only: g.own_only, exported: g.exported, line: v.line, file: v.file_no, next: 0i64 };
+                             own_only: g.own_only, pass_on: g.pass_on, line: v.line, file: v.file_no, next: 0i64 };
     if (at != 0i64) {
         TargetVar:was = v.mk.vars[at];
         x.next = was.next;
@@ -197,7 +197,7 @@ func:give_pattern = NIL(Vars->:v, string:pattern, Given->:g) never fails {
     Flavor:f = Flavor.Recursive;
     if (g.op == Op.Simple) { f = Flavor.Simple; }
     drop list_push(@v.mk.vars, TargetVar{ name: raw m_str(@v.mk, string_from_bytes(g.name.ptr, g.name.len)), value: raw m_str(@v.mk, kept), flavor: f,
-                                          origin: g.origin, adds: (g.op == Op.Append), own_only: g.own_only, exported: g.exported, line: v.line,
+                                          origin: g.origin, adds: (g.op == Op.Append), own_only: g.own_only, pass_on: g.pass_on, line: v.line,
                                           file: v.file_no, next: 0i64 });
     // the shorter pattern comes first, so that the longer one has the last word
     int64:at = v.mk.pattern_vars.count;

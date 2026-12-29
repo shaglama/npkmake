@@ -193,13 +193,10 @@ func:look_up = string(Vars->:v, string:name) never fails {
     pass "";
 };
 
-// Reads one Makefile, and puts the place back where it was. False: it isn't there.
-pub func:read_makefile = bool(Vars->:v, string:name) never fails {
+// Reads a Makefile whose text is already in memory (used by both `read_makefile`
+// and `-f -`), putting the place back where it was.
+pub func:read_makefile_text = bool(Vars->:v, string:name, string:text) never fails {
     if (v.mk.depth >= (raw INCLUDE_LIMIT())) { drop v_fail_here(v, "files are included in each other more than 100 deep"); pass true; }
-    Result<cstring>:cp = to_cstring(name);
-    if (cp.is_error) { pass false; }
-    Result<string>:text = read_file(cp.value);
-    if (text.is_error) { pass false; }
     // the list has a space before each name but the first
     int64:i = raw v_global(v, "MAKEFILE_LIST");
     string:list = "";
@@ -213,13 +210,22 @@ pub func:read_makefile = bool(Vars->:v, string:name) never fails {
     drop l_push(@v.files, name);
     v.file_no = v.files.count - 1i64;
     v.mk.depth = v.mk.depth + 1i64;
-    Lines:l = raw lines_of(text.value, false);
+    Lines:l = raw lines_of(text, false);
     drop read_text(v, @l);
     v.mk.depth = v.mk.depth - 1i64;
     v.file = raw t_copy(file);
     v.file_no = no;
     v.line = line;
     pass true;
+};
+
+// Reads one Makefile, and puts the place back where it was. False: it isn't there.
+pub func:read_makefile = bool(Vars->:v, string:name) never fails {
+    Result<cstring>:cp = to_cstring(name);
+    if (cp.is_error) { pass false; }
+    Result<string>:text = read_file(cp.value);
+    if (text.is_error) { pass false; }
+    pass (raw read_makefile_text(v, name, text.value));
 };
 
 // `include NAMES`, and `-include` with `may_miss`.

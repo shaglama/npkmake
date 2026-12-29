@@ -32,6 +32,8 @@ pub struct:Start = {
     string:name;               // what messages begin with
     List<string>:files;        // -f, or the one that was found
     string:enter; string:leave;      // the lines around a directory's output, or ""
+    bool:has_stdin;            // `-f -` was read into `stdin_text`
+    string:stdin_text;
 };
 
 // A Makefile that's always due would be made again without end, so GNU Make
@@ -69,7 +71,12 @@ func:remake = Settled(Vars->:v, Run->:r, Options->:o, int64:times) never fails {
     // the files in the order in which they were asked for
     List<string>:names = raw list_init::<string>(8i64);
     List<bool>:may = raw list_init::<bool>(8i64);
-    for (int64:i in 1i64...v.files.count) { drop l_push(@names, raw l_view(v.files, i)); drop list_push(@may, false); }
+    for (int64:i in 1i64...v.files.count) {
+        string:fn = raw l_view(v.files, i);
+        if (raw t_eq(fn, "-")) { continue; }
+        drop l_push(@names, fn);
+        drop list_push(@may, false);
+    }
     for (int64:i in 0i64...v.mk.included.count) {
         Included:x = v.mk.included[i];
         string:n = raw t_copy(raw m_text(@v.mk, x.name));
@@ -145,9 +152,14 @@ func:flags_in = NIL(Vars->:v, Crew->:c, Start->:st, Options->:o, bool:overrides)
     Options:more = raw options_init();
     drop options_read(@more, raw makeflags_words(raw expand(v, s)));
     if (more.failed || v.failed) { pass NIL; }
+    bool:was_no_rules = o.no_rules;
+    bool:was_no_vars = o.no_vars;
+    int64:was_print_dir = o.print_dir;
+    bool:was_print_data = o.print_data;
     if (more.always_make) { o.always_make = true; }
     if (more.ignore_errors) { o.ignore_errors = true; }
     if (more.just_print) { o.just_print = true; }
+    if (more.print_data) { o.print_data = true; }
     if (more.question) { o.question = true; }
     if (more.touch) { o.touch = true; }
     if (more.no_rules || more.no_vars) { o.no_rules = true; }
@@ -156,6 +168,36 @@ func:flags_in = NIL(Vars->:v, Crew->:c, Start->:st, Options->:o, bool:overrides)
     if ((more.keep_going != 0i64) && (o.keep_going == 0i64)) { o.keep_going = more.keep_going; }
     if ((more.silent != 0i64) && (o.silent == 0i64)) { o.silent = more.silent; }
     if ((more.print_dir != 0i64) && (o.print_dir == 0i64)) { o.print_dir = more.print_dir; }
+    if (o.no_rules && (!was_no_rules)) {
+        int64:sf = raw m_find(@v.mk, ".SUFFIXES");
+        if (sf != 0i64) { v.mk.targets[sf].deps = raw chain_none(); }
+        int64:sv = raw v_global(v, "SUFFIXES");
+        if (v.all[sv].defined && (v.all[sv].origin == Origin.Default)) { v.all[sv].value = ""; }
+    }
+    if (o.no_vars && (!was_no_vars)) { drop clear_builtin_vars(v); }
+    if ((o.print_dir != was_print_dir) && (o.graph.len == 0i64)) {
+        if (o.print_dir == 2i64) { st.enter = ""; st.leave = ""; v.room = ""; }
+        if ((o.print_dir == 1i64) && (st.enter.len == 0i64)) {
+            Result<string>:here = sys_dir();
+            if (!here.is_error) {
+                string:sn = string_from_bytes(st.name.ptr, st.name.len);
+                st.enter = string_concat(string_concat(string_concat(sn, ": Entering directory '"), here.value), "'\n");
+                st.leave = string_concat(string_concat(string_concat(sn, ": Leaving directory '"), here.value), "'\n");
+                if (o.print_data) {
+                    st.enter = string_concat("# ", string_from_bytes(st.enter.ptr, st.enter.len));
+                    st.leave = string_concat("# ", string_from_bytes(st.leave.ptr, st.leave.len));
+                }
+                v.room = raw t_copy(string_from_bytes(st.enter.ptr, st.enter.len));
+            }
+        }
+    }
+    if (o.print_data && (!was_print_data) && (st.enter.len > 0i64)) {
+        if (!(raw t_starts(string_from_bytes(st.enter.ptr, st.enter.len), "# "))) {
+            st.enter = string_concat("# ", string_from_bytes(st.enter.ptr, st.enter.len));
+            st.leave = string_concat("# ", string_from_bytes(st.leave.ptr, st.leave.len));
+            if (v.room.len > 0i64) { v.room = raw t_copy(string_from_bytes(st.enter.ptr, st.enter.len)); }
+        }
+    }
     drop jobs_of_file(v, c, o, @more, string_from_bytes(st.name.ptr, st.name.len));
     drop flags_out(v, o, overrides);
     v.all[i].pass_on = p;
@@ -165,6 +207,7 @@ func:flags_in = NIL(Vars->:v, Crew->:c, Start->:st, Options->:o, bool:overrides)
 func:read_once = NIL(Vars->:v, Crew->:c, Start->:s, Options->:o, int64:times) never fails {
     v.env_wins = o.env_wins;
     v.warn_undefined = o.warn_undefined;
+    v.program_name = raw t_copy(string_from_bytes(s.name.ptr, s.name.len));
     drop v_presets(v, string_from_bytes(s.program.ptr, s.program.len), o.no_vars);
     if (!o.no_rules) { drop builtin_suffixes(v); }
     if (times > 0i64) {
@@ -184,6 +227,11 @@ func:read_once = NIL(Vars->:v, Crew->:c, Start->:s, Options->:o, int64:times) ne
     for (int64:i in 0i64...s.files.count) {
         if (v.failed) { break; }
         string:f = string_from_bytes(s.files[i].ptr, s.files[i].len);
+        if (raw t_eq(f, "-")) {
+            if (!s.has_stdin) { s.stdin_text = raw sx_read_fd(0i64); s.has_stdin = true; }
+            discard(raw read_makefile_text(v, "-", string_from_bytes(s.stdin_text.ptr, s.stdin_text.len)));
+            continue;
+        }
         if (!(raw read_makefile(v, f))) {
             // named with -f and not there: a rule may make it
             drop list_push(@v.mk.included, Included{ name: raw m_str(@v.mk, f), file: 0i64, line: 0i64, may_miss: false, found: false });

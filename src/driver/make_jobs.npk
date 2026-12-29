@@ -104,7 +104,10 @@ pub func:jobs_start = NIL(Vars->:v, Crew->:c, Options->:o, string:enter, string:
     c.load = 0i64 - 1i64;
     if (o.load.len > 0i64) { c.load = raw hundredths(string_from_bytes(o.load.ptr, o.load.len)); }
     c.sync = SyncMode.None;
-    if (n > 1i64) { c.sync = raw sync_mode(string_from_bytes(o.sync.ptr, o.sync.len)); }
+    if (n > 1i64) {
+        c.sync = raw sync_mode(string_from_bytes(o.sync.ptr, o.sync.len));
+        if (o.hash && (o.sync.len == 0i64)) { c.sync = raw sync_mode("target"); }
+    }
     c.enter = "";
     c.leave = "";
     if (c.sync != SyncMode.None) {

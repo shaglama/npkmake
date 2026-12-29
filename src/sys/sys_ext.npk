@@ -635,3 +635,20 @@ pub func:sx_get_file = FileText(string:path) never fails {
     if (raw is_directory((raw sx_stat(path)).stamp)) { step = "read: "; }
     pass FileText{ text: "", bad: string_concat(string_concat(step, path), string_concat(": ", raw reason(t.err, path))) };
 };
+
+// Reads all bytes from an open descriptor until EOF (for `-f -`).
+pub func:sx_read_fd = string(int64:f) never fails {
+    Buf:out = raw buf_init();
+    wild int8->:b = alloc(65536i64);
+    defer { dalloc(b); }
+    while (true) unbounded {
+        Result<int64>:r = sys(raw NR_READ(), f, b, 65536i64);
+        if (r.is_error) {
+            if (r.err == Interrupted) { continue; }
+            break;
+        }
+        if (r.value <= 0i64) { break; }
+        drop buf_mem(@out, b, r.value);
+    }
+    pass (raw buf_take(@out));
+};

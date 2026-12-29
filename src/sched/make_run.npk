@@ -9,6 +9,9 @@
 mod:make_run;
 
 use "../base/text.npk".*;
+use "../cache/key.npk".*;
+use "../cache/pin_check.npk".*;
+use "../cache/state.npk".*;
 use "../contracts/ast_rules.npk".*;
 use "../contracts/dag_spec.npk".*;
 use "../contracts/diag_catalog.npk".*;
@@ -24,8 +27,10 @@ use "../graph/instantiate.npk".*;
 use "../graph/topo.npk".*;
 use "../parse/recipe_line.npk".*;
 use "../parse/target_vars.npk".*;
+use "../sys/file_hash.npk".*;
 use "../sys/launch.npk".*;
 use "../sys/path_tool_hash.npk".*;
+use "../sys/stamps.npk".*;
 use "../sys/sys_ext.npk".*;
 use "./cleanup_pgid.npk".*;
 use "./crew.npk".*;
@@ -51,6 +56,7 @@ struct:Frame = {
     int64:goal;        // the goal that it's for
     int64:from;        // the needs before this one have been seen done
     int64:number;      // it was the so-manieth to be opened, and that's its turn when several wake
+    int64:colon_idx;   // which `::` entry of the target this frame is on
 };
 
 // An edge that closed a circle: it's dropped for good.
@@ -80,6 +86,8 @@ struct:Wait = { int64:sleeper; int64:next; };
 
 struct:Command = { string:text; int64:line; bool:always; };
 
+struct:HashFiles = { bool:ok; bool:all_there; List<PathDigest>:list; List<StatStamp>:stamps; string:bad; HashState:why; };
+
 // A recipe that runs, at the crew's place of the same number.
 struct:Work = {
     Frame:f;
@@ -96,6 +104,13 @@ struct:Work = {
     int64:log;                 // where the reports have it, or -1
     int64:code;                // of the last command that failed
     int64:began;
+    // `--hash` mode fields
+    HashFiles:hash_was;
+    List<string>:hash_outputs;
+    List<PathDigest>:hash_inputs;
+    string:key_target;
+    string:d_recipe; string:d_env; string:d_tools;
+    int64:t0;
 };
 
 pub struct:Run = {
@@ -130,6 +145,14 @@ pub struct:Run = {
     bool:told_waiting; bool:told_fault;
     bool:explain;
     Log:log;                   // for the reports
+    bool:hash;                 // `--hash` mode: content-addressed decisions
+    bool:usage_err;            // exit 2 in `--hash` mode (cycle)
+    Store:store;
+    List<bool>:hash_ran;       // by node id: recipe ran in this build
+};
+
+func:hash_files_none = HashFiles() never fails {
+    pass HashFiles{ ok: true, all_there: true, list: raw list_init::<PathDigest>(1i64), stamps: raw list_init::<StatStamp>(1i64), bad: "", why: HashState.Done };
 };
 
 func:work_none = Work() never fails {
@@ -138,21 +161,25 @@ func:work_none = Work() never fails {
                                                scope: 0i64, has_vars: false, mark: 0i64, walk: 0i64, sleeper: 0i64, waiters: 0i64 },
                others: raw list_init::<int64>(1i64), rec: MkRecipe{ lines: Chain{ first: 0i64, last: 0i64 }, line: 0i64, file: 0i64, prefix: 9u8 },
                todo: raw list_init::<Command>(1i64), at: 0i64, name: "", quiet: false, keep_on: false, always: false, rest: false, line_make: false,
-               env: raw list_init::<string>(1i64), shell: "", flags: "", path: "", log: 0i64 - 1i64, code: 0i64, began: 0i64 };
+               env: raw list_init::<string>(1i64), shell: "", flags: "", path: "", log: 0i64 - 1i64, code: 0i64, began: 0i64,
+               hash_was: raw hash_files_none(), hash_outputs: raw list_init::<string>(1i64), hash_inputs: raw list_init::<PathDigest>(1i64),
+               key_target: "", d_recipe: "", d_env: "", d_tools: "", t0: 0i64 };
 };
 
 func:frame_none = Frame() never fails {
     pass Frame{ node: 0i64, entry: 0i64, lo: 0i64, hi: 0i64, at: 0i64, second: false, force: true, age: Age.Missing, sec: 0i64, nsec: 0i64,
-                failed: false, did: false, walk: 0i64, goal: 0i64, from: 0i64, number: 0i64 };
+                failed: false, did: false, walk: 0i64, goal: 0i64, from: 0i64, number: 0i64, colon_idx: 0i64 };
 };
 
 pub func:run_init = Run(Vars->:v, string:program) never fails {
+    Store:empty_store = Store{ recs: raw list_init::<TraceRecord>(1i64), mine: raw list_init::<string>(1i64), stamps: raw stamps_init(), pins: raw pins_none(), stepped: false };
     Run:r = Run{ g: raw graph_init(v), open: raw list_init::<Frame>(16i64), needs: raw list_init::<Need>(64i64), cuts: raw list_init::<Cut>(2i64), passing: raw list_init::<int64>(4i64),
               program: raw t_copy(program), quiet: false, just_print: false, question: false, touch: false, keep_going: false, ignore: false,
               always: false, stop: false, due: false, answered: false, failed: false, in_earnest: false,
               goals: raw list_init::<Goal>(4i64), next_goal: 0i64, goal: 0i64, news: false, one: true, crew: raw crew_init(), works: raw list_init::<Work>(2i64), hand: 0i64 - 1i64, loose: raw sink_init(),
               sleepers: raw list_init::<Sleeper>(4i64), asleep: 0i64, opened: 0i64, waits: raw list_init::<Wait>(4i64), ready: raw queue_init(), walks: 0i64, woken: 0i64 - 1i64,
-              told_waiting: false, told_fault: false, explain: false, log: raw log_init() };
+              told_waiting: false, told_fault: false, explain: false, log: raw log_init(),
+              hash: false, usage_err: false, store: move(empty_store), hash_ran: raw list_init::<bool>(16i64) };
     drop first_slots(@r);
     pass r;
 };
@@ -182,6 +209,8 @@ pub func:run_again = NIL(Vars->:v, Run->:r, string:program) never fails {
     r.stop = false; r.due = false; r.answered = false; r.failed = false; r.in_earnest = false;
     r.news = false; r.told_waiting = false; r.told_fault = false;
     r.quiet = false; r.just_print = false; r.question = false; r.touch = false; r.keep_going = false; r.ignore = false; r.always = false;
+    r.usage_err = false;
+    r.hash_ran = raw list_init::<bool>(16i64);
     pass NIL;
 };
 
@@ -395,7 +424,12 @@ func:command = Start1(Vars->:v, Run->:r, int64:h, string:text) never fails {
     }
     string:word = raw t_copy(raw l_view(s.argv, 0i64));
     s.program = raw find_program(word, string_from_bytes(r.works[h].path.ptr, r.works[h].path.len));
-    if (s.program.len == 0i64) { drop note(v, r, string_concat(word, ": No such file or directory")); pass Start1{ runs: false, code: 127i64 }; }
+    if (s.program.len == 0i64) {
+        string:why = ": No such file or directory";
+        if (raw t_has_byte(word, 47u8)) { if ((raw sx_stat(word)).found == Found.Yes) { why = ": Permission denied"; } }
+        drop note(v, r, string_concat(word, why));
+        pass Start1{ runs: false, code: 127i64 };
+    }
     // a make below us says itself what it does, unless all of it is wanted in one piece
     bool:keep = r.crew.hands[h].kept;
     if (keep && r.works[h].line_make && (r.crew.sync != SyncMode.Recurse)) { keep = false; drop crew_print(@r.crew, h); }
@@ -561,6 +595,7 @@ func:advance = NIL(Vars->:v, Run->:r, int64:h, bool:ended, int64:code) never fai
     while (true) unbounded {
         if (look_at) {
             look_at = false;
+            if (r.hash) { drop stamps_bump(@r.store.stamps); }
             if (r.question && (got != 0i64)) { r.due = true; r.answered = true; break; }
             well = raw judge(v, r, h, got);
             if (r.crew.sync == SyncMode.Line) { drop print_kept(v, r, h); }
@@ -710,9 +745,13 @@ func:load_needs = NIL(Vars->:v, Run->:r, Frame->:f) never fails {
     Needs:so = raw needs_none();
     string:name = raw t_copy(raw node_name(v, @r.g, n));
     string:stem = raw t_copy(raw m_text(@v.mk, r.g.nodes[n].stem));
-    int64:keep = raw open_scope(v, @r.g, n);
     int64:p = r.g.nodes[n].pattern;
     int64:found = r.g.nodes[n].found;
+    bool:need_scope = false;
+    if ((found == 0i64) && (p >= 0i64)) { if (raw has_second(v, v.mk.patterns[p].deps)) { need_scope = true; } }
+    if (f.entry != 0i64) { if (raw has_second(v, v.mk.targets[f.entry].deps)) { need_scope = true; } }
+    int64:keep = v.locals.count;
+    if (need_scope) { keep = raw open_scope(v, @r.g, n); }
     // the search has expanded them, and what that did isn't done twice
     for (int64:i in 0i64...r.g.found[found].names.count) {
         drop l_push(@so.names, raw l_view(r.g.found[found].names, i));
@@ -722,7 +761,7 @@ func:load_needs = NIL(Vars->:v, Run->:r, Frame->:f) never fails {
         drop needs_add(v, @so, v.mk.patterns[p].deps, true, name, raw t_slice(stem, 0i64, r.g.nodes[n].dir), raw t_slice(stem, r.g.nodes[n].dir, stem.len), stem);
     }
     if (f.entry != 0i64) { drop needs_add(v, @so, v.mk.targets[f.entry].deps, false, name, "", "", stem); }
-    drop v_pop(v, keep);
+    if (need_scope) { drop v_pop(v, keep); }
     // `.NOTPARALLEL: x` puts a `.WAIT` between all that x needs
     bool:apart = ((!r.one) && (raw listed(v, ".NOTPARALLEL", r.g.nodes[n].name)));
     bool:wait = false;
@@ -802,7 +841,7 @@ func:enter = NIL(Vars->:v, Run->:r, int64:n, bool:force, Frame->:asker) never fa
     }
     Node:x = r.g.nodes[n];
     Frame:f = Frame{ node: n, entry: entry, lo: 0i64, hi: 0i64, at: 0i64, second: false, force: force, age: x.age, sec: x.sec, nsec: x.nsec,
-                     failed: false, did: false, walk: asker.walk, goal: r.goal, from: 0i64, number: r.opened };
+                     failed: false, did: false, walk: asker.walk, goal: r.goal, from: 0i64, number: r.opened, colon_idx: 0i64 };
     r.opened = r.opened + 1i64;
     if (x.middle && (x.age == Age.Missing) && (!force)) { f.age = asker.age; f.sec = asker.sec; f.nsec = asker.nsec; }
     r.g.nodes[n].stage = Stage.Open;
@@ -1003,6 +1042,7 @@ func:tell_peer = NIL(Vars->:v, Run->:r, int64:n, int64:o, int64:recipe) never fa
 
 // All that the open target needs is there: it's made if it's due.
 func:finish = NIL(Vars->:v, Run->:r) never fails {
+    if (r.hash) { drop finish_hash(v, r); pass NIL; }
     int64:top = r.open.count - 1i64;
     Frame:f = r.open[top];
     int64:n = f.node;
@@ -1139,9 +1179,35 @@ func:end_work = NIL(Vars->:v, Run->:r, int64:h, bool:well) never fails {
     List<int64>:others = raw list_init::<int64>(r.works[h].others.count + 1i64);
     for (int64:i in 0i64...r.works[h].others.count) { drop list_push(@others, r.works[h].others[i]); }
     drop note_end(r, h, well);
+    if (r.hash && well && (!(r.just_print || r.question || r.touch)) && (!r.g.nodes[n].phony)) {
+        HashFiles:made = raw hash_digest_all(@r.store.stamps, r.works[h].hash_outputs, false);
+        if (!made.all_there) {
+            string:target = raw t_copy(string_from_bytes(r.works[h].name.ptr, r.works[h].name.len));
+            if (made.why == HashState.Missing) {
+                string:m4 = string_concat("the recipe ended well and didn't make ", string_from_bytes(made.bad.ptr, made.bad.len));
+                drop log_report(@r.log, Diag.OutputNotMade, m4, target);
+            } else { drop hash_cant_read(@r.log, target, string_from_bytes(made.bad.ptr, made.bad.len), made.why); }
+            well = false;
+        } else {
+            int64:ms = ((mono_now()) - r.works[h].t0) / 1000000i64;
+            drop store_put(@r.store, TraceRecord{
+                target: raw t_copy(string_from_bytes(r.works[h].key_target.ptr, r.works[h].key_target.len)),
+                recipe: raw t_copy(string_from_bytes(r.works[h].d_recipe.ptr, r.works[h].d_recipe.len)),
+                environment: raw t_copy(string_from_bytes(r.works[h].d_env.ptr, r.works[h].d_env.len)),
+                tools: raw t_copy(string_from_bytes(r.works[h].d_tools.ptr, r.works[h].d_tools.len)),
+                inputs: raw hash_copy_digests(r.works[h].hash_inputs),
+                outputs: move(made.list),
+                has_depfile: false,
+                found: raw list_init::<PathDigest>(1i64),
+                millis: ms });
+        }
+    }
     if (!well) {
         drop went_wrong(r);
-        if (raw is_there(v, ".DELETE_ON_ERROR")) {
+        if (r.hash) {
+            drop hash_remove_changed(v, r, @r.works[h].hash_was);
+            drop after_run(v, r, n);
+        } else if (raw is_there(v, ".DELETE_ON_ERROR")) {
             drop drop_half_made(v, r, n, true, "");
             string:of_ = raw t_copy(raw node_name(v, @r.g, n));
             for (int64:i in 0i64...others.count) { drop drop_half_made(v, r, others[i], false, of_); }
@@ -1152,6 +1218,7 @@ func:end_work = NIL(Vars->:v, Run->:r, int64:h, bool:well) never fails {
             if (some) { drop look_again(v, @r.g, others[i]); drop tell_peer(v, r, n, others[i], recipe); }
         }
     } else {
+        if (r.hash) { drop mark_hash_ran(r, n); }
         drop after_run(v, r, n);
         for (int64:i in 0i64...others.count) {
             int64:o = others[i];
@@ -1159,6 +1226,7 @@ func:end_work = NIL(Vars->:v, Run->:r, int64:h, bool:well) never fails {
                 if (r.g.nodes[o].stage == Stage.Running) { drop settle(r, o, Stage.New); }
                 continue;
             }
+            if (r.hash) { drop mark_hash_ran(r, o); }
             drop after_run(v, r, o);
             drop settle(r, o, Stage.Done);
             r.g.nodes[o].searched = true;
@@ -1211,6 +1279,7 @@ func:go_on = NIL(Vars->:v, Run->:r, Frame:was, bool:due, bool:open) never fails 
         if (next != 0i64) {
             if (r.one) { while (r.needs.count > f.lo) decreases r.needs.count - f.lo { discard(raw list_pop(@r.needs)); } }
             f.entry = next;
+            f.colon_idx = f.colon_idx + 1i64;
             f.second = false;
             // a time that the file had counts for all rules; one that it didn't have, until a rule made it
             if (f.age == Age.Missing) { f.age = r.g.nodes[n].age; f.sec = r.g.nodes[n].sec; f.nsec = r.g.nodes[n].nsec; }
@@ -1229,6 +1298,14 @@ func:go_on = NIL(Vars->:v, Run->:r, Frame:was, bool:due, bool:open) never fails 
 };
 
 func:circle = NIL(Vars->:v, Run->:r, int64:by, int64:n) never fails {
+    if (r.hash) {
+        string:cm = string_concat(string_concat("cycle: ", raw node_name(v, @r.g, by)), string_concat(" -> ", raw node_name(v, @r.g, n)));
+        drop log_report(@r.log, Diag.Cycle, cm, raw t_copy(raw node_name(v, @r.g, by)));
+        r.usage_err = true;
+        r.failed = true;
+        r.stop = true;
+        pass NIL;
+    }
     drop list_push(@r.cuts, Cut{ by: by, node: n });
     string:s = string_concat(string_concat("Circular ", raw node_name(v, @r.g, by)), string_concat(" <- ", raw node_name(v, @r.g, n)));
     s = string_concat(s, " dependency dropped.");
@@ -1331,7 +1408,12 @@ func:close_all = NIL(Run->:r) never fails {
 };
 
 pub func:report_fault = NIL(Vars->:v) never fails {
-    string:m = string_concat(string_concat(raw l_view(v.files, v.bad_file), ":"), int_to_string(v.bad_line));
+    string:m = "";
+    if ((v.bad_file == 0i64) && (v.bad_line == 0i64)) {
+        m = raw t_copy(string_from_bytes(v.program_name.ptr, v.program_name.len));
+    } else {
+        m = string_concat(string_concat(raw l_view(v.files, v.bad_file), ":"), int_to_string(v.bad_line));
+    }
     drop line_err(v, string_concat(string_concat(m, ": *** "), string_concat(string_from_bytes(v.msg.ptr, v.msg.len), ".  Stop.")));
     pass NIL;
 };
@@ -1355,6 +1437,7 @@ func:stopped = NIL(Vars->:v, Run->:r) never fails {
         }
         drop note_end(r, h, x.exited);
         drop drop_half_made(v, r, n, true, "");
+        if (r.hash) { drop hash_remove_changed(v, r, @r.works[h].hash_was); }
         string:of_ = raw t_copy(raw node_name(v, @r.g, n));
         List<int64>:others = raw list_init::<int64>(r.works[h].others.count + 1i64);
         for (int64:i in 0i64...r.works[h].others.count) { drop list_push(@others, r.works[h].others[i]); }
@@ -1532,4 +1615,473 @@ func:picture_add = bool(Vars->:v, Run->:r, Picture->:p, List<int64>->:todo, List
     (<-knot)[n] = p.knots.count;
     drop list_push(todo, n);
     pass true;
+};
+
+// --- `--hash` mode for Makefiles (doc 00 section 2, doc 02 section 3) -----------------------
+
+func:mark_hash_ran = NIL(Run->:r, int64:n) never fails {
+    while (r.hash_ran.count <= n) decreases (n - r.hash_ran.count) + 1i64 { drop list_push(@r.hash_ran, false); }
+    r.hash_ran[n] = true;
+    pass NIL;
+};
+
+func:did_hash_run = bool(Run->:r, int64:n) never fails {
+    if (n >= r.hash_ran.count) { pass false; }
+    pass r.hash_ran[n];
+};
+
+func:hash_copy_digests = List<PathDigest>(List<PathDigest>:l) never fails {
+    List<PathDigest>:out = raw list_init::<PathDigest>(l.count + 1i64);
+    for (int64:i in 0i64...l.count) {
+        drop list_push(@out, PathDigest{
+            path: raw t_copy(string_from_bytes(l[i].path.ptr, l[i].path.len)),
+            digest: raw t_copy(string_from_bytes(l[i].digest.ptr, l[i].digest.len)) });
+    }
+    pass out;
+};
+
+func:hash_digest_all = HashFiles(Stamps->:known, List<string>:paths, bool:allow_dir) never fails {
+    HashFiles:f = HashFiles{ ok: true, all_there: true, list: raw list_init::<PathDigest>(paths.count + 1i64),
+                             stamps: raw list_init::<StatStamp>(paths.count + 1i64), bad: "", why: HashState.Done };
+    for (int64:i in 0i64...paths.count) {
+        FileDigest:d = raw digest_by_stamp(known, raw l_view(paths, i));
+        if ((d.state == HashState.Directory) && allow_dir) { d = raw names_digest(raw l_view(paths, i)); }
+        if (d.state != HashState.Done) {
+            f.all_there = false;
+            if (f.bad.len == 0i64) { f.bad = raw t_copy(raw l_view(paths, i)); f.why = d.state; }
+            if (d.state != HashState.Missing) { f.ok = false; }
+        }
+        drop list_push(@f.stamps, d.stamp);
+        drop list_push(@f.list, PathDigest{ path: raw t_copy(raw l_view(paths, i)),
+                                            digest: raw t_copy(string_from_bytes(d.digest.ptr, d.digest.len)) });
+    }
+    pass f;
+};
+
+func:hash_cant_read = NIL(Log->:log, string:target, string:path, HashState:why) never fails {
+    if (why == HashState.Unsteady) {
+        drop log_report(log, Diag.FileUnsteady, string_concat(path, " changed each time it was read"), target);
+        pass NIL;
+    }
+    if (why == HashState.Directory) {
+        drop log_report(log, Diag.FileUnreadable, string_concat(path, " is a directory, and an output is a file"), target);
+        pass NIL;
+    }
+    drop log_report(log, Diag.FileUnreadable, string_concat(path, " can't be read"), target);
+    pass NIL;
+};
+
+func:hash_plain_word = string(string:text) never fails {
+    int64:from = 0i64;
+    while (from < text.len) decreases text.len - from {
+        if ((text.ptr[from] != 32u8) && (text.ptr[from] != 9u8) && (text.ptr[from] != 10u8)) { break; }
+        from = from + 1i64;
+    }
+    int64:to = from;
+    while (to < text.len) decreases text.len - to {
+        uint8:c = text.ptr[to];
+        if ((c == 32u8) || (c == 9u8) || (c == 10u8) || (c == 59u8)) { break; }
+        if (raw t_has_byte("$`\"'\\|&<>()*?[]#~={}!", c)) { pass ""; }
+        to = to + 1i64;
+    }
+    pass (raw t_slice(text, from, to));
+};
+
+func:hash_tools_of = HashFiles(Run->:r, Work->:w) never fails {
+    List<string>:found = raw list_init::<string>(w.todo.count + 2i64);
+    string:shell = string_from_bytes(w.shell.ptr, w.shell.len);
+    string:flags = string_from_bytes(w.flags.ptr, w.flags.len);
+    string:path = string_from_bytes(w.path.ptr, w.path.len);
+    string:sh_prog = raw find_program(shell, path);
+    if (sh_prog.len > 0i64) { drop l_push(@found, sh_prog); }
+    for (int64:i in 0i64...w.todo.count) {
+        string:whole = string_from_bytes(w.todo[i].text.ptr, w.todo[i].text.len);
+        Marks:m = raw marks_of(whole);
+        string:text = raw t_slice(whole, m.at, whole.len);
+        if ((text.len == 0i64) || (raw t_eq(text, ":"))) { continue; }
+        List<string>:pw = raw list_init::<string>(4i64);
+        string:first = "";
+        if (raw plain_words(text, shell, flags, @pw)) { first = raw t_copy(raw l_view(pw, 0i64)); }
+        else { first = raw hash_plain_word(text); }
+        if (first.len == 0i64) { continue; }
+        string:q = raw find_program(first, path);
+        if ((q.len > 0i64) && ((raw l_find(found, q)) < 0i64)) { drop l_push(@found, q); }
+    }
+    pass (raw hash_digest_all(@r.store.stamps, found, false));
+};
+
+func:hash_env_for_key = List<string>(List<string>:env) never fails {
+    List<string>:out = raw list_init::<string>(env.count + 1i64);
+    for (int64:i in 0i64...env.count) {
+        string:e = raw l_view(env, i);
+        if ((raw t_starts(e, "MAKEFLAGS=")) || (raw t_starts(e, "MFLAGS="))) { continue; }
+        drop l_push(@out, e);
+    }
+    pass out;
+};
+
+func:hash_first_other = string(List<PathDigest>:was, List<PathDigest>:now) never fails {
+    for (int64:i in 0i64...now.count) {
+        bool:same = (i < was.count);
+        if (same) { same = raw t_eq(string_from_bytes(was[i].path.ptr, was[i].path.len), string_from_bytes(now[i].path.ptr, now[i].path.len)); }
+        if (same) { same = raw t_eq(string_from_bytes(was[i].digest.ptr, was[i].digest.len), string_from_bytes(now[i].digest.ptr, now[i].digest.len)); }
+        if (!same) { pass (raw t_copy(string_from_bytes(now[i].path.ptr, now[i].path.len))); }
+    }
+    if (was.count > now.count) { pass (raw t_copy(string_from_bytes(was[now.count].path.ptr, was[now.count].path.len))); }
+    pass "";
+};
+
+func:hash_remove_changed = NIL(Vars->:v, Run->:r, HashFiles->:was) never fails {
+    for (int64:i in 0i64...was.list.count) {
+        string:path = raw t_copy(string_from_bytes(was.list[i].path.ptr, was.list[i].path.len));
+        StrId:pname = raw pool_find(@v.mk.pool, path);
+        if ((pname.i != 0i64) && ((raw said_of(@r.g, pname)).precious)) { continue; }
+        FileDigest:now = raw file_digest(path);
+        if ((now.state == HashState.Missing) || (now.state == HashState.Directory)) { continue; }
+        bool:same = raw stamp_same(now.stamp, was.stamps[i]);
+        if (same) { same = raw t_eq(now.digest, string_from_bytes(was.list[i].digest.ptr, was.list[i].digest.len)); }
+        if (!same) {
+            if (raw sx_unlink(path)) {
+                drop tell(v, r, string_concat(string_concat("*** Deleting file '", path), "'"));
+            }
+        }
+    }
+    pass NIL;
+};
+
+func:hash_is_built = bool(Vars->:v, Run->:r, string:clean) never fails {
+    int64:t = raw m_find(@v.mk, clean);
+    if (t != 0i64) {
+        if (v.mk.targets[t].recipe != 0i64) { pass true; }
+    }
+    StrId:s = raw pool_find(@v.mk.pool, clean);
+    if ((s.i > 0i64) && (s.i < r.g.of_name.count)) {
+        int64:nid = r.g.of_name[s.i];
+        if ((nid > 0i64) && (r.g.nodes[nid].recipe != 0i64)) { pass true; }
+    }
+    pass false;
+};
+
+struct:CycleFrame = { int64:node; List<int64>:deps; int64:at; };
+
+func:cycle_deps_of = List<int64>(Vars->:v, Run->:r, int64:n, int64:parent) never fails {
+    List<int64>:out = raw list_init::<int64>(4i64);
+    drop look_up(v, r, n, parent);
+    if (v.failed) { pass out; }
+    int64:t = r.g.nodes[n].target;
+    int64:entry = 0i64;
+    if (t != 0i64) { if (v.mk.targets[t].is_target) { entry = t; } }
+    if ((entry == 0i64) && (r.g.nodes[n].pattern < 0i64)) { pass out; }
+    bool:more = true;
+    while (more) unbounded {
+        Frame:f = raw frame_none();
+        f.node = n;
+        f.entry = entry;
+        f.age = r.g.nodes[n].age;
+        drop load_needs(v, r, @f);
+        if (v.failed) { break; }
+        for (int64:i in f.lo...f.hi) {
+            int64:c = r.needs[i].node;
+            if (c != 0i64) { drop list_push(@out, c); }
+        }
+        while (r.needs.count > f.lo) decreases r.needs.count - f.lo { discard(raw list_pop(@r.needs)); }
+        more = false;
+        if (entry != 0i64) { if (v.mk.targets[entry].twice) { entry = v.mk.targets[entry].next_twice; more = (entry != 0i64); } }
+    }
+    pass out;
+};
+
+// Upfront cycle check in `--hash` mode: a cycle is an error (exit 2) before any recipe runs.
+pub func:hash_check_cycles = bool(Vars->:v, Run->:r, List<string>:goals) never fails {
+    List<int64>:color = raw list_init::<int64>(64i64);      // 0 unvisited, 1 on stack, 2 done
+    List<CycleFrame>:trail = raw list_init::<CycleFrame>(16i64);
+    for (int64:gi in 0i64...goals.count) {
+        int64:root = raw node_of(v, @r.g, raw l_view(goals, gi));
+        while (color.count <= root) decreases (root - color.count) + 1i64 { drop list_push(@color, 0i64); }
+        if (color[root] == 2i64) { continue; }
+        List<int64>:rdeps = raw cycle_deps_of(v, r, root, 0i64);
+        if (v.failed) { drop report_fault(v); pass false; }
+        color[root] = 1i64;
+        drop list_push(@trail, CycleFrame{ node: root, deps: move(rdeps), at: 0i64 });
+        while (trail.count > 0i64) unbounded {
+            int64:top = trail.count - 1i64;
+            if (trail[top].at >= trail[top].deps.count) {
+                color[trail[top].node] = 2i64;
+                discard(raw list_pop(@trail));
+                continue;
+            }
+            int64:c = trail[top].deps[trail[top].at];
+            trail[top].at = trail[top].at + 1i64;
+            while (color.count <= c) decreases (c - color.count) + 1i64 { drop list_push(@color, 0i64); }
+            if (color[c] == 1i64) {
+                int64:k = top;
+                while ((k > 0i64) && (trail[k].node != c)) decreases k { k = k - 1i64; }
+                Buf:msg = raw buf_init();
+                drop buf_str(@msg, "cycle: ");
+                for (int64:j in k..top) {
+                    drop buf_str(@msg, raw node_name(v, @r.g, trail[j].node));
+                    drop buf_str(@msg, " -> ");
+                }
+                drop buf_str(@msg, raw node_name(v, @r.g, c));
+                string:s = raw buf_take(@msg);
+                drop log_report(@r.log, Diag.Cycle, s, raw t_copy(raw node_name(v, @r.g, c)));
+                r.usage_err = true;
+                pass false;
+            }
+            if (color[c] == 2i64) { continue; }
+            int64:parent = trail[top].node;
+            List<int64>:cdeps = raw cycle_deps_of(v, r, c, parent);
+            if (v.failed) { drop report_fault(v); pass false; }
+            while (color.count <= c) decreases (c - color.count) + 1i64 { drop list_push(@color, 0i64); }
+            color[c] = 1i64;
+            drop list_push(@trail, CycleFrame{ node: c, deps: move(cdeps), at: 0i64 });
+        }
+    }
+    pass true;
+};
+
+func:hash_key = string(Vars->:v, Run->:r, Frame->:f, List<string>:outputs) never fails {
+    string:name = raw t_copy(raw node_path(v, @r.g, f.node));
+    if (outputs.count > 0i64) { name = raw t_copy(raw l_view(outputs, 0i64)); }
+    if (f.entry != 0i64) {
+        if (v.mk.targets[f.entry].twice && ((f.colon_idx > 0i64) || (v.mk.targets[f.entry].next_twice != 0i64))) {
+            Buf:b = raw buf_init();
+            drop buf_str(@b, name);
+            drop buf_byte(@b, 1u8);
+            drop buf_str(@b, int_to_string(f.colon_idx));
+            pass (raw buf_take(@b));
+        }
+    }
+    pass name;
+};
+
+func:start_hash_work = NIL(Vars->:v, Run->:r, move Work:w) never fails {
+    Frame:f = w.f;
+    int64:n = f.node;
+    bool:starts = raw will_start(r, @w);
+    if (!r.one) {
+        discard(raw take_off(r));
+        r.g.nodes[n].stage = Stage.Running;
+        for (int64:i in 0i64...w.others.count) {
+            Stage:s = r.g.nodes[w.others[i]].stage;
+            if ((s == Stage.Open) || (s == Stage.Waiting) || (s == Stage.New)) { r.g.nodes[w.others[i]].stage = Stage.Running; }
+        }
+    }
+    int64:h = r.crew.hands.count;
+    if (starts) {
+        h = raw crew_place(@r.crew);
+        while (h < 0i64) unbounded {
+            drop work_wait(v, r, true);
+            if (r.stop || v.failed) { pass NIL; }
+            h = raw crew_place(@r.crew);
+        }
+        r.crew.hands[h].kept = (r.crew.sync != SyncMode.None);
+    }
+    r.goal = f.goal;
+    w.began = raw crew_clock(@r.crew);
+    w.t0 = mono_now();
+    r.works[h] = move(w);
+    drop advance(v, r, h, false, 0i64);
+    if (r.one && (h < r.crew.hands.count)) {
+        while (r.crew.hands[h].busy && (r.crew.signal == 0i64)) unbounded { drop work_wait(v, r, false); }
+    }
+    pass NIL;
+};
+
+// Content-addressed decision in `--hash` mode (doc 02 section 3).
+func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
+    int64:top = r.open.count - 1i64;
+    Frame:f = r.open[top];
+    int64:n = f.node;
+    if (f.failed) {
+        if ((!f.second) && r.keep_going) { if (raw go_between(r, top)) { pass NIL; } }
+        r.goals[f.goal].below = true;
+        drop leave(r, Stage.Failed);
+        pass NIL;
+    }
+    int64:recipe = r.g.nodes[n].recipe;
+    bool:twice = false;
+    if (f.entry != 0i64) { twice = v.mk.targets[f.entry].twice; if (twice && (r.g.nodes[n].pattern < 0i64)) { recipe = v.mk.targets[f.entry].recipe; } }
+    bool:idle = (r.g.nodes[n].middle && (r.g.nodes[n].age == Age.Missing) && (!f.force));
+    if ((recipe == 0i64) || idle) {
+        drop go_on(v, r, f, false, true);
+        pass NIL;
+    }
+
+    // Collect normal prerequisites (skipping order-only and duplicates).
+    bool:phony_prereq = false;
+    bool:prereq_ran = false;
+    bool:need_middle = false;
+    List<string>:in_paths = raw list_init::<string>(8i64);
+    r.g.marks = r.g.marks + 1i64;
+    for (int64:i in f.lo...f.hi) {
+        int64:c = r.needs[i].node;
+        if ((c == 0i64) || r.needs[i].after) { continue; }
+        if (r.g.nodes[c].mark == r.g.marks) { continue; }
+        r.g.nodes[c].mark = r.g.marks;
+        if (raw did_hash_run(r, c)) { prereq_ran = true; }
+        if (r.g.nodes[c].phony) { phony_prereq = true; continue; }
+        if (r.g.nodes[c].middle && (r.g.nodes[c].stage == Stage.New) && (r.g.nodes[c].age == Age.Missing)) {
+            need_middle = true;
+            continue;
+        }
+        // A declared target with no file on disk (e.g. `FORCE:`) acts like a phony prerequisite.
+        int64:ct = r.g.nodes[c].target;
+        if ((r.g.nodes[c].age == Age.Missing) && (ct != 0i64)) {
+            if (v.mk.targets[ct].is_target && (r.g.nodes[c].recipe == 0i64)) { phony_prereq = true; continue; }
+        }
+        drop l_push(@in_paths, raw node_path(v, @r.g, c));
+    }
+    if (need_middle && (!f.second)) {
+        if (raw go_between(r, top)) { pass NIL; }
+    }
+
+    // Expand recipe, environment, and tool list in the target's scope.
+    int64:keep = raw open_scope(v, @r.g, n);
+    drop make_it_here(v, @r.g, n);
+    Work:w = raw work_none();
+    w.f = f;
+    w.was = r.g.nodes[n];
+    w.rec = v.mk.recipes[recipe];
+    bool:gone = ((f.age == Age.Missing) || r.g.nodes[n].phony);
+    drop push_autos(v, r, @f, gone || (f.force && r.g.nodes[n].middle));
+    w.others = raw peers(v, r, @f);
+    for (int64:i in 0i64...w.others.count) { drop look(v, @r.g, w.others[i]); }
+    StrId:id = r.g.nodes[n].name;
+    w.name = raw t_copy(raw node_path(v, @r.g, n));
+    w.quiet = (r.quiet || (raw listed(v, ".SILENT", id)));
+    w.keep_on = (r.ignore || (raw listed(v, ".IGNORE", id)));
+    w.todo = raw commands_of(v, @w.rec);
+    w.rest = (w.todo.count == 0i64);
+    if (!v.failed) { drop surroundings(v, @w); }
+    bool:oneshell = raw is_there(v, ".ONESHELL");
+    drop v_pop(v, keep);
+    if (v.failed) { r.stop = true; pass NIL; }
+
+    string:target = raw t_copy(string_from_bytes(w.name.ptr, w.name.len));
+
+    // Canonical outputs list (sorted for multi-output groups/patterns).
+    List<string>:outputs = raw list_init::<string>(w.others.count + 1i64);
+    if (!r.g.nodes[n].phony) {
+        drop l_push(@outputs, target);
+        for (int64:i in 0i64...w.others.count) {
+            string:op = raw t_copy(raw node_path(v, @r.g, w.others[i]));
+            if ((raw l_find(outputs, op)) < 0i64) { drop l_push(@outputs, op); }
+        }
+        drop l_sort(@outputs);
+    }
+
+    HashFiles:inputs = raw hash_digest_all(@r.store.stamps, in_paths, true);
+    if (!inputs.all_there) {
+        if (inputs.why == HashState.Missing) {
+            string:m = string_concat("no rule makes ", string_from_bytes(inputs.bad.ptr, inputs.bad.len));
+            m = string_concat(m, ", and it isn't there; needed by ");
+            drop log_report(@r.log, Diag.NoRule, string_concat(m, target), target);
+        } else { drop hash_cant_read(@r.log, target, string_from_bytes(inputs.bad.ptr, inputs.bad.len), inputs.why); }
+        drop went_wrong(r);
+        drop leave(r, Stage.Failed);
+        pass NIL;
+    }
+
+    HashFiles:tools = raw hash_tools_of(r, @w);
+    if (!tools.ok) {
+        drop hash_cant_read(@r.log, target, string_from_bytes(tools.bad.ptr, tools.bad.len), tools.why);
+        drop went_wrong(r);
+        drop leave(r, Stage.Failed);
+        pass NIL;
+    }
+    if (r.store.pins.wanted) {
+        for (int64:i in 0i64...tools.list.count) {
+            string:tp = raw t_copy(string_from_bytes(tools.list[i].path.ptr, tools.list[i].path.len));
+            if (raw hash_is_built(v, r, raw p_clean(tp))) { continue; }
+            string:fault = raw pin_fault(@r.store.pins, tp, string_from_bytes(tools.list[i].digest.ptr, tools.list[i].digest.len));
+            if (fault.len == 0i64) { continue; }
+            drop log_report(@r.log, Diag.ToolNotPinned, string_concat(string_concat(fault, "; for "), target), target);
+            drop went_wrong(r);
+            drop leave(r, Stage.Failed);
+            pass NIL;
+        }
+    }
+
+    HashFiles:was = raw hash_digest_all(@r.store.stamps, outputs, false);
+    if (!was.ok) {
+        drop hash_cant_read(@r.log, target, string_from_bytes(was.bad.ptr, was.bad.len), was.why);
+        drop went_wrong(r);
+        drop leave(r, Stage.Failed);
+        pass NIL;
+    }
+
+    // Recipe digest: lines after expansion with @, -, + stripped and kept as bits.
+    List<string>:clean_lines = raw list_init::<string>(w.todo.count + 1i64);
+    List<int64>:mark_bits = raw list_init::<int64>(w.todo.count + 1i64);
+    for (int64:i in 0i64...w.todo.count) {
+        string:whole = string_from_bytes(w.todo[i].text.ptr, w.todo[i].text.len);
+        Marks:m = raw marks_of(whole);
+        int64:bits = 0i64;
+        if (m.quiet) { bits = bits | 1i64; }
+        if (m.keep_on) { bits = bits | 2i64; }
+        if (m.always || w.todo[i].always) { bits = bits | 4i64; }
+        drop l_push(@clean_lines, raw t_slice(whole, m.at, whole.len));
+        drop list_push(@mark_bits, bits);
+    }
+    string:d_recipe = raw make_recipe_digest(string_from_bytes(w.shell.ptr, w.shell.len), string_from_bytes(w.flags.ptr, w.flags.len), oneshell, clean_lines, mark_bits);
+    string:d_env = raw environment_digest(raw hash_env_for_key(w.env));
+    string:d_tools = raw tools_digest(tools.list);
+    string:key_target = raw hash_key(v, r, @f, outputs);
+
+    int64:at = raw store_find(@r.store, key_target);
+    Facts:seen = Facts{ always_make: r.always, phony: r.g.nodes[n].phony, phony_prereq: phony_prereq, has_record: (at >= 0i64),
+                        outputs_exist: was.all_there, outputs_same: false, recipe_same: false, env_same: false,
+                        tools_same: false, inputs_same: false, discovered_same: false, prereq_ran: prereq_ran };
+    if (at >= 0i64) {
+        seen.outputs_same = raw same_files(r.store.recs[at].outputs, was.list);
+        seen.recipe_same = raw t_eq(string_from_bytes(r.store.recs[at].recipe.ptr, r.store.recs[at].recipe.len), d_recipe);
+        seen.env_same = raw t_eq(string_from_bytes(r.store.recs[at].environment.ptr, r.store.recs[at].environment.len), d_env);
+        seen.tools_same = raw t_eq(string_from_bytes(r.store.recs[at].tools.ptr, r.store.recs[at].tools.len), d_tools);
+        seen.inputs_same = raw same_files(r.store.recs[at].inputs, inputs.list);
+        seen.discovered_same = (!r.store.recs[at].has_depfile);
+    }
+    RebuildReason:why = raw decide(seen);
+    if (twice && (f.lo == f.hi) && (!r.always) && (!r.g.nodes[n].phony)) { why = RebuildReason.DoubleColonWithoutPrerequisites; }
+    if (r.just_print && prereq_ran && (!(raw must_run(why)))) { why = RebuildReason.PrerequisiteMade; }
+
+    bool:run_it = raw must_run(why);
+    if (run_it && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }
+
+    // `--explain` and `--explain-file` logging.
+    int64:log_idx = 0i64 - 1i64;
+    if ((r.explain || r.log.wanted) && (!r.goals[r.goal].makefile)) {
+        string:detail = "";
+        if ((at >= 0i64) && (why == RebuildReason.InputChanged)) { detail = raw hash_first_other(r.store.recs[at].inputs, inputs.list); }
+        if ((at >= 0i64) && (why == RebuildReason.OutputChanged)) { detail = raw hash_first_other(r.store.recs[at].outputs, was.list); }
+        if (why == RebuildReason.OutputMissing) { detail = raw t_copy(string_from_bytes(was.bad.ptr, was.bad.len)); }
+        if (r.explain) {
+            string:x = string_concat(string_concat("npkmake: explain: ", target), ": ");
+            x = string_concat(x, raw reason_name(why));
+            if (detail.len > 0i64) { x = string_concat(string_concat(string_concat(x, " ("), detail), ")"); }
+            x = string_concat(x, " (tools: partly known)");
+            drop put(v, r, false, string_concat(x, "\n"));
+        }
+        if (r.log.wanted) {
+            List<string>:louts = raw l_copy(outputs);
+            if (louts.count == 0i64) { drop l_push(@louts, target); }
+            log_idx = raw log_add(@r.log, target, louts, why, detail, false);
+        }
+    }
+
+    if (!run_it) {
+        drop go_on(v, r, f, false, true);
+        pass NIL;
+    }
+
+    w.log = log_idx;
+    w.hash_was = move(was);
+    w.hash_outputs = move(outputs);
+    w.hash_inputs = move(inputs.list);
+    w.key_target = move(key_target);
+    w.d_recipe = move(d_recipe);
+    w.d_env = move(d_env);
+    w.d_tools = move(d_tools);
+    drop start_hash_work(v, r, move(w));
+    pass NIL;
 };

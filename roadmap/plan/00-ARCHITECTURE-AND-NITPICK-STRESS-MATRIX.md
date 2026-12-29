@@ -61,8 +61,8 @@ So a `Makefile` does under `npkmake` what it does under GNU Make, faults include
 | Code | `gnu` mode, as GNU Make | `hash` mode |
 | :---: | :--- | :--- |
 | 0 | All goals are up to date | the same |
-| 1 | Only with `-q`: something isn't up to date | with `-q`: something isn't up to date; else: a recipe failed or a file is missing |
-| 2 | Any error: a recipe failed, no rule for a file, wrong syntax, wrong option | wrong syntax, cycle, wrong option, a pinned tool with another digest |
+| 1 | Only with `-q`: something isn't up to date | with `-q`: something isn't up to date; else: a recipe failed, a file or output is missing, or a tool failed `--strict-tools` (`NPKMAKE-TOOL-001`) |
+| 2 | Any error: a recipe failed, no rule for a file, wrong syntax, wrong option | wrong syntax, cycle, wrong option, or a missing/malformed `npkmake.tools` (`NPKMAKE-TOOL-002`) |
 | 3 | A defect in `npkmake` | the same |
 
 Tried with GNU Make: a failed recipe and a missing prerequisite give 2, `-q` with work to do gives 1, a cycle alone gives 0.

@@ -444,6 +444,7 @@ func:put_stems = string(string:text, string:dir, string:stem) never fails {
 // The variables of the file and of those that asked for it, the farthest first.
 pub func:open_scope = int64(Vars->:v, Graph->:g, int64:n) never fails {
     int64:keep = v.locals.count;
+    drop v_hide_privates(v);
     List<int64>:up = raw list_init::<int64>(4i64);
     int64:k = g.nodes[n].scope;
     while (k != 0i64) unbounded { drop list_push(@up, k); k = g.nodes[k].scope; }     // each was open before the next
@@ -527,8 +528,69 @@ func:only_plain = bool(Needs->:so, string:name) never fails {
     pass true;
 };
 
+struct:DepSlot = { bool:done; string:raw_text; List<string>:names; List<bool>:after; List<bool>:plain; };
+
 // Adds what a chain of prerequisites names. `rule_stem` is for a pattern rule.
 pub func:needs_add = NIL(Vars->:v, Needs->:so, Chain:c, bool:of_pattern, string:name, string:dir, string:rule_stem, string:stem) never fails {
+    if ((!of_pattern) && (raw has_second(v, c))) {
+        // Explicit rules with `.SECONDEXPANSION`: non-second prerequisites from
+        // every rule on this target are already visible to `$$<`, `$$^`, `$$+`,
+        // `$$|`, even when the recipe rule's second-expanded entry stands first.
+        List<DepSlot>:slots = raw list_init::<DepSlot>(8i64);
+        int64:d = c.first;
+        while (d != 0i64) unbounded {
+            Dep:y = v.mk.deps[d];
+            string:text = raw t_copy(raw m_text(@v.mk, y.name));
+            DepSlot:sl = DepSlot{ done: !y.second, raw_text: "", names: raw list_init::<string>(1i64), after: raw list_init::<bool>(1i64), plain: raw list_init::<bool>(1i64) };
+            if (y.second) { sl.raw_text = move(text); }
+            else {
+                bool:plain = (!(raw t_has_byte(text, 37u8)));
+                drop l_push(@sl.names, text);
+                drop list_push(@sl.after, y.after);
+                drop list_push(@sl.plain, plain);
+            }
+            drop list_push(@slots, move(sl));
+            if (d == c.last) { break; }
+            d = y.next;
+        }
+        for (int64:si in 0i64...slots.count) {
+            if (slots[si].done) { continue; }
+            Needs:cur = raw needs_none();
+            for (int64:i in 0i64...so.names.count) {
+                drop l_push(@cur.names, raw l_view(so.names, i));
+                drop list_push(@cur.after, so.after[i]);
+                drop list_push(@cur.plain, so.plain[i]);
+            }
+            for (int64:sj in 0i64...slots.count) {
+                if (!slots[sj].done) { continue; }
+                for (int64:k in 0i64...slots[sj].names.count) {
+                    drop l_push(@cur.names, raw l_view(slots[sj].names, k));
+                    drop list_push(@cur.after, slots[sj].after[k]);
+                    drop list_push(@cur.plain, slots[sj].plain[k]);
+                }
+            }
+            int64:inner = v.locals.count;
+            drop push_known(v, @cur, name, stem);
+            bool:bar = false;
+            List<Name>:more = raw names_and_bar(raw expand(v, string_from_bytes(slots[si].raw_text.ptr, slots[si].raw_text.len)), true, @bar);
+            drop v_pop(v, inner);
+            if (v.failed) { pass NIL; }
+            for (int64:i in 0i64...more.count) {
+                drop l_push(@slots[si].names, string_from_bytes(more[i].text.ptr, more[i].text.len));
+                drop list_push(@slots[si].after, more[i].after);
+                drop list_push(@slots[si].plain, false);
+            }
+            slots[si].done = true;
+        }
+        for (int64:si in 0i64...slots.count) {
+            for (int64:k in 0i64...slots[si].names.count) {
+                drop l_push(@so.names, raw l_view(slots[si].names, k));
+                drop list_push(@so.after, slots[si].after[k]);
+                drop list_push(@so.plain, slots[si].plain[k]);
+            }
+        }
+        pass NIL;
+    }
     int64:d = c.first;
     while (d != 0i64) unbounded {     // to the end of the chain
         Dep:y = v.mk.deps[d];
@@ -572,7 +634,7 @@ pub func:needs_add = NIL(Vars->:v, Needs->:so, Chain:c, bool:of_pattern, string:
     pass NIL;
 };
 
-func:has_second = bool(Vars->:v, Chain:c) never fails {
+pub func:has_second = bool(Vars->:v, Chain:c) never fails {
     int64:d = c.first;
     while (d != 0i64) unbounded {     // to the end of the chain
         if (v.mk.deps[d].second) { pass true; }

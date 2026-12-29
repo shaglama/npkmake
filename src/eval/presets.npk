@@ -85,6 +85,25 @@ func:fixed_one = NIL(Vars->:v, string:name, string:value) never fails {
     pass NIL;
 };
 
+// Undefines built-in variables that are still at their default origin, when
+// `MAKEFLAGS += -R` turns them off inside a Makefile.
+pub func:clear_builtin_vars = NIL(Vars->:v) never fails {
+    string:names = ".LIBPATTERNS AR ARFLAGS AS CC CHECKOUT,v CO COFLAGS COMPILE.C COMPILE.F COMPILE.S COMPILE.c COMPILE.cc COMPILE.cpp COMPILE.def COMPILE.f COMPILE.m COMPILE.mod COMPILE.p COMPILE.r COMPILE.s CPP CTANGLE CWEAVE CXX F77 F77FLAGS FC GET GNUMAKEFLAGS LD LEX LEX.l LEX.m LINK.C LINK.F LINK.S LINK.c LINK.cc LINK.cpp LINK.f LINK.m LINK.o LINK.p LINK.r LINK.s LINT LINT.c M2C MAKEINFO OBJC OUTPUT_OPTION PC PREPROCESS.F PREPROCESS.S PREPROCESS.r RM TANGLE TEX TEXI2DVI WEAVE YACC YACC.m YACC.y";
+    int64:at = 0i64;
+    while (at < names.len) decreases names.len - at {
+        int64:e = at;
+        while (e < names.len) decreases names.len - e { if (names.ptr[e] == 32u8) { break; } e = e + 1i64; }
+        string:n = raw t_slice(names, at, e);
+        int64:i = raw v_global(v, n);
+        if (v.all[i].defined && (v.all[i].origin == Origin.Default)) {
+            v.all[i].defined = false;
+            v.all[i].value = "";
+        }
+        at = e + 1i64;
+    }
+    pass NIL;
+};
+
 // `program` is how npkmake was called, and becomes `$(MAKE)`.
 pub func:v_presets = NIL(Vars->:v, string:program, bool:no_built_in) never fails {
     if (no_built_in) { drop fixed_one(v, "SUFFIXES", ""); }

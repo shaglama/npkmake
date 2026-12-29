@@ -2,11 +2,14 @@
 mod:make_main;
 
 use "../base/text.npk".*;
+use "../cache/pin_check.npk".*;
+use "../cache/state.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../eval/expand.npk".*;
 use "../eval/vars.npk".*;
 use "../eval/words.npk".*;
 use "../graph/instantiate.npk".*;
+use "../parse/print.npk".*;
 use "../parse/remake.npk".*;
 use "../report/explain_graph.npk".*;
 use "../report/trace_json.npk".*;
@@ -22,11 +25,9 @@ use "./makeflags.npk".*;
 // The first option of the command line that's known and does nothing for a
 // Makefile yet, or "".
 pub func:idle_for_makefiles = string(Options->:o) never fails {
-    if (o.print_data) { pass "-p"; }
-    if (o.hash) { pass "--hash"; }
-    if (o.rehash) { pass "--rehash"; }
+    if (o.rehash && (!o.hash)) { pass "--rehash"; }
     if (o.fresh_proofs) { pass "--fresh-proofs"; }
-    if (o.strict_tools) { pass "--strict-tools"; }
+    if (o.strict_tools && (!o.hash)) { pass "--strict-tools"; }
     pass "";
 };
 
@@ -78,10 +79,18 @@ func:build = int32(Vars->:v, Run->:r, Options->:o, Start->:s, int64:out) never f
         if (!(raw picture_put(@p, string_from_bytes(o.graph.ptr, o.graph.len), out))) { pass EXIT_BUILD; }
         pass EXIT_OK;
     }
+    if (o.hash) {
+        if (o.touch) {
+            drop report(Diag.Option, "-t cannot be used with --hash");
+            pass EXIT_USAGE;
+        }
+        r.hash = true;
+        if (!(raw hash_check_cycles(v, r, goals))) { pass EXIT_USAGE; }
+    }
     bool:well = raw run_goals(v, r, goals);
     drop clear_passing(v, r);
-    if (v.failed) { pass EXIT_USAGE; }
-    if (!well) { pass EXIT_USAGE; }
+    if (v.failed || r.usage_err) { pass EXIT_USAGE; }
+    if (!well) { if (o.hash) { pass EXIT_BUILD; } pass EXIT_USAGE; }
     if (r.due) { pass 1i32; }
     pass EXIT_OK;
 };
@@ -89,7 +98,7 @@ func:build = int32(Vars->:v, Run->:r, Options->:o, Start->:s, int64:out) never f
 // `words`: the command line without the program's name. `files`: the Makefiles,
 // or none when there's no build file at all.
 pub func:make_main = int32(string:program, string:command, List<string>:words, List<string>:files) never fails {
-    Start:s = Start{ env: raw list_init::<string>(16i64), program: raw t_copy(command), name: raw base_name(program), files: raw l_copy(files), enter: "", leave: "" };
+    Start:s = Start{ env: raw list_init::<string>(16i64), program: raw t_copy(command), name: raw base_name(program), files: raw l_copy(files), enter: "", leave: "", has_stdin: false, stdin_text: "" };
     cstring[]:mine = environ();
     for (int64:k in 0i64...mine.len) { drop l_push(@s.env, string_from_bytes(mine[k].ptr, mine[k].len)); }
     Vars:v = raw v_init(raw l_copy(s.env), false);
@@ -105,10 +114,31 @@ pub func:make_main = int32(string:program, string:command, List<string>:words, L
     if ((o.print_dir == 0i64) && ((o.dirs.count > 0i64) || (v.level > 0i64)) && (o.silent != 1i64)) { tell = true; }
     if (o.graph.len > 0i64) { tell = false; }
     string:name = raw t_copy(string_from_bytes(s.name.ptr, s.name.len));
-    if (tell) { s.enter = raw room(name, "Entering"); s.leave = raw room(name, "Leaving"); }
+    if (tell) {
+        s.enter = raw room(name, "Entering");
+        s.leave = raw room(name, "Leaving");
+        if (o.print_data) {
+            s.enter = string_concat("# ", string_from_bytes(s.enter.ptr, s.enter.len));
+            s.leave = string_concat("# ", string_from_bytes(s.leave.ptr, s.leave.len));
+        }
+    }
     v.room = raw t_copy(string_from_bytes(s.enter.ptr, s.enter.len));
     Run:r = raw run_init(@v, "");
     drop jobs_join(@v, @r.crew, @o, name);
+    if (o.hash) {
+        r.crew.groups = true;
+        r.store = raw store_open(o.rehash);
+        if (o.strict_tools) {
+            r.store.pins = raw pins_read();
+            if (r.store.pins.msg.len > 0i64) {
+                string:m = raw PINS_FILE();
+                if (r.store.pins.line > 0i64) { m = string_concat(string_concat(m, ":"), int_to_string(r.store.pins.line)); }
+                drop report(Diag.ToolList, string_concat(string_concat(m, ": "), string_from_bytes(r.store.pins.msg.ptr, r.store.pins.msg.len)));
+                drop jobs_end(@r.crew);
+                pass EXIT_USAGE;
+            }
+        }
+    }
     r.explain = o.explain;
     r.log.wanted = ((o.explain_file.len > 0i64) || (o.trace_file.len > 0i64));
     int64:out = 1i64;
@@ -118,13 +148,26 @@ pub func:make_main = int32(string:program, string:command, List<string>:words, L
         if (!aside.is_error) { out = aside.value; }
     }
     int32:code = raw build(@v, @r, @o, @s, out);
-    if (tell && (v.room.len == 0i64) && (!r.crew.apart)) { drop say(string_from_bytes(s.leave.ptr, s.leave.len)); }
+    if (o.hash && (o.graph.len == 0i64)) {
+        bool:kept = true;
+        if (!(o.just_print || o.question)) { kept = raw store_commit(@r.store); }
+        if (!kept) {
+            drop report(Diag.StateWrite, ".npkmake/state can't be written");
+            drop log_note(@r.log, Diag.StateWrite, false, ".npkmake/state can't be written", "");
+            if (code == EXIT_OK) { code = EXIT_BUILD; }
+        }
+    }
+    if (o.print_data && (o.graph.len == 0i64)) {
+        drop v_room(@v);
+        drop print_database(@v, raw VERSION());
+    }
+    if ((s.leave.len > 0i64) && (v.room.len == 0i64) && (!r.crew.apart)) { drop say(string_from_bytes(s.leave.ptr, s.leave.len)); }
     drop jobs_end(@r.crew);
     if (r.log.wanted && (o.graph.len == 0i64)) {
         if (v.failed) { drop log_note(@r.log, Diag.Syntax, false, string_from_bytes(v.msg.ptr, v.msg.len), ""); }
         string:first = "(none)";
         if (files.count > 0i64) { first = raw t_copy(raw l_view(files, 0i64)); }
-        if (!(raw reports_out(@r.log, string_from_bytes(o.explain_file.ptr, o.explain_file.len), string_from_bytes(o.trace_file.ptr, o.trace_file.len), first, true, code))) {
+        if (!(raw reports_out(@r.log, string_from_bytes(o.explain_file.ptr, o.explain_file.len), string_from_bytes(o.trace_file.ptr, o.trace_file.len), first, true, o.hash, code))) {
             if (code == EXIT_OK) { code = EXIT_BUILD; }
         }
     }

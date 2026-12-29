@@ -68,14 +68,14 @@ pub func:server_join = Joined(string:auth, int64:slots) never fails {
     if ((n.kind == ServerKind.None) || (n.kind == ServerKind.Closed)) { pass j; }
     if (n.kind == ServerKind.Fifo) {
         string:path = raw t_copy(string_from_bytes(n.path.ptr, n.path.len));
-        bool:there = false;
         Stat:st = raw sx_stat(path);
-        if (st.found == Found.Yes) { there = raw is_fifo(st.stamp); }
-        Result<int64>:f = sx_open(path, 2050i64);
         string:why = string_concat("cannot open jobserver ", path);
-        if (st.found == Found.No) { why = string_concat(why, ": No such file or directory"); }
+        if (st.found == Found.No) { why = string_concat(why, ": No such file or directory"); j.why = move(why); pass j; }
+        if ((st.found == Found.Yes) && (!(raw is_fifo(st.stamp)))) { j.why = move(why); pass j; }
+        Result<int64>:f = sx_open(path, 2050i64);
         if (f.is_error) { j.why = move(why); pass j; }
-        if (!there) { drop sx_close(f.value); j.why = move(why); pass j; }
+        Stat:fst = raw sx_fstat((f.value =>! int32) =>! fd);
+        if ((fst.found != Found.Yes) || (!(raw is_fifo(fst.stamp)))) { drop sx_close(f.value); j.why = move(why); pass j; }
         j.s.rd = f.value;
         j.s.wr = f.value;
         j.s.own_wr = f.value;

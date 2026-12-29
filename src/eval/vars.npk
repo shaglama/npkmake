@@ -10,9 +10,6 @@ use "../sys/sys_ext.npk".*;
 use "../contracts/ast_rules.npk".*;
 use "./strpool.npk".*;
 
-#[derive(Copy)]
-pub enum:Pass = { Unsaid; Exported; Kept; };     // what `export` and `unexport` said
-
 pub struct:Var = {
     StrId:name;
     string:value;
@@ -59,6 +56,8 @@ pub struct:Vars = {
     int64:level;             // MAKELEVEL
     int64:outgoing;          // the environment of a command is being put together
     string:room;             // `Entering directory`, until the first thing that's printed
+    string:program_name;     // what messages begin with when there's no file (e.g. `--eval`)
+    List<int64>:privates;    // global entries marked `private`, hidden inside targets
     Makes:mk;                // the rules, which `$(eval)` can add to
 };
 
@@ -161,6 +160,33 @@ pub func:v_push_as = int64(Vars->:v, string:name, string:value, Flavor:f, Origin
     v.front[s.i] = i;
     drop list_push(@v.locals, i);
     pass i;
+};
+
+// Hides global `private` variables inside a target's scope: they stay visible
+// at top level, and targets don't inherit them unless overridden on the target.
+pub func:v_hide_privates = NIL(Vars->:v) never fails {
+    for (int64:k in 0i64...v.privates.count) {
+        int64:g = v.privates[k];
+        if ((!v.all[g].defined) || (!v.all[g].own_only)) { continue; }
+        StrId:s = v.all[g].name;
+        int64:i = raw new_entry(v, s);
+        v.all[i].value = "";
+        v.all[i].flavor = Flavor.Recursive;
+        v.all[i].origin = Origin.File;
+        v.all[i].local_ = true;
+        v.all[i].defined = false;
+        v.all[i].hides = v.front[s.i];
+        v.front[s.i] = i;
+        drop list_push(@v.locals, i);
+    }
+    pass NIL;
+};
+
+pub func:v_mark_private = NIL(Vars->:v, int64:i) never fails {
+    v.all[i].own_only = true;
+    for (int64:k in 0i64...v.privates.count) { if (v.privates[k] == i) { pass NIL; } }
+    drop list_push(@v.privates, i);
+    pass NIL;
 };
 
 // Takes away the innermost ones until `keep` are left.
@@ -287,7 +313,8 @@ pub func:v_init = Vars(List<string>:env, bool:env_wins) never fails {
                    locals: raw list_init::<int64>(16i64), spare: raw list_init::<int64>(16i64), file: "", file_no: 0i64,
                    files: raw list_init::<string>(8i64), line: 0i64, var_file: 0i64, bad_file: 0i64, mk: raw makes_init(),
                    depth: 0i64, var_line: 0i64, args: 0i64, failed: false, msg: "", bad_line: 0i64, env_wins: env_wins, pass_all: false,
-                   warn_undefined: false, shell_there: false, env: raw l_copy(env), level: 0i64, outgoing: 0i64, room: "" };
+                   warn_undefined: false, shell_there: false, env: raw l_copy(env), level: 0i64, outgoing: 0i64, room: "", program_name: "make",
+                   privates: raw list_init::<int64>(2i64) };
     drop l_push(@v.files, "");
     drop list_push(@v.front, 0i64);
     drop list_push(@v.all, raw blank_var(StrId{ i: 0i64 }));

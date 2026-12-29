@@ -341,11 +341,21 @@ def stopped(b):
         need(e["exitCode"] in (1, 2) and [(x["target"], x["exitCode"]) for x in e["decisions"]] == [("x", 128 + 15)] and len(t) == 1, f"AT-19: {goal}: a signal gave {e} {t}")
 
 
+def hash_makefile(b):
+    """`--hash` on a Makefile validates as buildFileKind=Makefile, evalMode=Hash."""
+    d = b.place({"Makefile": "out: in\n\t@cp in out\n", "in": "hello\n"})
+    e, t, _, _ = b.reports(d, "--hash")
+    need((e["buildFileKind"], e["evalMode"]) == ("Makefile", "Hash"), f"AT-19: --hash Makefile gave {e}")
+    need(len(t) == 1 and t[0]["name"] == "out", f"AT-19: --hash trace gave {t}")
+    e2, t2, _, _ = b.reports(d, "--hash")
+    need(t2 == [] and [(x["target"], x["reason"], x["executed"]) for x in e2["decisions"]] == [("out", "UpToDate", False)], f"AT-19: --hash idle gave {e2} {t2}")
+
+
 def run_all(program, root, python, seeds=30):
     """The number of builds that were compared with their record, and of reports that were validated."""
     b = Bench(program, root)
     with ThreadPoolExecutor(max(2, (os.cpu_count() or 2) // 4)) as pool:
-        own = [pool.submit(f, b) for f in (odd_names, before_a_build, paths, graphs, stopped)]
+        own = [pool.submit(f, b) for f in (odd_names, before_a_build, paths, graphs, stopped, hash_makefile)]
         n = sum(pool.map(lambda s: random_project(b, s), range(seeds)))
         for x in own:
             x.result()

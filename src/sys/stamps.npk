@@ -10,23 +10,30 @@ use "../eval/strpool.npk".*;
 use "./file_hash.npk".*;
 use "./sys_ext.npk".*;
 
-pub struct:Stamped = { bool:have; StatStamp:stamp; string:digest; };
+pub struct:Stamped = { bool:have; StatStamp:stamp; string:digest; int64:seen_gen; };
 
 pub struct:Stamps = {
     Pool:names;
     List<Stamped>:files;     // by a name's number
     bool:changed;            // there's something to write
+    int64:gen;               // bumped after any recipe or solver finishes
 };
 
 pub func:stamps_init = Stamps() never fails {
-    Stamps:t = Stamps{ names: raw pool_init(), files: raw list_init::<Stamped>(16i64), changed: false };
-    drop list_push(@t.files, Stamped{ have: false, stamp: raw stamp_none(), digest: "" });
+    Stamps:t = Stamps{ names: raw pool_init(), files: raw list_init::<Stamped>(16i64), changed: false, gen: 1i64 };
+    drop list_push(@t.files, Stamped{ have: false, stamp: raw stamp_none(), digest: "", seen_gen: 0i64 });
     pass t;
+};
+
+// Called whenever an external process ends, so later lookups re-stat files.
+pub func:stamps_bump = NIL(Stamps->:t) never fails {
+    t.gen = t.gen + 1i64;
+    pass NIL;
 };
 
 pub func:stamps_put = NIL(Stamps->:t, string:path, StatStamp:stamp, string:digest) never fails {
     StrId:s = raw pool_add(@t.names, path);
-    Stamped:e = Stamped{ have: true, stamp: stamp, digest: raw t_copy(digest) };
+    Stamped:e = Stamped{ have: true, stamp: stamp, digest: raw t_copy(digest), seen_gen: 0i64 };
     if (s.i == t.files.count) { drop list_push(@t.files, move(e)); pass NIL; }
     t.files[s.i] = move(e);
     pass NIL;
@@ -38,9 +45,14 @@ pub func:digest_by_stamp = FileDigest(Stamps->:t, string:path) never fails {
     StrId:s = raw pool_find(@t.names, path);
     if (s.i > 0i64) {
         if (t.files[s.i].have) {
+            if (t.files[s.i].seen_gen == t.gen) {
+                pass FileDigest{ state: HashState.Done, stamp: t.files[s.i].stamp,
+                                 digest: raw t_copy(string_from_bytes(t.files[s.i].digest.ptr, t.files[s.i].digest.len)) };
+            }
             Stat:now = raw sx_stat(path);
             if (now.found == Found.Yes) {
                 if (raw stamp_same(now.stamp, t.files[s.i].stamp)) {
+                    t.files[s.i].seen_gen = t.gen;
                     pass FileDigest{ state: HashState.Done, stamp: now.stamp,
                                      digest: raw t_copy(string_from_bytes(t.files[s.i].digest.ptr, t.files[s.i].digest.len)) };
                 }
@@ -52,9 +64,11 @@ pub func:digest_by_stamp = FileDigest(Stamps->:t, string:path) never fails {
     if (keep) { keep = raw stamp_settled(d.stamp, raw sx_now()); }
     if (keep) {
         drop stamps_put(t, path, d.stamp, string_from_bytes(d.digest.ptr, d.digest.len));
+        StrId:ns = raw pool_find(@t.names, path);
+        if (ns.i > 0i64) { t.files[ns.i].seen_gen = t.gen; }
         t.changed = true;
     } else {
-        if (s.i > 0i64) { if (t.files[s.i].have) { t.files[s.i].have = false; t.changed = true; } }
+        if (s.i > 0i64) { if (t.files[s.i].have) { t.files[s.i].have = false; t.files[s.i].seen_gen = 0i64; t.changed = true; } }
     }
     pass d;
 };

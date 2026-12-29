@@ -106,6 +106,8 @@ CASES = [
     'a: b\n\tr0\n\tifdef A\n\tr1\n\tendif\n',
     'a: b\n\tr0\n  ifdef A\n\tr1\n  endif\n\tr2\n',
     'ifdef A\n\tfoo\nifdef B\nelse\nendif\nbad line\ndefine X\nendif\nendef\nendif\na:b\n',
+    'ifeq (a,b)\noverride define X\nendif\nendef\nexport define Y\nendif\nendef\nunexport define Z\nendif\nendef\ndefine = 1\nendif\na:b\n',
+    'a: unexport X = 1\n%.o: unexport Y = 2\n',
     'ifndef A\na: b\nendif\nA =\nifdef A\nc: d\nendif\nB = $(A)\nifdef B\ne: f\nendif\n',
     'N = A\nA = 1\nifdef $(N)\ne: f\nendif\n',
     'define R\na: b\n\tr\nendef\n$(eval $(R))\nc: d\n\tr2\n',

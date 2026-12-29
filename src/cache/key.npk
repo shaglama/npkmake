@@ -42,7 +42,27 @@ pub func:recipe_digest = string(List<Step>->:steps, string:dir) never fails {
             drop put(@b, string_from_bytes((<-steps)[i].argv[k].ptr, (<-steps)[i].argv[k].len));
         }
     }
-    string:d = raw digest_of(raw buf_view(@b));
+    string:d = raw digest_buf(@b);
+    drop buf_free(@b);
+    pass d;
+};
+
+// A Makefile recipe in `--hash` mode (doc 02 section 3).
+pub func:make_recipe_digest = string(string:shell, string:flags, bool:oneshell, List<string>:lines, List<int64>:marks) never fails {
+    Buf:b = raw buf_init();
+    drop put(@b, "recipe");
+    drop put_num(@b, 1i64);          // the format's version
+    drop put(@b, "make-hash");
+    drop put(@b, shell);
+    drop put(@b, flags);
+    if (oneshell) { drop put_num(@b, 1i64); } else { drop put_num(@b, 0i64); }
+    drop put(@b, "");
+    drop put_num(@b, lines.count);
+    for (int64:i in 0i64...lines.count) {
+        drop put_num(@b, marks[i]);
+        drop put(@b, raw l_view(lines, i));
+    }
+    string:d = raw digest_buf(@b);
     drop buf_free(@b);
     pass d;
 };
@@ -55,7 +75,7 @@ pub func:environment_digest = string(List<string>:entries) never fails {
     for (int64:i in 0i64...entries.count) {
         drop put(@b, string_from_bytes(entries[i].ptr, entries[i].len));
     }
-    string:d = raw digest_of(raw buf_view(@b));
+    string:d = raw digest_buf(@b);
     drop buf_free(@b);
     pass d;
 };
@@ -68,7 +88,7 @@ pub func:tools_digest = string(List<PathDigest>:tools) never fails {
         drop put(@b, string_from_bytes(tools[i].path.ptr, tools[i].path.len));
         drop put(@b, string_from_bytes(tools[i].digest.ptr, tools[i].digest.len));
     }
-    string:d = raw digest_of(raw buf_view(@b));
+    string:d = raw digest_buf(@b);
     drop buf_free(@b);
     pass d;
 };

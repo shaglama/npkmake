@@ -588,14 +588,31 @@ CASES = [
     ('x: ; @$(MAKE) y\ny: ; @echo $(V) $(origin V)\n', {}, ['-e'], {'V': 'out'}),
     ('MAKEFLAGS += -k\nx: ; @$(MAKE) y\ny: a b\na: ; false\nb: ; echo b\n', {}, [], {}),
     ("MAKEFLAGS += -rR\nx: ; @$(MAKE) y\ny: ; @echo '$(MAKEFLAGS)' $(origin CC)\n", {}, [], {}),
+    # regressions: global private, target unexport, != side effect once, multi-rule SECONDEXPANSION,
+    # MAKEFLAGS --no-print-directory / -r / -R, --eval diagnostics, Permission denied
+    ("private P = secret\nX = $(P)\nall: ; @echo '[$(P)][$(X)]'\n", {}, [], {}),
+    ("private P = 1\nall: P += 2\nall: ; @echo '[$(P)]'\n", {}, [], {}),
+    ("export\nprivate P = 1\nall: ; @echo \"[$$P]\"\n", {}, [], {}),
+    ("export X = 1\nall: unexport X = 2\nall: ; @echo \"[$(X)][$$X]\"\n", {}, [], {}),
+    ("export X = 1\n%.t: unexport X = 2\na.t: ; @echo \"[$(X)][$$X]\"\n", {}, [], {}),
+    ("%.o: X != echo run >> log; echo ok\na.o: ; @echo $(X) && cat log\n", {}, [], {}),
+    (".SECONDEXPANSION:\na: $$(<) ; @echo '$^'\na: b\nb: ; @:\n", {}, [], {}),
+    ("MAKEFLAGS += --no-print-directory\nall: ; @echo ok\n", {}, ["-C", "."], {}),
+    ("MAKEFLAGS += -r\nall: ; @echo '[$(SUFFIXES)]'\n", {}, [], {}),
+    ("MAKEFLAGS += -R\nall: ; @echo '[$(origin CC)]'\n", {}, [], {}),
+    ("all: ; @echo ok\n", {}, ["--eval=$(info hi)", "--eval=$(warning w)"], {}),
+    ("all: ; @echo ok\n", {}, ["--eval=$(error boom)"], {}),
+    ("all: ; ./notexec\n", {"notexec": (5, "echo x\n")}, [], {}),
+    ("all: ; ./adir\n", {"adir": None}, [], {}),
 ]
 
 # What's meant to differ: (Makefile, files, arguments, exit code, both outputs)
 OWN = [
-    # these wait for their stages, and are refused by name
-    ("x: ; @echo x\n", {}, ["-p"], 2, "npkmake: NPKMAKE-CLI-001: -p has no effect in this version yet\n"),
-    ("x: ; @echo x\n", {}, ["--hash"], 2, "npkmake: NPKMAKE-CLI-001: --hash has no effect in this version yet\n"),
+    # these wait for their stages, or require --hash, and are refused by name
     ("x: ; @echo x\n", {}, ["--fresh-proofs"], 2, "npkmake: NPKMAKE-CLI-001: --fresh-proofs has no effect in this version yet\n"),
+    ("x: ; @echo x\n", {}, ["--rehash"], 2, "npkmake: NPKMAKE-CLI-001: --rehash has no effect in this version yet\n"),
+    ("x: ; @echo x\n", {}, ["--strict-tools"], 2, "npkmake: NPKMAKE-CLI-001: --strict-tools has no effect in this version yet\n"),
+    ("x: ; @echo x\n", {}, ["--hash", "-t"], 2, "npkmake: NPKMAKE-CLI-001: -t cannot be used with --hash\n"),
     ("x: ; @echo x\n", {}, ["-C", "nodir"], 2, "npkmake: NPKMAKE-CLI-001: -C: no such directory: nodir\n"),
 ]
 
@@ -661,6 +678,175 @@ def own(program, root):
         if (got["code"], got["out"] + got["err"]) != (code, says):
             bad.append((f"{text!r} {args}", (code, says), (got["code"], got["out"] + got["err"])))
     return len(OWN), bad
+
+
+def hash_and_p(program, root):
+    """Tests `-f -` (stdin), `-p` (database dump), and `--hash` mode for Makefiles."""
+    bad = []
+    n = 0
+
+    def chk(name, ok, detail=""):
+        nonlocal n
+        n += 1
+        if not ok:
+            bad.append((name, "ok", detail))
+
+    def go(d, args, env=None, stdin_text=None):
+        e = {**ENV, **(env or {})}
+        r = subprocess.run([str(program), *args], cwd=d, env=e, capture_output=True, text=True,
+                           input=stdin_text, stdin=None if stdin_text is not None else subprocess.DEVNULL, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    # 1. `-f -` reading Makefile from stdin
+    d = root / "stdin"
+    d.mkdir(parents=True)
+    rc, out, err = go(d, ["-f", "-", "A=7"], stdin_text="all:\n\t@echo hi $(A)\n")
+    chk("-f - basic", (rc, out, err) == (0, "hi 7\n", ""), (rc, out, err))
+    rc, out, err = go(d, ["-f", "-", "-rR"], stdin_text="MAKEFLAGS += -s\nall:\n\techo silent\n")
+    chk("-f - MAKEFLAGS", (rc, out, err) == (0, "silent\n", ""), (rc, out, err))
+
+    # 2. `-p` database dump
+    dp = root / "db"
+    dp.mkdir()
+    (dp / "Makefile").write_text("A = 1\nB := 2$$x\noverride C = 3\nprivate D = 4\nvpath %.c src\nVPATH = lib\n%.o: X = pat\nfoo: Y := targ\nfoo:\n\t@echo ran\n")
+    rc, out, err = go(dp, ["-p", "-rR", "CMD=7"])
+    chk("-p full", rc == 0 and "ran\n" in out and "# Make data base" in out and "# Finished Make data base" in out
+        and "# makefile (from 'Makefile', line 1)\nA = 1\n" in out and "B := 2$$x\n" in out
+        and "# 'override' directive (from 'Makefile', line 3)\nC = 3\n" in out
+        and "# makefile private (from 'Makefile', line 4)\nD = 4\n" in out
+        and "# command line\nCMD = 7\n" in out and "vpath %.c src\n" in out
+        and "# General ('VPATH' variable) search path:\n# lib\n" in out, (rc, out[:400], err))
+    dp0 = root / "db0"
+    dp0.mkdir()
+    rc, out, err = go(dp0, ["-p", "-rR"])
+    chk("-p empty dir", rc == 2 and "No targets specified" in err and "# Make data base" in out, (rc, out[:200], err))
+    rc, out, err = go(root, ["-C", str(dp), "-p", "-rR"])
+    prog_base = Path(program).name
+    chk("-p -C comments dir lines", rc == 0 and f"# {prog_base}: Entering directory" in out and f"# {prog_base}: Leaving directory" in out, (rc, out[:200], err))
+    dp2 = root / "db2"
+    dp2.mkdir()
+    (dp2 / "Makefile").write_text("MAKEFLAGS += -p\nX = hello\nall:\n\t@echo ok\n")
+    rc, out, err = go(dp2, ["-rR"])
+    chk("MAKEFLAGS += -p", rc == 0 and "# Make data base" in out and "X = hello\n" in out, (rc, out[:200], err))
+
+    # 3. `--hash` mode: content hashes, touch no-op, early cutoff, recipe/env/tool/output change, -j4, --rehash, -q, -n
+    dh = root / "hash"
+    dh.mkdir()
+    (dh / "src.txt").write_text("hello\n; comment\n")
+    (dh / "filter").write_text('#!/bin/sh\necho "$2" >> jobs\ngrep -v "^;" "$1" > "$2"\n')
+    (dh / "filter").chmod(0o755)
+    mk_tpl = "OPT = {opt}\nfinal: mid\n\t@echo final >> jobs\n\t@cat mid > final\n\t@echo $(OPT) >> final\nmid: src.txt\n\t@./filter src.txt mid\n"
+    (dh / "Makefile").write_text(mk_tpl.format(opt="-v1"))
+
+    rc, out, err = go(dh, ["--hash", "--explain"])
+    chk("--hash build 1", rc == 0 and (dh / "jobs").read_text().splitlines() == ["mid", "final"]
+        and "mid: NoRecord" in out and "final: NoRecord" in out, (rc, out, err))
+    (dh / "jobs").write_text("")
+    rc, out, err = go(dh, ["--hash", "--explain"])
+    chk("--hash idle", rc == 0 and (dh / "jobs").read_text() == "" and "mid: UpToDate" in out and "final: UpToDate" in out, (rc, out, err))
+    # touch newer mtime without changing bytes -> STILL UpToDate
+    os.utime(dh / "src.txt", (time.time() + 100, time.time() + 100))
+    rc, out, err = go(dh, ["--hash", "--explain"])
+    chk("--hash touch no-op", rc == 0 and (dh / "jobs").read_text() == "" and "mid: UpToDate" in out, (rc, out, err))
+    # -q -> 0, -n -> prints nothing
+    rc, out, err = go(dh, ["--hash", "-q"])
+    chk("--hash -q clean", rc == 0, (rc, out, err))
+    rc, out, err = go(dh, ["--hash", "-n"])
+    chk("--hash -n clean", rc == 0 and "cat mid" not in out, (rc, out, err))
+    # comment-only edit -> mid runs, final EarlyCutoffHit
+    (dh / "src.txt").write_text("hello\n; comment 2\n")
+    rc, out, err = go(dh, ["--hash", "--explain"])
+    chk("--hash early cutoff", rc == 0 and (dh / "jobs").read_text().splitlines() == ["mid"]
+        and "mid: InputChanged (src.txt)" in out and "final: EarlyCutoffHit" in out, (rc, out, err))
+    # recipe change -> final runs, mid UpToDate
+    (dh / "jobs").write_text("")
+    (dh / "Makefile").write_text(mk_tpl.format(opt="-v2"))
+    rc, out, err = go(dh, ["--hash", "--explain"])
+    chk("--hash recipe changed", rc == 0 and (dh / "jobs").read_text().splitlines() == ["final"]
+        and "mid: UpToDate" in out and "final: RecipeChanged" in out, (rc, out, err))
+    # env change -> EnvironmentChanged
+    (dh / "jobs").write_text("")
+    rc, out, err = go(dh, ["--hash", "--explain"], env={"EXTRA_V": "1"})
+    chk("--hash env changed", rc == 0 and (dh / "jobs").read_text().splitlines() == ["mid", "final"]
+        and "mid: EnvironmentChanged" in out, (rc, out, err))
+    # tool change -> ToolChanged + EarlyCutoffHit
+    (dh / "jobs").write_text("")
+    (dh / "filter").write_text('#!/bin/sh\n# v2\necho "$2" >> jobs\ngrep -v "^;" "$1" > "$2"\n')
+    rc, out, err = go(dh, ["--hash", "--explain"], env={"EXTRA_V": "1"})
+    chk("--hash tool changed", rc == 0 and (dh / "jobs").read_text().splitlines() == ["mid"]
+        and "mid: ToolChanged" in out and "final: EarlyCutoffHit" in out, (rc, out, err))
+    # tampered output -> OutputChanged
+    (dh / "jobs").write_text("")
+    (dh / "final").write_text("tampered\n")
+    rc, out, err = go(dh, ["--hash", "--explain"], env={"EXTRA_V": "1"})
+    chk("--hash output changed", rc == 0 and (dh / "jobs").read_text().splitlines() == ["final"]
+        and "final: OutputChanged (final)" in out, (rc, out, err))
+    # -j4 and --rehash do not cause spurious rebuilds
+    (dh / "jobs").write_text("")
+    rc, out, err = go(dh, ["--hash", "-j4", "--rehash", "--explain"], env={"EXTRA_V": "1"})
+    chk("--hash -j4 --rehash idle", rc == 0 and (dh / "jobs").read_text() == "" and "final: UpToDate" in out, (rc, out, err))
+    # -q dirty -> exit 1 without running
+    (dh / "src.txt").write_text("changed\n")
+    rc, out, err = go(dh, ["--hash", "-q"], env={"EXTRA_V": "1"})
+    chk("--hash -q dirty", rc == 1 and (dh / "jobs").read_text() == "", (rc, out, err))
+
+    # 4. `--hash`: cycle -> exit 2 before any recipe runs (even independent ones before the cycle)
+    dc = root / "hash_cycle"
+    dc.mkdir()
+    (dc / "Makefile").write_text("all: ok a\nok:\n\t@echo ran > ran\na: b\n\t@echo a > ran\nb: a\n\t@echo b > ran\n")
+    rc, out, err = go(dc, ["--hash"])
+    chk("--hash cycle exit 2", rc == 2 and "NPKMAKE-DAG-001" in err and not (dc / "ran").exists(), (rc, out, err))
+
+    # 5. `--hash`: failure deletes output unless .PRECIOUS; missing output fails with NPKMAKE-RECIPE-002
+    df = root / "hash_fail"
+    df.mkdir()
+    (df / "Makefile").write_text("bad:\n\t@echo half > bad; exit 1\n.PRECIOUS: keep\nkeep:\n\t@echo half > keep; exit 1\nnoop:\n\t@true\n")
+    rc, out, err = go(df, ["--hash", "bad"])
+    chk("--hash delete on error", rc == 1 and not (df / "bad").exists(), (rc, out, err))
+    rc, out, err = go(df, ["--hash", "keep"])
+    chk("--hash precious kept", rc == 1 and (df / "keep").exists(), (rc, out, err))
+    rc, out, err = go(df, ["--hash", "noop"])
+    chk("--hash missing output", rc == 1 and "NPKMAKE-RECIPE-002" in err, (rc, out, err))
+
+    # 6. `--hash --strict-tools`
+    ds = root / "hash_tools"
+    ds.mkdir()
+    (ds / "in").write_text("x\n")
+    (ds / "Makefile").write_text("out: in\n\tcp in out\n")
+    rc, out, err = go(ds, ["--hash", "--strict-tools"])
+    chk("--hash strict missing list", rc == 2 and "NPKMAKE-TOOL-002" in err, (rc, out, err))
+    pins = subprocess.run(["sha256sum", "/bin/sh", "/usr/bin/cp"], capture_output=True, text=True, check=True).stdout
+    (ds / "npkmake.tools").write_text(pins)
+    rc, out, err = go(ds, ["--hash", "--strict-tools"])
+    chk("--hash strict ok", rc == 0 and (ds / "out").read_text() == "x\n", (rc, out, err))
+    (ds / "npkmake.tools").write_text(pins.replace(pins[0], "f" if pins[0] != "f" else "0", 1))
+    rc, out, err = go(ds, ["--hash", "--strict-tools"])
+    chk("--hash strict mismatch", rc == 1 and "NPKMAKE-TOOL-001" in err, (rc, out, err))
+
+    # 7. `--hash`: grouped targets `&:`, FORCE idiom, and parallel -j4 diamond
+    dg = root / "hash_group"
+    dg.mkdir()
+    (dg / "in").write_text("hi\n")
+    (dg / "Makefile").write_text("a b &: in\n\t@echo ran >> jobs\n\t@cp in a && cp in b\nforced: FORCE\n\t@echo f >> fjobs\n\t@touch forced\nFORCE:\n")
+    rc, _, _ = go(dg, ["--hash", "a"])
+    rc2, _, _ = go(dg, ["--hash", "b"])
+    chk("--hash group canonical", rc == 0 and rc2 == 0 and (dg / "jobs").read_text().splitlines() == ["ran"], (rc, rc2))
+    (dg / "b").unlink()
+    rc, out, err = go(dg, ["--hash", "--explain", "a"])
+    chk("--hash group missing peer", rc == 0 and "OutputMissing (b)" in out and len((dg / "jobs").read_text().splitlines()) == 2, (rc, out, err))
+    rc, out, err = go(dg, ["--hash", "forced"])
+    rc2, out2, err2 = go(dg, ["--hash", "--explain", "forced"])
+    chk("--hash FORCE idiom", rc == 0 and rc2 == 0 and "PhonyPrerequisite" in out2 and len((dg / "fjobs").read_text().splitlines()) == 2, (rc, rc2, out2))
+
+    dj = root / "hash_par"
+    dj.mkdir()
+    (dj / "src").write_text("1\n")
+    (dj / "Makefile").write_text("top: a b c d\n\t@cat a b c d > top\na b c d: src\n\t@cp src $@\n")
+    rc, out, err = go(dj, ["--hash", "-j4"])
+    rc2, out2, err2 = go(dj, ["--hash", "-j4", "--explain"])
+    chk("--hash parallel -j4", rc == 0 and rc2 == 0 and (dj / "top").read_text() == "1\n1\n1\n1\n" and "top: UpToDate" in out2, (rc, rc2, out2, err2))
+
+    return n, bad
 
 
 # --- circles and long lines ---------------------------------------------------------------------
