@@ -208,7 +208,7 @@ if [[ "$MODE" == "--standard" ]]; then
         say "jsonschema venv built"
     fi
     JSONSCHEMA="$T/venv/bin/python"
-    got_js="$("$JSONSCHEMA" -I -c 'from importlib.metadata import version; print(version("jsonschema"))')"
+    got_js="$("$JSONSCHEMA" -I -c 'import jsonschema; from importlib.metadata import version; print(version("jsonschema"))')"
     [[ "$got_js" == "$JSONSCHEMA_VERSION" ]] || die "jsonschema is '$got_js', expected '$JSONSCHEMA_VERSION'"
 
     # 6. The seven C projects + stb headers at their pinned commits
