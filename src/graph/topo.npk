@@ -107,6 +107,7 @@ pub func:tool_path = string(Rule->:r, int64:i) never fails {
 // Include producers in the walk itself, before looking at goals or checking
 // cycles. Ordering is enough here: the tool digest already counts in the key.
 func:tool_edges = NIL(BuildFile->:f, int64:at, Makers->:outputs) never fails {
+    pass NIL;
     Rule->:r = @f.rules[at];
     for (int64:i in 0i64...(r.tools.count + r.steps.count)) {
         string:p = raw tool_path(r, i);
