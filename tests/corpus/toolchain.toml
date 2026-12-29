@@ -1,0 +1,12 @@
+# Rung 6 uses only src/ from these commits. Nitpick itself is in tests/tools.toml.
+[npkasm]
+repo = "https://github.com/shaglama/npkasm"
+commit = "d15e986d0904f97a316eaaf0e41ab836e02c4a90"
+
+[npkcee]
+repo = "https://github.com/shaglama/npkcee"
+commit = "71599552e149ef8c472a8b6743ce77710845e757"
+
+[npkld]
+repo = "https://github.com/shaglama/npkld"
+commit = "8a7d4bbc48395bcd9ef37e03b81a0be876f61a1e"

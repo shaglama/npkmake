@@ -127,9 +127,15 @@ def order(b):
     rules += job("long1", .15) + job("long2", .15, ["long1"]) + job("long3", .15, ["long2"])
     d = b.place({"Npkfile": rules})
     b.run(d, "-j2")
-    b.run(d, "-j2", "-B")
+    # With -Onone the parent prints each command just before launching it.
+    # A short job can finish before the other child gets CPU time to log '+'.
+    said = b.run(d, "-j2", "-B", "-Onone")
+    launched = re.findall(r"echo \+ (\w+) >> log", said)
     second = (d / "w/log").read_text().splitlines()[12:]
-    need("long1" in second[0] + second[1] and len(second) == 12, f"the longest way didn't go first: {second}")
+    need("long1" in launched[:2], f"the longest way didn't go first: {launched}")
+    expected = ["s1", "s2", "s3", "long1", "long2", "long3"]
+    need(sorted(second) == sorted(f"{sign} {name}" for name in expected for sign in "+-"),
+         f"missing or extra jobs: {second}")
     # one after the other, in the order of the file
     d = b.place({"Npkfile": rules})
     b.run(d)
@@ -225,7 +231,7 @@ def group_of(pid):
 def signals(b):
     """Every process of a job goes, and the files that it changed; what ended before is kept."""
     slow = ('rule "all" : ["done", "a", "b", "kept"] @phony { run ["true"] }\n' + sh("done", "echo d > done") +
-            sh("a", "echo half > a; echo > ready.a; sleep 20; sleep 20", ["done"]) + sh("b", "sleep 21 & echo half > b; echo > ready.b; wait", ["done"]) +
+            sh("a", "echo half > a; echo > ready.a; sleep 20; sleep 20", ["done"]) + sh("b", "echo half > b; (trap '' INT; echo > ready.b; exec sleep 21) & wait", ["done"]) +
             sh("kept", "echo > ready.k; sleep 20", ["done"]))
     deaf = 'rule "all" : ["a"] @phony { run ["true"] }\n' + sh("a", "trap '' TERM INT HUP; echo half > a; echo > ready.a; sleep 20; sleep 20")
     below = 'rule "all" : ["a"] @phony { run ["make", "-f", "low"] }\n' + sh("a", "echo a > a")
@@ -234,15 +240,14 @@ def signals(b):
     runs += [(deaf, "deaf", [signal.SIGTERM], 4, "Npkfile"), (deaf, "deaf twice", [signal.SIGTERM, signal.SIGINT], 1.5, "Npkfile"), (below, "below", [signal.SIGTERM], 4, "Npkfile a low")]
 
     def one(run):
-        i, (text, name, sent, limit, left), args = run
+        (text, name, sent, limit, left), args = run
         files = {"Npkfile": text}
         if "low" in left:
             files["low"] = low
         if "kept" in left:
             files["kept"] = "old\n"
         d = b.place(files)
-        mark = f"{os.getpid()}.npk.{i}.{len(args)}"
-        p = subprocess.Popen([b.path["own"], *args], cwd=d / "w", env=b.env(d, NPKMAKE_TEST_MARK=mark), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.Popen([b.path["own"], *args], cwd=d / "w", env=b.env(d), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT)
         ready = set(re.findall(r"ready\.[abk]", text)) if "low" not in left else {"ready.x", "ready.y"}
         if not args:
@@ -251,7 +256,8 @@ def signals(b):
         while not all((d / "w" / f).exists() for f in ready):
             need(time.time() < until and p.poll() is None, f"AT-18: {name} {args}: the jobs never got ready")
             time.sleep(.01)
-        groups = {group_of(x) for x, line in alive(mark.encode()) if x != p.pid} - {None}
+        parent_group = os.getpgid(p.pid)
+        groups = {group_of(x) for x, line in alive(d) if x != p.pid} - {None}
         t = time.time()
         for s in sent:
             p.send_signal(s)
@@ -261,12 +267,13 @@ def signals(b):
         what = f"AT-18: {name} {args}"
         need(p.returncode == -sent[0], f"{what} ended with {p.returncode}: {out!r}")
         need(took < limit + 1, f"{what} took {took:.1f} s")
-        need(p.pid not in groups, f"{what}: a job is in our own group")
+        need(groups, f"{what}: no job found before sending the signal")
+        need(parent_group not in groups, f"{what}: a job is in our own group")
         # a make's own recipes are in the group of that make
         until = time.time() + 1
-        while alive(mark.encode()) and time.time() < until:
+        while (leftovers := alive(d)) and time.time() < until:
             time.sleep(.02)
-        need(not alive(mark.encode()), f"{what} left {alive(mark.encode())}")
+        need(not leftovers, f"{what} left {leftovers}")
         got = " ".join(sorted(x.name for x in (d / "w").iterdir() if not x.name.startswith((".", "ready."))))
         need(got == left, f"{what} left the files {got!r} and not {left!r}: {out!r}")
         need(not list((d / "tmp").rglob("*")), f"{what} left temporary files")
@@ -274,7 +281,7 @@ def signals(b):
             said = b.run(d, "-n", "--explain")
             need("explain: done: UpToDate" in said, f"{what}: what ended before the signal is forgotten: {said!r}")
 
-    todo = [(i, r, a) for i, r in enumerate(runs) for a in ([], ["-j4"])]
+    todo = [(r, a) for r in runs for a in ([], ["-j4"])]
     with ThreadPoolExecutor(len(todo)) as pool:
         list(pool.map(one, todo))
     return len(todo)

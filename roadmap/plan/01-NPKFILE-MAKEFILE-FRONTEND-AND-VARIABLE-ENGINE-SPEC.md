@@ -147,7 +147,7 @@ Two roads, with different rules.
 | :--- | :--- |
 | GCC and Clang, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | GCC 13.3 and Clang 18.1.3 write a space as `\ `, `#` as `\#` and `$` as `$$`. Several targets can precede the colon. Long lines continue with `\` and a newline. With `-MP` each header also gets an empty rule. |
 | `npkcee` | At `4da0a2f` the same options and `-M` and `-MM` include files read by C23 `#embed`. With `-MP` these get empty rules too. Backslashes before spaces and tabs are doubled, so the reader recovers all 30 header names in the fixtures. |
-| `npkasm` | Pending an assembler that writes its own depfiles. |
+| `npkasm` | At `d15e986` there is no depfile option. Declare every `%include`, pre-include (`-p`) and `incbin` file as a normal input. See the [assembly example](../../README.md#assembly-with-npkasm). |
 
 - `\` before any other character is that character itself, so a Windows path isn't changed. Backslashes before a space or a TAB count in pairs, as GNU Make reads them. Before `#` only the last one is the escape, since neither compiler doubles those in front of it; GNU Make reads such a name in another way.
 - `-MT` writes its text without escapes, so a name with a space there can't be read back. That's an error with the hint to use `-MQ`.

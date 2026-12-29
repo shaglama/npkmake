@@ -246,7 +246,14 @@ pub func:crew_wait = Event(Crew->:c, bool:more, int64:ms) never fails {
                 c.signal = n.value;
                 pass Event{ what: Woke.Signal, hand: 0i64 };
             }
-            if (w >= 0i64) { drop close_up(@c.hands[w]); pass Event{ what: Woke.Ended, hand: w }; }
+            if (w >= 0i64) {
+                // During cancellation a shell can exit while a background job
+                // ignores SIGINT. End the rest of its private group before
+                // reaping the leader, while the group number is still ours.
+                if (c.groups && (c.signal != 0i64)) { drop job_signal(@c.hands[w].job, 9i64); }
+                drop close_up(@c.hands[w]);
+                pass Event{ what: Woke.Ended, hand: w };
+            }
             if (w == (0i64 - 2i64)) { token = true; }
         }
         if (token) { pass Event{ what: Woke.Room, hand: 0i64 }; }

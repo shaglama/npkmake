@@ -155,5 +155,5 @@ A changed tool is a reason to run (§3), and by itself no fault. With `--strict-
 - **A program is named as it was found,** `/usr/bin/gcc` and not `gcc`.
 - **For npkcee**, run `-print-programs` with the recipe's options and environment. Put the reported paths in `tools` and pin them along with the driver. Keep the paths as printed, even for symbolic links. See the [example](../../README.md#c-with-npkcee).
 - **A directory** in `tools` has the digest of §3, which `sha256sum` can't make. It's taken from the message, after a look at what's in it.
-- **A tool that a rule of the same `Npkfile` makes** needs no line: it's what its own inputs and tools gave.
+- **A tool produced by a rule of the same `Npkfile`** needs no line once that rule has succeeded or been verified up to date in this build. A phony rule or a matching name outside the plan provides no exemption. For tools found through `PATH` or launched indirectly, declare the generated path in `tools` so the rule is included.
 - **A shell step** is checked as far as it's known: the shell and the first word. What else it starts isn't seen, as `--explain` says.

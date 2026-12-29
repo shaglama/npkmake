@@ -311,13 +311,15 @@ def shells(b):
 
 # --- signals -------------------------------------------------------------------------------------------
 
-def alive(mark):
-    """The processes that have this mark in their environment."""
+def alive(d):
+    """Each build has its own directory, even when -O0 and -O2 run in the same process."""
+    # TMPDIR is passed on even to Npkfile jobs with no explicit env list.
+    mark = b"TMPDIR=" + os.fsencode(d / "tmp")
     out = []
     for p in Path("/proc").iterdir():
         if p.name.isdigit():
             try:
-                if mark in (p / "environ").read_bytes():
+                if mark in (p / "environ").read_bytes().split(b"\0"):
                     out.append((int(p.name), (p / "cmdline").read_bytes()))
             except OSError:
                 pass
@@ -344,14 +346,12 @@ def signals(b):
     """Files that were half made go, no process stays, and whoever started the
     build sees which signal ended it."""
     def one(job):
-        i, (text, files, sent, limit, left), jobs_ = job
-        mark = f"NPKMAKE_TEST_MARK={os.getpid()}.{i}.{jobs_}"
+        (text, files, sent, limit, left), jobs_ = job
         d = b.place("signal", text, files)
         ready = {"ready." + x for x in re.findall(r"ready\.(\w)", text + "".join(files.values()))}
         if jobs_ == "-j1":
             ready = {"ready.a"}
-        k, v = mark.split("=")
-        p = subprocess.Popen(["make", jobs_, "-O"], executable=b.path["own"], cwd=d / "w", env=b.env(d, "own", **{k: v}), stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(["make", jobs_, "-O"], executable=b.path["own"], cwd=d / "w", env=b.env(d, "own"), stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         until = time.time() + 20
         while time.time() < until and not all((d / "w" / f).exists() for f in ready):
@@ -368,13 +368,14 @@ def signals(b):
         what = f"AT-18: {sent} {jobs_} {text!r}"
         need(p.returncode == -sent[0], f"{what} ended with {p.returncode}: {out!r}")
         need(took < limit + 1, f"{what} took {took:.1f} s")
-        need(not alive(mark.encode()), f"{what} left {alive(mark.encode())}")
+        leftovers = alive(d)
+        need(not leftovers, f"{what} left {leftovers}")
         files_left = " ".join(sorted(x.name for x in (d / "w").iterdir() if not x.name.startswith("ready.")))
         due = left if jobs_ != "-j1" else left.replace(" b c d", " c")
         need(files_left == due, f"{what} left the files {files_left!r} and not {due!r}: {out!r}")
         nothing_left(d, what)
 
-    todo = [(i, s, j) for i, s in enumerate(SIGNALS) for j in ("-j4", "-j1")]
+    todo = [(s, j) for s in SIGNALS for j in ("-j4", "-j1")]
     with ThreadPoolExecutor(len(todo)) as pool:
         list(pool.map(one, todo))
     return len(todo)

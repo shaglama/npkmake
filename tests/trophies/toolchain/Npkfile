@@ -1,0 +1,86 @@
+# Rung 6. Only the two C executables are goals. Following their tool
+# dependencies must bring in the whole compiler, assembler and linker.
+default ["sum", "embed"]
+
+let LIB := glob("nitpick/lib/*.npk")
+let RT := "build/npkrt.o"
+
+rule RT : ["nitpick/runtime/npkrt.ll"] {
+    run ["llvm/llc", "-O0", "-filetype=obj", "-relocation-model=static",
+         "nitpick/runtime/npkrt.ll", "-o", RT]
+}
+
+npk_binary "bin/npkld" {
+    entry = "npkld/src/npkld.npk"
+    compiler = "seed/npkc"
+    linker = "seed/npkld"
+    llc = "llvm/llc"
+    optimizer = "llvm/opt"
+    opt = "-O2"
+    runtime = RT
+    tools = LIB
+}
+
+npk_binary "bin/npkc" {
+    entry = "nitpick/src/npkc.npk"
+    compiler = "seed/npkc"
+    linker = "bin/npkld"
+    llc = "llvm/llc"
+    runtime = RT
+    tools = LIB
+}
+
+npk_binary "bin/npkasm" {
+    entry = "npkasm/src/npkasm.npk"
+    compiler = "bin/npkc"
+    linker = "bin/npkld"
+    llc = "llvm/llc"
+    runtime = RT
+    tools = LIB
+}
+
+npk_binary "bin/npkcee" {
+    entry = "npkcee/src/npkcee.npk"
+    compiler = "bin/npkc"
+    linker = "bin/npkld"
+    llc = "llvm/llc"
+    runtime = RT
+    tools = LIB
+}
+
+npk_binary "bin/npkcee_core" {
+    entry = "npkcee/src/npkcee_core.npk"
+    compiler = "bin/npkc"
+    linker = "bin/npkld"
+    llc = "llvm/llc"
+    runtime = RT
+    tools = LIB
+}
+
+# npkasm has no depfile option. Declare every %include and incbin input.
+rule "bias.bin" : ["bias.asm"] {
+    run ["bin/npkasm", "-f", "bin", "bias.asm", "-o", "bias.bin"]
+}
+rule "start.o" : ["start.asm", "exit.inc", "bias.bin"] {
+    run ["bin/npkasm", "-f", "elf64", "-g", "start.asm", "-o", "start.o"]
+}
+
+let CC := ["bin/npkcee", "-std=c23", "-ffreestanding", "-nostdinc", "-O2", "-c", "-MD", "-MP"]
+let HELPERS := ["bin/npkcee_core", "llvm/opt", "llvm/llc"]
+rule "sum.o" : ["sum.c"] {
+    tools = HELPERS
+    depfile = "sum.d"
+    run [CC, "-MF", "sum.d", "-MQ", "sum.o", "sum.c", "-o", "sum.o"]
+}
+rule "embed.o" : ["embed.c"] {
+    tools = HELPERS
+    depfile = "embed.d"
+    run [CC, "-MF", "embed.d", "-MQ", "embed.o", "embed.c", "-o", "embed.o"]
+}
+
+rule "sum" : ["start.o", "sum.o"] {
+    run ["bin/npkld", "-static", "-o", "sum", "start.o", "sum.o"]
+}
+rule "embed" : ["start.o", "embed.o"] {
+    run ["bin/npkld", "-static", "-o", "embed", "start.o", "embed.o"]
+}

@@ -397,7 +397,7 @@ pub struct:Build = {
     List<Task>:tasks;
     List<bool>:ran;             // for each rule: its recipe ran
     List<bool>:lost;            // it's given up, because what it needs failed
-    List<int64>:counts;         // how many it waits for; -1 when it isn't in the plan
+    List<int64>:counts;         // how many it waits for; -1 outside the plan, -2 on success
     List<int64>:first;          // the edges to those that wait for it
     List<Edge>:edges;           // slot 0 is none
     List<int64>:number;         // its place in the plan
@@ -525,6 +525,13 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
         drop log_report(@b.log, Diag.NoRule, string_concat(m, target), target);
         pass Begun.Failed;
     }
+    // A dry run cannot resolve a tool that would only just have been built.
+    if (b.how.just_print && (!prereq_ran)) {
+        for (int64:i in 0i64...(r.tools.count + r.steps.count)) {
+            int64:m = raw maker_in(@b.makers, raw tool_path(r, i));
+            if (m >= 0i64) { if (b.ran[m]) { prereq_ran = true; break; } }
+        }
+    }
     if (b.how.just_print && prereq_ran) {
         // its inputs aren't what they will be, so nothing more can be said
         bool:sure = (b.how.always || r.phony || phony_prereq);
@@ -586,8 +593,12 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
     if (store.pins.wanted) {
         for (int64:i in 0i64...tools.list.count) {
             string:t = raw t_copy(string_from_bytes(tools.list[i].path.ptr, tools.list[i].path.len));
-            // one that this build made is as good as what it was made from
-            if ((raw maker_in(@b.makers, raw p_clean(t))) >= 0i64) { continue; }
+            // A matching name alone (e.g. from PATH) doesn't mean that
+            // this build checked the rule and its own tools.
+            int64:m = raw maker_in(@b.makers, raw p_clean(t));
+            if (m >= 0i64) {
+                if ((b.counts[m] == -2i64) && (!f.rules[m].phony)) { continue; }
+            }
             string:fault = raw pin_fault(@store.pins, t, string_from_bytes(tools.list[i].digest.ptr, tools.list[i].digest.len));
             if (fault.len == 0i64) { continue; }
             drop log_report(@b.log, Diag.ToolNotPinned, string_concat(string_concat(fault, "; for "), target), target);
@@ -834,8 +845,7 @@ func:edge = NIL(Build->:b, int64:from, int64:to) never fails {
     pass NIL;
 };
 
-// Who waits for whom. A program that a rule makes is waited for as well if the
-// plan has it earlier: so it's there, as it is with one job at a time.
+// Who waits for whom, including tool edges added by the planner.
 func:link_up = NIL(Build->:b, BuildFile->:f, List<int64>:order, Store->:store) never fails {
     for (int64:k in 0i64...order.count) {
         int64:r = order[k];
@@ -847,19 +857,6 @@ func:link_up = NIL(Build->:b, BuildFile->:f, List<int64>:order, Store->:store) n
         for (int64:i in 0i64...f.rules[r].after.count) {
             int64:m = raw maker_in(@b.makers, raw l_view(f.rules[r].after, i));
             if (m >= 0i64) { drop edge(b, m, r); }
-        }
-        string:dir = raw t_copy(string_from_bytes(f.rules[r].cwd.ptr, f.rules[r].cwd.len));
-        for (int64:i in 0i64...f.rules[r].steps.count) {
-            if (f.rules[r].steps[i].shell) { continue; }
-            string:p = raw t_copy(raw l_view(f.rules[r].steps[i].argv, 0i64));
-            if (!(raw t_has_byte(p, 47u8))) { continue; }
-            if ((dir.len > 0i64) && (!(raw t_starts(p, "/")))) { p = string_concat(string_concat(dir, "/"), p); }
-            int64:m = raw maker_in(@b.makers, raw p_clean(p));
-            if (m >= 0i64) { if (b.number[m] >= 0i64) { drop edge(b, m, r); } }
-        }
-        for (int64:i in 0i64...f.rules[r].tools.count) {
-            int64:m = raw maker_in(@b.makers, raw l_view(f.rules[r].tools, i));
-            if (m >= 0i64) { if (b.number[m] >= 0i64) { drop edge(b, m, r); } }
         }
         b.number[r] = k;
     }
@@ -891,6 +888,7 @@ func:link_up = NIL(Build->:b, BuildFile->:f, List<int64>:order, Store->:store) n
 
 // Rule `r` is done with. Whoever waited for it alone may start, or is given up.
 func:ended = NIL(Build->:b, int64:r, bool:well) never fails {
+    if (well) { b.counts[r] = -2i64; }
     if (!well) {
         b.failed = true;
         if (!b.how.keep_going) { b.stop = true; }

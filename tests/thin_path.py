@@ -7,6 +7,7 @@ npkmake prints.
 """
 import fcntl
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -555,6 +556,54 @@ def changed_build_files(new):
     return n
 
 
+def generated_tools(new):
+    """A goal brings in its tools even when their rules appear later."""
+    c = new("generated_tools")
+    c.write("source", '#!/bin/sh\necho run >> ../jobs\ncat ../table > result\n', 0o755)
+    c.write("value", "one")
+    c.write("Npkfile", '''rule "sub/result" : [] { cwd = "sub" tools = ["table"] run ["./gen"] }
+rule "sub/gen" : ["source"] { run ["cp", "source", "sub/gen"] }
+rule "table" : ["value"] { run ["cp", "value", "table"] }
+''')
+    c.write("npkmake.tools", hashlib.sha256(c.read("/usr/bin/cp")).hexdigest() + "  /usr/bin/cp\n")
+    c.run(0, "--graph=json", jobs=[])
+    graph = json.loads(c.out)
+    names = {n["id"]: n["names"][0] for n in graph["nodes"]}
+    edges = sorted((names[e["from"]], names[e["to"]], e["kind"]) for e in graph["edges"])
+    c.want(edges == [("sub/gen", "source", "Normal"), ("sub/result", "sub/gen", "OrderOnly"),
+                     ("sub/result", "table", "OrderOnly"), ("table", "value", "Normal")], "incomplete tool graph")
+    c.run(0, "-n", jobs=[], says=["cp source sub/gen", "cp value table", "./gen   # if"])
+    c.run(1, "-q", jobs=[])
+    c.want(not c.there("sub/gen") and not c.there("table"), "dry run or query made a tool")
+    c.run(0, "--strict-tools", "-j4", "sub/result", jobs=["run"])
+    c.want(c.read("sub/result") == b"one", "tool read the wrong table")
+    c.run(0, "--strict-tools", jobs=[], says="nothing to do")
+    c.write("value", "two")
+    c.run(0, "-j4", "--explain", jobs=["run"], says="ToolChanged")
+    c.want(c.read("sub/result") == b"two", "stale table")
+    c.write("sub/gen", "#!/bin/sh\nexit 7\n", 0o755)
+    c.run(0, "--strict-tools", jobs=[], says="cp source sub/gen")
+    c.want(c.read("sub/gen") == c.read("source"), "damaged tool wasn't restored")
+    c.write("Npkfile", 'rule "a" : [] { run ["./b"] }\nrule "b" : [] { tools = ["a"] run ["true"] }\n')
+    c.run(2, "-j4", jobs=[], says="a -> b -> a")
+    # A bare name found in PATH can match an output outside the requested graph.
+    c.write("Npkfile", 'rule "a" : [] { run ["source"] }\nrule "source" : [] { run ["true"] }\n')
+    c.run(1, "--strict-tools", jobs=[], env={**ENV, "PATH": ".:/usr/bin"}, says="NPKMAKE-TOOL-001")
+    # A phony goal named after a script doesn't produce that script.
+    c.write("check", "#!/bin/sh\necho check >> jobs\n", 0o755)
+    c.write("Npkfile", 'rule "check" : [] @phony { run ["./check"] }\n')
+    c.run(0, jobs=["check"])
+    c.run(1, "--strict-tools", jobs=[], says="NPKMAKE-TOOL-001")
+    # Under -k the independent goal still runs, but an old executable
+    # must never be used when its producer fails.
+    c.write("Npkfile", '''rule "consumer" : [] { run ["./check"] }
+rule "check" : [] { run ["false"] }
+rule "other" : [] @phony { shell "echo other >> jobs" }
+''')
+    c.run(1, "-j4", "-k", "consumer", "other", jobs=["other"], says="consumer isn't built")
+    return 12
+
+
 def edge_cases(new):
     """Regressions: cwd=".", relative PATH with cwd, CRLF-only shell, absolute -f, RECIPE-006 in --explain-file."""
     c = new("edge_cases")
@@ -577,15 +626,14 @@ def edge_cases(new):
     c.write("w", '#!/bin/sh\ncat h > o\necho 2 > h\necho "o: h" > o.d\n', 0o755)
     c.write("Npkfile", 'rule "o" : ["in"] { depfile = "o.d" run ["./w"] }\n')
     c.run(0, "--explain-file=exp.json", says="NPKMAKE-RECIPE-006")
-    import json as _json
-    exp = _json.loads(c.read("exp.json").decode())
+    exp = json.loads(c.read("exp.json").decode())
     c.want(any(d["code"] == "NPKMAKE-RECIPE-006" and d["severity"] == "Warning" for d in exp["diagnostics"]),
            f"RECIPE-006 missing from explain-file: {exp['diagnostics']}")
 
 
 CASES = [reasons, old_times_put_back, named_tools, directories, build_file_elsewhere, several_outputs, failures_clean_up, finished_work_is_kept,
          order_and_stop, output_and_words, refusals, deep_graph, file_that_never_rests, state_bytes, state_damage, state_cant_be_written,
-         two_builds_at_once, killed_in_a_recipe, edge_cases, changed_build_files]
+         two_builds_at_once, killed_in_a_recipe, generated_tools, edge_cases, changed_build_files]
 
 
 def run_all(program, root):

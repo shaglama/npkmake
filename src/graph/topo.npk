@@ -90,28 +90,51 @@ func:cycle_text = string(BuildFile->:f, List<int64>:path, int64:again) never fai
     pass string_concat(s, raw first_out(f, again));
 };
 
+// The static tool names of a rule, relative to the build file. A bare
+// command depends on PATH at execution time. A shell can run anything.
+pub func:tool_path = string(Rule->:r, int64:i) never fails {
+    if (i < r.tools.count) { pass (raw t_copy(raw l_view(r.tools, i))); }
+    Step->:step = @r.steps[i - r.tools.count];
+    if (step.shell) { pass ""; }
+    string:p = raw l_view(step.argv, 0i64);
+    if (!(raw t_has_byte(p, 47u8))) { pass ""; }
+    if ((r.cwd.len > 0i64) && (!(raw t_starts(p, "/")))) {
+        pass (raw p_clean(string_concat(string_concat(string_from_bytes(r.cwd.ptr, r.cwd.len), "/"), p)));
+    }
+    pass (raw p_clean(p));
+};
+
+// Include producers in the walk itself, before looking at goals or checking
+// cycles. Ordering is enough here: the tool digest already counts in the key.
+func:tool_edges = NIL(BuildFile->:f, int64:at, Makers->:outputs) never fails {
+    Rule->:r = @f.rules[at];
+    for (int64:i in 0i64...(r.tools.count + r.steps.count)) {
+        string:p = raw tool_path(r, i);
+        if (p.len == 0i64) { continue; }
+        int64:producer = raw maker_in(outputs, p);
+        if (producer < 0i64) { continue; }
+        if (f.rules[producer].phony) { continue; }
+        if (((raw l_find(r.inputs, p)) < 0i64) && ((raw l_find(r.after, p)) < 0i64)) {
+            drop l_push(@r.after, p);
+        }
+    }
+    pass NIL;
+};
+
 pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
     int64:n = f.rules.count;
     List<int64>:colour = raw list_init::<int64>(n + 1i64);    // 0 not met, 1 on the stack, 2 done
     for (int64:i in 0i64...n) { drop list_push(@colour, 0i64); }
     Plan:p = Plan{ ok: true, diag: Diag.Cycle, msg: "", order: raw list_init::<int64>(n + 1i64), sources: 0i64 };
-    // which rule makes a name, for many rules at once
-    Pool:names = raw pool_init();
-    List<int64>:maker = raw list_init::<int64>(n + 1i64);
-    drop list_push(@maker, 0i64 - 1i64);
-    for (int64:i in 0i64...n) {
-        for (int64:k in 0i64...f.rules[i].outputs.count) {
-            StrId:s = raw pool_add(@names, raw l_view(f.rules[i].outputs, k));
-            while (maker.count <= s.i) decreases (s.i - maker.count) + 1i64 { drop list_push(@maker, i); }
-        }
-    }
-    int64:made = names.items.count;
+    Makers:outputs = raw makers_init(f);
+    for (int64:i in 0i64...n) { drop tool_edges(f, i, @outputs); }
+    int64:made = outputs.names.items.count;
     List<int64>:path = raw list_init::<int64>(16i64);         // the rules being walked, outermost first
     List<int64>:next = raw list_init::<int64>(16i64);         // the input to look at, one for each of those
     for (int64:g in 0i64...goals.count) {
-        StrId:gs = raw pool_find(@names, raw l_view(goals, g));
+        StrId:gs = raw pool_find(@outputs.names, raw l_view(goals, g));
         int64:root = 0i64 - 1i64;
-        if ((gs.i > 0i64) && (gs.i < made)) { root = maker[gs.i]; }
+        if ((gs.i > 0i64) && (gs.i < made)) { root = outputs.rule[gs.i]; }
         if (root < 0i64) {
             pass (raw plan_bad(Diag.NoRule, string_concat("no rule makes ", raw l_view(goals, g))));
         }
@@ -138,9 +161,9 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
             string:need = "";
             if (at < plain) { need = raw t_copy(raw l_view(f.rules[r].inputs, at)); }
             else { need = raw t_copy(raw l_view(f.rules[r].after, at - plain)); }
-            StrId:s = raw pool_add(@names, need);
+            StrId:s = raw pool_add(@outputs.names, need);
             if (s.i >= made) { continue; }      // a file that no rule makes
-            int64:m = maker[s.i];
+            int64:m = outputs.rule[s.i];
             if (colour[m] == 1i64) {
                 pass (raw plan_bad(Diag.Cycle, raw cycle_text(f, path, m)));
             }
@@ -151,7 +174,7 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
             }
         }
     }
-    p.sources = names.items.count - made;
+    p.sources = outputs.names.items.count - made;
     pass p;
 };
 

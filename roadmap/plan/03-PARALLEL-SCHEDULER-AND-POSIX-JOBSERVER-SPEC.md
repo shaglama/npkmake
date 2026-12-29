@@ -4,6 +4,7 @@
 
 A target may start when each normal and order-only prerequisite is **finished**: up to date, or its recipe ended well and its outputs were hashed. "Sorted" isn't enough: a correct order that starts a target while its prerequisite still runs is the fault to test for.
 
+- **Generated tools in an `Npkfile`.** Before walking the goals, look up each explicit `run` path (relative to `cwd`) and each declared tool (relative to the build file). If a non-phony rule produces it, add an order-only edge unless that input is already present. This brings the producer into cycle detection, reports, dry runs and scheduling. The digest remains in the tool key, so a rebuilt tool with unchanged bytes allows early cutoff. A bare program name or a shell command needs an explicit `tools` entry for this ordering.
 - **Counting.** Kahn's method with a count of unfinished prerequisites per node, without recursion. A finished node lowers the counts of the nodes that wait for it.
 - **Which ready target goes first.** In `gnu` mode: the order in which a depth-first walk over the prerequisites, left to right from the goals, would finish them. At `-j1` that's the order in which GNU Make runs them, and Makefiles that forgot a dependency lean on it. In `hash` mode with more than one job: the longest remaining path first, with each target's last time from its trace (1 ms when there's none), and ties by the same walk.
 - **Cycles.** A walk with three colours and its own stack finds one. In `hash` mode the build stops with exit 2 before any recipe: `NPKMAKE-DAG-001: circular dependency: a.o -> b.h -> a.o`. The path that's shown is a real cycle and starts with its first member in declaration order; it isn't claimed to be the shortest. In `gnu` mode the edge that closes the cycle is dropped with GNU's message `Circular b <- a dependency dropped.`, and the build goes on.
@@ -80,7 +81,7 @@ A solver run (doc 02 §5) is an ordinary node in the graph and takes a slot as a
 | 4 | Each job is waited for, its output is written, its outputs are dealt with as below, and its token goes back. |
 | 5 | State is committed (doc 02 §4), and `npkmake` puts the signal back to its default and sends it to itself, so that a shell sees the true cause. |
 
-A program that leaves its group (`setsid`) isn't caught, and nothing here claims so.
+In `hash` mode a shell can exit on Ctrl-C while a background child ignores the signal. During cancellation npkmake sends `SIGKILL` to any remaining members of the private group before reaping its leader. At that point the leader's PID still identifies the original group. Normal job completion leaves background processes alone. A program that leaves the group with `setsid` is outside this cleanup.
 
 **Which outputs are deleted** after a failed or stopped recipe: each declared output whose stamp differs from the one taken before the recipe began, unless it's phony, a directory or in `.PRECIOUS`. An output that the recipe didn't touch stays. `hash` mode always does this. `gnu` mode does as GNU Make: always after a signal, and after a plain failure only with `.DELETE_ON_ERROR`. Files that a recipe wrote without declaring them are left alone.
 

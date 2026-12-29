@@ -549,17 +549,17 @@ def table(new, name="table", flags=()):
     for _ in range(2):                            # a phony prerequisite: the target, each time
         n += 1
         run_phony(w, ["after"], flags)
-    return n + (0 if flags else a_new_name(new))
+    return n + a_new_name(new, flags)
 
 
-def a_new_name(new):
-    c = new("glob")
+def a_new_name(new, flags):
+    c = new("glob_j8" if flags else "glob")
     c.write("ld", LD, 0o755)
     c.write("a.x", "a")
     c.write("Npkfile", 'let L := glob("*.x")\nrule "all" : L { run ["./ld", "all"] + L }\n')
-    c.run(0, jobs=["all"])
+    c.run(0, *flags, jobs=["all"])
     c.write("b.x", "b")
-    c.run(0, "--explain", jobs=["all"], says="all: RecipeChanged")
+    c.run(0, *flags, "--explain", jobs=["all"], says="all: RecipeChanged")
     c.want(c.read("all") == b"ab", "the new file isn't in it")
     return 1
 

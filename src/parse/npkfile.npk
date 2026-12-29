@@ -537,20 +537,11 @@ func:sources_below = NIL(List<string>->:out, string:dir) never fails {
     pass NIL;
 };
 
-// `run [...]` from words with a line's end between them.
-func:run_of = Step(string:words) never fails {
+// Each path is one argument, even when it contains a newline.
+func:command = Step(string:program) never fails {
     Step:s = Step{ shell: false, argv: raw list_init::<string>(8i64) };
-    int64:from = 0i64;
-    for (int64:i in 0i64..words.len) {
-        bool:cut = (i == words.len);
-        if (!cut) { cut = (words.ptr[i] == 10u8); }
-        if (cut) { drop l_push(@s.argv, raw t_slice(words, from, i)); from = i + 1i64; }
-    }
+    drop l_push(@s.argv, program);
     pass s;
-};
-
-func:lines3 = string(string:a, string:b, string:c) never fails {
-    pass string_concat(string_concat(string_concat(a, "\n"), string_concat(b, "\n")), c);
 };
 
 // The compile, the object and the link, as the build reference of the pinned
@@ -567,8 +558,13 @@ func:binary_rules = NIL(BuildFile->:f, string:name, Binary->:b, int64:line) neve
     drop l_push(@link.outputs, name);
     drop l_push(@link.inputs, o);
     drop l_push(@link.inputs, runtime);
-    drop list_push(@link.steps, raw run_of(string_concat(raw lines3(string_from_bytes(b.linker.ptr, b.linker.len), "-static", "-o"),
-                                                         string_concat("\n", raw lines3(name, o, runtime)))));
+    Step:ld = raw command(string_from_bytes(b.linker.ptr, b.linker.len));
+    drop l_push(@ld.argv, "-static");
+    drop l_push(@ld.argv, "-o");
+    drop l_push(@ld.argv, name);
+    drop l_push(@ld.argv, o);
+    drop l_push(@ld.argv, runtime);
+    drop list_push(@link.steps, move(ld));
 
     Rule:object = raw rule_empty(line);
     drop l_push(@object.outputs, o);
@@ -576,13 +572,23 @@ func:binary_rules = NIL(BuildFile->:f, string:name, Binary->:b, int64:line) neve
     string:from = raw t_copy(ll);
     if (fast) {
         drop l_push(@object.outputs, better);
-        drop list_push(@object.steps, raw run_of(string_concat(raw lines3(string_from_bytes(b.optimizer.ptr, b.optimizer.len), "-O2", "-S"),
-                                                               string_concat("\n", raw lines3(ll, "-o", better)))));
+        Step:opt = raw command(string_from_bytes(b.optimizer.ptr, b.optimizer.len));
+        drop l_push(@opt.argv, "-O2");
+        drop l_push(@opt.argv, "-S");
+        drop l_push(@opt.argv, ll);
+        drop l_push(@opt.argv, "-o");
+        drop l_push(@opt.argv, better);
+        drop list_push(@object.steps, move(opt));
         from = raw t_copy(better);
     }
-    drop list_push(@object.steps, raw run_of(string_concat(
-        string_concat(raw lines3(string_from_bytes(b.llc.ptr, b.llc.len), string_from_bytes(b.opt.ptr, b.opt.len), "-filetype=obj"),
-                      "\n-relocation-model=static\n"), raw lines3(from, "-o", o))));
+    Step:llc = raw command(string_from_bytes(b.llc.ptr, b.llc.len));
+    drop l_push(@llc.argv, string_from_bytes(b.opt.ptr, b.opt.len));
+    drop l_push(@llc.argv, "-filetype=obj");
+    drop l_push(@llc.argv, "-relocation-model=static");
+    drop l_push(@llc.argv, from);
+    drop l_push(@llc.argv, "-o");
+    drop l_push(@llc.argv, o);
+    drop list_push(@object.steps, move(llc));
 
     Rule:compile = raw rule_empty(line);
     drop l_push(@compile.outputs, ll);
@@ -593,8 +599,11 @@ func:binary_rules = NIL(BuildFile->:f, string:name, Binary->:b, int64:line) neve
         if (raw is_directory((raw sx_stat(t)).stamp)) { drop sources_below(@compile.inputs, t); }
         drop l_push(@compile.tools, t);
     }
-    drop list_push(@compile.steps, raw run_of(string_concat(raw lines3(string_from_bytes(b.compiler.ptr, b.compiler.len), entry, "-o"),
-                                                            string_concat("\n", ll))));
+    Step:cc = raw command(string_from_bytes(b.compiler.ptr, b.compiler.len));
+    drop l_push(@cc.argv, entry);
+    drop l_push(@cc.argv, "-o");
+    drop l_push(@cc.argv, ll);
+    drop list_push(@compile.steps, move(cc));
     drop list_push(@f.rules, move(link));
     drop list_push(@f.rules, move(object));
     drop list_push(@f.rules, move(compile));
@@ -642,6 +651,8 @@ func:parse_binary = NIL(Lexer->:x, BuildFile->:f) never fails {
         }
     }
     drop want_mark(x, "}", "after the binary's attributes");
+    if (x.failed) { pass NIL; }
+    drop good_names(x, @b.tools, line, "the name of a tool");
     if (x.failed) { pass NIL; }
     if (b.entry.len == 0i64) { drop give_up(x, Diag.Syntax, line, "npk_binary needs an entry"); pass NIL; }
     if (b.runtime.len == 0i64) {

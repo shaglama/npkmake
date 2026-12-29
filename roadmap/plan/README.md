@@ -22,6 +22,8 @@ It can also keep the solver's answers for Nitpick programs, so that proving a pr
 
 ## 2. Status
 
-Version 0.1.0 covers Stages 0 to 4 and the large comparisons, faults, damaged input and rungs 1, 3 and 4 of Stage 5 (doc 05 §1), plus `-p`, `-f -`, and `--hash` mode for Makefiles. `AT-10` tests files written by GCC, Clang and `npkcee` at `4da0a2f` (verified live through `f49e781`). Only `npkasm` depfiles remain for `AT-10`. Live integration with `npkld` (Stage 5, `8a7d4bb`) is verified in `tests/trophies/npkld.py` (bit-for-bit two-generation `npkmake` self-build, early cutoff, `--strict-tools`, and `npkcee --ld-path=npkld`). Rung 5 (`AT-14`) waits for `npkg` to use the solver cache. Full Rung 6 waits for `npkasm`.
+The 0.1.0 milestones are complete, along with `-p`, `-f -`, Makefile `--hash` mode and Rung 6. The [four-tool build](../../tests/trophies/toolchain.py) uses pinned sources and audits program launches. The separate [npkld check](../../tests/trophies/npkld.py) compares two generations of npkmake and checks early cutoff and tool pins.
+
+`AT-10` covers depfiles from GCC, Clang and npkcee. npkasm at `d15e986` still lacks depfile output. [Use explicit assembly inputs](../../README.md#assembly-with-npkasm) in the meantime. Rung 5 (`AT-14`) requires npkg to generate proof manifests outside the Nitpick tree and query the solver cache. The `AT-13` model still needs an independent implementation.
 
 The pinned GNU Make 4.4.1 decides the comparisons. The earlier plan used GNU Make 4.3, GCC 13.3 and Clang 18.1.3 on Ubuntu 24.04, with the GNU Make manual for the FIFO, `.WAIT`, `let` and `intcmp` in 4.4. The descriptions of Nitpick's library come from its source. The gates specify what Z3 and NIKOS must check. Doc 05 records what they checked.

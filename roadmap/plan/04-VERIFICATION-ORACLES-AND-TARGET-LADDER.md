@@ -71,7 +71,7 @@ After each: no job left running, no half-made output that a next run would take,
 
 Five rungs, numbered 1 and 3 to 6. Number 2 was *noom*, which has no public commit to pin; it's out until there is one, and the others keep their numbers.
 
-Each rung stands by itself, with its own inputs pinned by commit or SHA-256 in `tests/corpus/pins.toml`. `tests/corpus/fetch.sh` gets them once into a directory that isn't part of the repository, since each project has its own license, and the run after that needs no network. For each project the file says which target is built, with which command, and which of the project's own tests must pass.
+Each rung stands by itself. `tests/corpus/fetch.sh` fetches the [seven projects and their test inputs](../../tests/corpus/pins.toml). Use `tests/corpus/fetch.sh --toolchain` for the [Rung 6 sources](../../tests/corpus/toolchain.toml). Both commands populate the ignored `tests/corpus/cache/` directory. [Tool versions and the Nitpick commit](../../tests/tools.toml) are pinned separately. Once the inputs and build tools are ready, the tests run offline.
 
 | Rung | Target | What Must Pass |
 | :---: | :--- | :--- |
@@ -81,4 +81,10 @@ Each rung stands by itself, with its own inputs pinned by commit or SHA-256 in `
 | **Rung 5** | **Programs with proved checks left out** | `npkasm` and `npkld` outside Nitpick's tree, with a manifest that `npkg` wrote and answers from the cache. A changed source leaves out fewer checks until it's proved again, and never a wrong one. Waits for `npkg` (doc 02 §5.2). |
 | **Rung 6** | **The four tools** | `npkmake` with `npkc`, `npkcee`, `npkasm` and `npkld` builds the four tools and a list of C programs. |
 
-**Rung 6 in full.** Allowed to run during the build: those four, `npkmake`, `/bin/sh`, and LLVM's `opt` and `llc`, since `npkc` writes LLVM's text form. Not allowed: `make`, `nasm`, `gcc`, `clang`, `as`, `ld`, `ld.lld`. A list of every program started, from the jobs' record and from `PATH` with only the allowed names in it, is the evidence. The first `npkc` and `npkmake` are the pinned ones, built the ordinary way, and are named as such. The rung is a goal for after 0.1.0, because it needs the other three finished.
+**Rung 6 in full.** Run [the four-tool check](../../README.md#build-the-four-nitpick-tools) separately. The test extracts `src/` at each pinned commit. It uses the repository's pinned Nitpick compiler and runtime sources, the npkmake under test, and a seed npkld prepared by the ordinary builder with `ld.lld`. It prints the bootstrap executable digests.
+
+The [Npkfile](../../tests/trophies/toolchain/Npkfile) requests only `sum` and `embed`. Its generated tool dependencies bring in all four tools. The seed linker links npkld. The new linker links npkc, npkasm, the npkcee driver and core, and both programs. The new compiler builds npkasm and both parts of npkcee. The new assembler produces the binary blob and the ELF64 entry point that reads it.
+
+During the build, only LLVM's `opt` and `llc` are on `PATH`. The test requires `--strict-tools` and checks both the recipe trace and the process tree with `strace`, including the driver's children. It permits the named tools, seeds, LLVM pair and npkmake itself, including launcher re-execution via `/proc/self/exe`. Any other program, including `make`, `nasm`, `gcc`, `clang`, `as`, `ld` or `ld.lld`, fails the check.
+
+Each build must run exactly the expected recipes and both applications must return the expected values. Changing the blob rebuilds both programs. Editing only a comment in a `%include` stops at assembly. A header or embedded file edit rebuilds just its C object and executable. An idle build launches no tool.

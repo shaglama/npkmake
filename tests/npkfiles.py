@@ -105,6 +105,10 @@ GOOD = [
     ("", [], []),
     ("# only a comment", [], []),
     # npk_binary
+    (r'npk_binary "b\nh" { entry = "s/a\nb.npk" compiler = "bin/c\nc" runtime = "r\nt.o" }',
+     [rule("b\nh", ["b\nh.o", "r\nt.o"], run("ld.lld", "-static", "-o", "b\nh", "b\nh.o", "r\nt.o")),
+      rule("b\nh.o", ["b\nh.ll"], run("llc", "-O0", "-filetype=obj", "-relocation-model=static", "b\nh.ll", "-o", "b\nh.o")),
+      rule("b\nh.ll", ["s/a\nb.npk"], run("bin/c\nc", "s/a\nb.npk", "-o", "b\nh.ll"))], []),
     ('npk_binary "b/h" { entry = "src/a.npk" compiler = "t/npkc" }',
      [rule("b/h", ["b/h.o", "t/npkrt.o"], run("ld.lld", "-static", "-o", "b/h", "b/h.o", "t/npkrt.o")),
       rule("b/h.o", ["b/h.ll"], run("llc", "-O0", "-filetype=obj", "-relocation-model=static", "b/h.ll", "-o", "b/h.o")),
@@ -174,6 +178,7 @@ BAD = [
     ('rule "a" :\n' + "[" * 101 + "]" * 101 + ' { }', "PARSE-001", 2, "more than 100 deep"),
     ('rule "a" :\n' + "[" * 100000, "PARSE-001", 2, "more than 100 deep"),
     ('npk_binary "h" {\n entry = "e"\n elide = true }', "PARSE-002", 3, "a manifest"),
+    ('npk_binary "h" { entry = "e" compiler = "t/c" tools = ["."] }', "PARSE-001", 1, "the name of a tool is empty"),
     ('npk_binary "h" { speed = "x" }', "PARSE-001", 1, "no attribute speed"),
     ('npk_binary "/h" { entry = "e" compiler = "t/c" }', "PARSE-001", 1, "below the Npkfile"),
     ('npk_binary "h" { entry = "e" entry = "f" }', "PARSE-001", 1, "a second entry"),

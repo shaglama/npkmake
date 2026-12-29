@@ -247,7 +247,7 @@ FAULTS = [
     ("cache/pin_check", "if (raw t_eq(string_from_bytes(p.digests[n.i].ptr, p.digests[n.i].len), digest)) { pass \"\"; }", "pass \"\";"),
     ("cache/pin_check", "if (n.i < p.digests.count) { pass string_concat(\"a second line for \", name); }", ""),
     ("cache/pin_check", "if ((hi < 0i64) || (lo < 0i64)) { pass \"\"; }", ""),
-    ("sched/scheduler", "if ((raw maker_in(@b.makers, raw p_clean(t))) >= 0i64) { continue; }", ""),
+    ("sched/scheduler", "if ((b.counts[m] == -2i64) && (!f.rules[m].phony)) { continue; }", ""),
     ("sched/scheduler", "if (fault.len == 0i64) { continue; }", "continue;"),
     ("npkmake", "if (store.pins.msg.len > 0i64) {", "if (false) {"),
     ("cache/proof", "    drop put(@b, solver);\n", ""),
@@ -272,7 +272,7 @@ FAULTS = [
     # several jobs at once: who may start, and when
     ("contracts/dag_spec", "if (left > 0i64) { now = left - 1i64; }", ""),
     ("sched/scheduler", "raw l_view(f.rules[r].after, i));\n            if (m >= 0i64) { drop edge(b, m, r); }", "raw l_view(f.rules[r].after, i));"),
-    ("sched/scheduler", "int64:m = raw maker_in(@b.makers, raw p_clean(p));\n            if (m >= 0i64)", "int64:m = raw maker_in(@b.makers, raw p_clean(p));\n            if (false)"),
+    ("graph/topo", "drop tool_edges(f, i, @outputs);", ""),
     ("sched/scheduler", "b.rank[r] = 0i64 - (far + own);", "b.rank[r] = 0i64;"),
     ("sched/scheduler", "if (b.lost[w]) { drop list_push(@todo, w); } else {", "if (false) { } else {"),
     ("sched/scheduler", "if (b.how.question) { b.due = true; b.stop = true; pass Begun.Printed; }", ""),
@@ -353,6 +353,7 @@ FAULTS = [
     ("sched/make_run", "        if (r.hash) {\n            drop hash_remove_changed(v, r, @r.works[h].hash_was);", "        if (r.hash) {"),
     ("driver/make_main", "if (o.print_data && (o.graph.len == 0i64)) {", "if (false) {"),
     ("parse/remake", "if (more.print_data) { o.print_data = true; }", ""),
+    ("sched/crew", "if (c.groups && (c.signal != 0i64)) { drop job_signal(@c.hands[w].job, 9i64); }", ""),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
