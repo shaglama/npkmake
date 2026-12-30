@@ -78,7 +78,7 @@ CASES = [
     (["-j3"], "all: a b ; @echo all\na: ; -@false\n\t@echo a2\nb: ; @sleep .2; echo b\n", {}),
     (["-j2", "-k"], "all: a nope b ; @echo all\n" + r("a", .1) + r("b", .25), {}),
     (["-j3"], "all: a b c ; @echo all\na: ; @sleep .2; echo a\nb: ; $(error boo)\nc: ; @echo c\n", {}),
-    (["-j3"], "all: s t ; @echo all\ns: ; @$(MAKE) -f sub x y\n" + r("t", .5), {"sub": "x: ; @sleep .1; false\n" + r("y", .25)}),
+    (["-j3"], "all: s t ; @echo all\ns: ; @sleep .05; $(MAKE) -f sub x y\n" + r("t", .5), {"sub": "x: ; @sleep .1; false\n" + r("y", .25)}),
     # Makefiles that rules make
     (["-j3"], "include m1 m2\nall: ; @echo $(A)$(B)\nm1: ; @sleep .1; echo A=1 > $@; echo $@\nm2: ; @sleep .25; echo B=2 > $@; echo $@\n", {}),
     (["-j3"], "-include m1 m2\nall: ; @echo $(A)$(B)\nm1: ; @sleep .1; false\nm2: ; @sleep .25; echo B=2 > $@; echo $@\n", {}),
