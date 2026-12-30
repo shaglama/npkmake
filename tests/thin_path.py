@@ -70,6 +70,7 @@ class Case:
         p.write_bytes(text if isinstance(text, bytes) else text.encode())
         if mode:
             p.chmod(mode)
+        if p.stat().st_mode & 0o111:
             nobody_writes(p)
 
     def read(self, path):

@@ -1289,8 +1289,11 @@ func:go_on = NIL(Vars->:v, Run->:r, Frame:was, bool:due, bool:open) never fails 
             f.entry = next;
             f.colon_idx = f.colon_idx + 1i64;
             f.second = false;
-            // a time that the file had counts for all rules; one that it didn't have, until a rule made it
-            if (f.age == Age.Missing) { f.age = r.g.nodes[n].age; f.sec = r.g.nodes[n].sec; f.nsec = r.g.nodes[n].nsec; }
+            // The time that the file had before the first rule counts for all of them, and one
+            // that wasn't there is due for each. Of an included Makefile that wasn't there
+            // GNU Make knows it for the first rule alone, and looks again for the others.
+            bool:read_in = (r.goals[f.goal].makefile && (r.goals[f.goal].node == n));
+            if (read_in && (f.age == Age.Missing)) { f.age = r.g.nodes[n].age; f.sec = r.g.nodes[n].sec; f.nsec = r.g.nodes[n].nsec; }
             drop load_needs(v, r, @f);
             if (open) { r.open[r.open.count - 1i64] = f; } else { drop put_to_sleep(r, f, f.lo); }
             pass NIL;

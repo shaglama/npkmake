@@ -175,7 +175,7 @@ FAULTS = [
     ("sched/make_run", "if (r.g.nodes[o].age == Age.Missing) { f.age = Age.Missing; pass NIL; }", ""),
     ("sched/make_run", "if (r.just_print && (!r.in_earnest)) { r.g.nodes[n].age = Age.Newest; }", "if (false) { }"),
     ("sched/make_run", "if (was_missing && r.g.nodes[n].passing && (!r.touch) &&", "if (r.g.nodes[n].passing && (!r.touch) &&"),
-    ("sched/make_run", "if (f.age == Age.Missing) { f.age = r.g.nodes[n].age;", "if (true) { f.age = r.g.nodes[n].age;"),
+    ("sched/make_run", "            f.second = false;\n", "            f.second = false; f.age = r.g.nodes[n].age; f.sec = r.g.nodes[n].sec; f.nsec = r.g.nodes[n].nsec;\n"),
     ("sched/make_run", "if (r.open[up].walk == f.walk) { r.open[up].failed = true; }", ""),
     ("sched/make_run", "if (r.g.nodes[up].has_vars) { r.g.nodes[n].scope = up; }", "if (false) { }"),
     ("graph/instantiate", "drop push_vars(v, g, up[i], true);", "drop push_vars(v, g, up[i], false);"),
@@ -377,6 +377,7 @@ FAULTS = [
     ("cache/state", "drop list_insert(@s.order, p.at, s.recs.count);", "drop list_push(@s.order, s.recs.count);"),
     ("base/text", "        if (!in_one) { k = two[i]; }", ""),
     ("base/text", "    if (sorted) { pass NIL; }", "    if (sorted || (n < 3i64)) { pass NIL; }"),
+    ("sched/make_run", "if (read_in && (f.age == Age.Missing)) {", "if (f.age == Age.Missing) {"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check

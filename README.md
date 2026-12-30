@@ -27,7 +27,7 @@ tests/corpus/fetch.sh                             # gets the seven projects that
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 1 MB
 tests/run.py                                      # standard suite at -O0 and -O2, plus project builds
-tests/planted.py                                  # separate mutation suite, 341 planted faults
+tests/planted.py                                  # separate mutation suite, 342 planted faults
 ```
 
 `tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.
@@ -267,7 +267,7 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
 | `AT-09` | 328 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
 | `AT-10` | 20 depfiles from GCC 13.3, Clang 18.1.3 and npkcee `4da0a2f`, covering 30 awkward header names and C23 `#embed`. The `Npkfile` reader checks the names or expected errors. The Makefile reader is compared with GNU Make. There are also 36 handwritten cases and three file errors. |
-| `AT-11` | 569 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. Plus 59 checks of `-f -`, `-p` and `--hash` mode, the seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
+| `AT-11` | 572 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. Plus 59 checks of `-f -`, `-p` and `--hash` mode, the seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
 | `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls, and each of them failing for want of room on the disk; wrong and misleading depfiles. |
 | `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. Then 300 random Makefiles with `--hash` through 5 rounds of edits each: every file has to be as a build from nothing makes it, and the next build has nothing to do. |
 | `AT-15` | The job server, made and taken over, as a FIFO and as a pipe, with odd tokens and lost ones, and `-l`. 87 builds from Makefiles with several jobs, compared with GNU Make 4.4.1, and 600 random ones that must end as with one job. How many jobs run at once is counted by the jobs. |
