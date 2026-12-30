@@ -57,12 +57,14 @@ npk_binary "bin/npkcee_core" {
     tools = LIB
 }
 
-# npkasm has no depfile option. Declare every %include and incbin input.
 rule "bias.bin" : ["bias.asm"] {
     run ["bin/npkasm", "-f", "bin", "bias.asm", "-o", "bias.bin"]
 }
-rule "start.o" : ["start.asm", "exit.inc", "bias.bin"] {
-    run ["bin/npkasm", "-f", "elf64", "-g", "start.asm", "-o", "start.o"]
+# The depfile names exit.inc and bias.bin. The second is made here, so it has to come first.
+rule "start.o" : ["start.asm"] {
+    order_only = ["bias.bin"]
+    depfile = "start.d"
+    run ["bin/npkasm", "-f", "elf64", "-g", "-MD", "-MP", "-MF", "start.d", "-MQ", "start.o", "start.asm", "-o", "start.o"]
 }
 
 let CC := ["bin/npkcee", "-std=c23", "-ffreestanding", "-nostdinc", "-O2", "-c", "-MD", "-MP"]
