@@ -168,7 +168,7 @@ FAULTS = [
     ("sched/make_run", "if (r.g.nodes[c].middle && (!f.second)) { force = false; }", ""),
     ("sched/make_run", "pass (!(r.g.nodes[c].middle && (r.g.nodes[c].stage == Stage.New)));", "pass true;"),
     ("sched/make_run", "if ((r.needs[i].node == 0i64) || r.needs[i].after) { continue; }\n        due =", "if (r.needs[i].node == 0i64) { continue; }\n        due ="),
-    ("sched/make_run", "if (due && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }", ""),
+    ("sched/make_run", "if (due) { if (raw go_between(r, top)) { pass NIL; } }", ""),
     ("sched/make_run", "bool:due = (gone || (twice && (f.lo == f.hi)) ||", "bool:due = (gone ||"),
     ("sched/make_run", "|| r.g.nodes[n].phony);\n    bool:due", ");\n    bool:due"),
     ("sched/make_run", "if (raw was_cut(r, n, c)) { continue; }\n        drop list_push(@r.needs, Need{ node: c, after: so.after[i]", "drop list_push(@r.needs, Need{ node: c, after: so.after[i]"),
@@ -361,6 +361,15 @@ FAULTS = [
     ("driver/make_main", "if (o.print_data && (o.graph.len == 0i64)) {", "if (false) {"),
     ("parse/remake", "if (more.print_data) { o.print_data = true; }", ""),
     ("sched/crew", "if (c.groups && (c.signal != 0i64)) { drop job_signal(@c.hands[w].job, 9i64); }", ""),
+    ("sched/make_run", "    if (due) { if (raw go_between(r, top)) { pass NIL; } }", "    if (due && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }"),
+    ("sched/make_run", "    drop push_autos(v, r, @f, true);", "    drop push_autos(v, r, @f, f.age == Age.Missing);"),
+    ("sched/make_run", 'discard(raw v_push(v, "@", lead));', ""),
+    ("sched/make_run", "        if (want) { if (raw go_between(r, top)) { pass NIL; } }", ""),
+    ("sched/make_run", "if (kept.len == 0i64) { need_middle = true; continue; }", "need_middle = true; continue;"),
+    ("sched/make_run", "if (!(raw must_run(raw decide(seen)))) { drop keep_digest(r, n, held); }", "drop keep_digest(r, n, held);"),
+    ("sched/make_run", "        drop graph_forget(@r.g);", ""),
+    ("sched/make_run", "    if (run_it) { if (raw go_between(r, top)) { pass NIL; } }", ""),
+    ("sched/make_run", "(dirs == HashDirs.ByNames)", "(dirs != HashDirs.Refused)"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -383,11 +392,12 @@ JOBS = [("tests/drive/jobs_.npk", "jobs", "import jobs; jobs.run_all(program, wo
 MAKEJOBS = [("src/npkmake.npk", "npkmake", "import makejobs; got = makejobs.run_all(program, gnu, work / 'j'); assert not got[0][1], got[0][1][0]")]
 NPKJOBS = [("src/npkmake.npk", "npkmake", "import npkjobs; npkjobs.run_all(program, gnu, work / 'n')")]
 REPORTS = [("src/npkmake.npk", "npkmake", "import os, reports; reports.run_all(program, work / 'r', os.environ['JSONSCHEMA'], 10)")]
+MAKE_HASH = [("src/npkmake.npk", "npkmake", "import makeruns as m, hashmakes as h; bad = m.hash_and_p(program, work / 'hpm')[1] + h.run_all(program, work / 'hm', 80)[1]; assert not bad, bad[0]")]
 CHECKS = {"sched/crew": JOBS + NPKJOBS + MAKEJOBS, "sched/jobserver": JOBS + NPKJOBS + MAKEJOBS, "sched/output_sync": JOBS + NPKJOBS + MAKEJOBS, "sched/cleanup_pgid": JOBS + NPKJOBS + MAKEJOBS,
           "sched/loadavg": JOBS, "driver/make_jobs": NPKJOBS + MAKEJOBS, "report": REPORTS,
           "cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:], "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3] + NPKJOBS, "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES + REPORTS,
           "parse/depfile": PARSE + HASHES, "contracts/dag_spec": THIN + HASHES, "graph/topo": THIN + PARSE[2:3] + HASHES,
-          "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": RUNS + MAKEJOBS + REPORTS, "driver/make_main": RUNS + REPORTS, "parse/remake": PARSE + RUNS + MAKEJOBS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
+          "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": MAKE_HASH + RUNS + MAKEJOBS + REPORTS, "driver/make_main": RUNS + REPORTS, "parse/remake": PARSE + RUNS + MAKEJOBS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 
 
 def try_one(i):

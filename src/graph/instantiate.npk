@@ -196,6 +196,18 @@ pub func:graph_init = Graph(Vars->:v) never fails {
     pass g;
 };
 
+// What was found out about the files is forgotten, and what the Makefile says of
+// them stays.
+pub func:graph_forget = NIL(Graph->:g) never fails {
+    g.nodes = raw list_init::<Node>(64i64);
+    drop list_push(@g.nodes, raw node_new(raw str_none(), 0i64));
+    g.of_name = raw list_init::<int64>(64i64);
+    g.found = raw list_init::<Needs>(2i64);
+    drop list_push(@g.found, raw needs_none());
+    g.marks = 0i64;
+    pass NIL;
+};
+
 func:node_new = Node(StrId:name, int64:target) never fails {
     pass Node{ name: name, path: name, target: target, stage: Stage.New, age: Age.Unknown, sec: 0i64, nsec: 0i64, phony: false, searched: false,
                recipe: 0i64, pattern: 0i64 - 1i64, stem: raw str_none(), dir: 0i64, found: 0i64, middle: false, passing: false, scope: 0i64, has_vars: false, mark: 0i64,

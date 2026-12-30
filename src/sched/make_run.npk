@@ -149,6 +149,7 @@ pub struct:Run = {
     bool:usage_err;            // exit 2 in `--hash` mode (cycle)
     Store:store;
     List<bool>:hash_ran;       // by node id: recipe ran in this build
+    List<string>:hash_kept;    // by node id: for a file between that's gone, the digest that it would have, or ""
 };
 
 func:hash_files_none = HashFiles() never fails {
@@ -179,7 +180,7 @@ pub func:run_init = Run(Vars->:v, string:program) never fails {
               goals: raw list_init::<Goal>(4i64), next_goal: 0i64, goal: 0i64, news: false, one: true, crew: raw crew_init(), works: raw list_init::<Work>(2i64), hand: 0i64 - 1i64, loose: raw sink_init(),
               sleepers: raw list_init::<Sleeper>(4i64), asleep: 0i64, opened: 0i64, waits: raw list_init::<Wait>(4i64), ready: raw queue_init(), walks: 0i64, woken: 0i64 - 1i64,
               told_waiting: false, told_fault: false, explain: false, log: raw log_init(),
-              hash: false, usage_err: false, store: move(empty_store), hash_ran: raw list_init::<bool>(16i64) };
+              hash: false, usage_err: false, store: move(empty_store), hash_ran: raw list_init::<bool>(16i64), hash_kept: raw list_init::<string>(16i64) };
     drop first_slots(@r);
     pass r;
 };
@@ -211,6 +212,7 @@ pub func:run_again = NIL(Vars->:v, Run->:r, string:program) never fails {
     r.quiet = false; r.just_print = false; r.question = false; r.touch = false; r.keep_going = false; r.ignore = false; r.always = false;
     r.usage_err = false;
     r.hash_ran = raw list_init::<bool>(16i64);
+    r.hash_kept = raw list_init::<string>(16i64);
     pass NIL;
 };
 
@@ -1020,6 +1022,9 @@ func:changed = bool(Node->:was, Node->:now) never fails {
 };
 
 // Goes round once more when files between are missing: now they're needed after all.
+// With several jobs one of them may have waited for something else in the first
+// round, and be found missing only after the second: so there may be a third. A
+// file that's asked for in earnest is made or fails, so the rounds end.
 func:go_between = bool(Run->:r, int64:top) never fails {
     Frame:f = r.open[top];
     r.open[top].second = true;
@@ -1073,7 +1078,7 @@ func:finish = NIL(Vars->:v, Run->:r) never fails {
             if (r.g.nodes[because].phony) { why = RebuildReason.PhonyPrerequisite; }
         }
     }
-    if (due && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }
+    if (due) { if (raw go_between(r, top)) { pass NIL; } }
     if (recipe != 0i64) {
         if (!due) { why = RebuildReason.UpToDate; }
         drop decided(v, r, n, why, because);
@@ -1180,7 +1185,7 @@ func:end_work = NIL(Vars->:v, Run->:r, int64:h, bool:well) never fails {
     for (int64:i in 0i64...r.works[h].others.count) { drop list_push(@others, r.works[h].others[i]); }
     drop note_end(r, h, well);
     if (r.hash && well && (!(r.just_print || r.question || r.touch)) && (!r.g.nodes[n].phony)) {
-        HashFiles:made = raw hash_digest_all(@r.store.stamps, r.works[h].hash_outputs, false);
+        HashFiles:made = raw hash_digest_all(@r.store.stamps, r.works[h].hash_outputs, HashDirs.There);
         if (!made.all_there) {
             string:target = raw t_copy(string_from_bytes(r.works[h].name.ptr, r.works[h].name.len));
             if (made.why == HashState.Missing) {
@@ -1640,12 +1645,30 @@ func:hash_copy_digests = List<PathDigest>(List<PathDigest>:l) never fails {
     pass out;
 };
 
-func:hash_digest_all = HashFiles(Stamps->:known, List<string>:paths, bool:allow_dir) never fails {
+// A file between that isn't there needn't be made again when it would be what it
+// was: its digest is known from its own record.
+func:keep_digest = NIL(Run->:r, int64:n, string:digest) never fails {
+    while (r.hash_kept.count <= n) decreases (n - r.hash_kept.count) + 1i64 { drop l_push(@r.hash_kept, ""); }
+    r.hash_kept[n] = raw t_copy(digest);
+    pass NIL;
+};
+
+func:kept_digest = string(Run->:r, int64:n) never fails {
+    if (n >= r.hash_kept.count) { pass ""; }
+    pass (raw t_copy(raw l_view(r.hash_kept, n)));
+};
+
+// What a directory counts by: a prerequisite by its names, and a target by being there.
+#[derive(Copy)]
+enum:HashDirs = { Refused; ByNames; There; };
+
+func:hash_digest_all = HashFiles(Stamps->:known, List<string>:paths, HashDirs:dirs) never fails {
     HashFiles:f = HashFiles{ ok: true, all_there: true, list: raw list_init::<PathDigest>(paths.count + 1i64),
                              stamps: raw list_init::<StatStamp>(paths.count + 1i64), bad: "", why: HashState.Done };
     for (int64:i in 0i64...paths.count) {
         FileDigest:d = raw digest_by_stamp(known, raw l_view(paths, i));
-        if ((d.state == HashState.Directory) && allow_dir) { d = raw names_digest(raw l_view(paths, i)); }
+        if ((d.state == HashState.Directory) && (dirs == HashDirs.ByNames)) { d = raw names_digest(raw l_view(paths, i)); }
+        if ((d.state == HashState.Directory) && (dirs == HashDirs.There)) { d = FileDigest{ state: HashState.Done, digest: raw digest_of("directory"), stamp: raw stamp_none() }; }
         if (d.state != HashState.Done) {
             f.all_there = false;
             if (f.bad.len == 0i64) { f.bad = raw t_copy(raw l_view(paths, i)); f.why = d.state; }
@@ -1707,7 +1730,7 @@ func:hash_tools_of = HashFiles(Run->:r, Work->:w) never fails {
         string:q = raw find_program(first, path);
         if ((q.len > 0i64) && ((raw l_find(found, q)) < 0i64)) { drop l_push(@found, q); }
     }
-    pass (raw hash_digest_all(@r.store.stamps, found, false));
+    pass (raw hash_digest_all(@r.store.stamps, found, HashDirs.Refused));
 };
 
 func:hash_env_for_key = List<string>(List<string>:env) never fails {
@@ -1837,6 +1860,15 @@ pub func:hash_check_cycles = bool(Vars->:v, Run->:r, List<string>:goals) never f
             drop list_push(@trail, CycleFrame{ node: c, deps: move(cdeps), at: 0i64 });
         }
     }
+    // A recipe may still write a file that nobody makes by name, and the search
+    // for a rule has to see it then. So nothing is kept of this look ahead.
+    for (int64:n in 1i64...r.g.nodes.count) {
+        if ((r.g.nodes[n].recipe != 0i64) || (r.g.nodes[n].age != Age.Missing) || r.g.nodes[n].phony) { continue; }
+        int64:t = r.g.nodes[n].target;
+        if (t != 0i64) { if (v.mk.targets[t].is_target) { continue; } }
+        drop graph_forget(@r.g);
+        break;
+    }
     pass true;
 };
 
@@ -1903,7 +1935,15 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
     bool:twice = false;
     if (f.entry != 0i64) { twice = v.mk.targets[f.entry].twice; if (twice && (r.g.nodes[n].pattern < 0i64)) { recipe = v.mk.targets[f.entry].recipe; } }
     bool:idle = (r.g.nodes[n].middle && (r.g.nodes[n].age == Age.Missing) && (!f.force));
-    if ((recipe == 0i64) || idle) {
+    if (recipe == 0i64) {
+        // it only stands for what it needs, so the files between are needed when it is
+        bool:want = ((!idle) && ((f.age == Age.Missing) || r.g.nodes[n].phony || r.always));
+        for (int64:i in f.lo...f.hi) {
+            int64:c = r.needs[i].node;
+            if (idle || want || (c == 0i64)) { continue; }
+            if ((r.g.nodes[c].stage == Stage.New) && (r.g.nodes[c].age == Age.Missing)) { want = ((raw kept_digest(r, c)).len == 0i64); }
+        }
+        if (want) { if (raw go_between(r, top)) { pass NIL; } }
         drop go_on(v, r, f, false, true);
         pass NIL;
     }
@@ -1913,6 +1953,8 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
     bool:prereq_ran = false;
     bool:need_middle = false;
     List<string>:in_paths = raw list_init::<string>(8i64);
+    List<PathDigest>:in_kept = raw list_init::<PathDigest>(1i64);      // of files between that aren't there
+    List<int64>:in_places = raw list_init::<int64>(1i64);              // where these stand among the others
     r.g.marks = r.g.marks + 1i64;
     for (int64:i in f.lo...f.hi) {
         int64:c = r.needs[i].node;
@@ -1922,7 +1964,10 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         if (raw did_hash_run(r, c)) { prereq_ran = true; }
         if (r.g.nodes[c].phony) { phony_prereq = true; continue; }
         if (r.g.nodes[c].middle && (r.g.nodes[c].stage == Stage.New) && (r.g.nodes[c].age == Age.Missing)) {
-            need_middle = true;
+            string:kept = raw kept_digest(r, c);
+            if (kept.len == 0i64) { need_middle = true; continue; }
+            drop list_push(@in_places, in_paths.count + in_kept.count);
+            drop list_push(@in_kept, PathDigest{ path: raw t_copy(raw node_path(v, @r.g, c)), digest: move(kept) });
             continue;
         }
         // A declared target with no file on disk (e.g. `FORCE:`) acts like a phony prerequisite.
@@ -1932,7 +1977,11 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         }
         drop l_push(@in_paths, raw node_path(v, @r.g, c));
     }
-    if (need_middle && (!f.second)) {
+    if (need_middle && idle) {
+        drop go_on(v, r, f, false, true);
+        pass NIL;
+    }
+    if (need_middle) {
         if (raw go_between(r, top)) { pass NIL; }
     }
 
@@ -1943,10 +1992,21 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
     w.f = f;
     w.was = r.g.nodes[n];
     w.rec = v.mk.recipes[recipe];
-    bool:gone = ((f.age == Age.Missing) || r.g.nodes[n].phony);
-    drop push_autos(v, r, @f, gone || (f.force && r.g.nodes[n].middle));
+    // Times don't count, so nothing is `newer`, and `$?` names every prerequisite. It
+    // would leave out one that changed and got an old time.
+    drop push_autos(v, r, @f, true);
     w.others = raw peers(v, r, @f);
     for (int64:i in 0i64...w.others.count) { drop look(v, @r.g, w.others[i]); }
+    // One recipe makes the whole group, and `$@` would be whichever file was asked for
+    // first. It's always the same one here, or another order would be another recipe.
+    if (w.others.count > 0i64) {
+        string:lead = raw t_copy(raw node_path(v, @r.g, n));
+        for (int64:i in 0i64...w.others.count) {
+            string:o = raw node_path(v, @r.g, w.others[i]);
+            if (raw t_less(o, lead)) { lead = raw t_copy(o); }
+        }
+        discard(raw v_push(v, "@", lead));
+    }
     StrId:id = r.g.nodes[n].name;
     w.name = raw t_copy(raw node_path(v, @r.g, n));
     w.quiet = (r.quiet || (raw listed(v, ".SILENT", id)));
@@ -1971,7 +2031,7 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         drop l_sort(@outputs);
     }
 
-    HashFiles:inputs = raw hash_digest_all(@r.store.stamps, in_paths, true);
+    HashFiles:inputs = raw hash_digest_all(@r.store.stamps, in_paths, HashDirs.ByNames);
     if (!inputs.all_there) {
         if (inputs.why == HashState.Missing) {
             string:m = string_concat("no rule makes ", string_from_bytes(inputs.bad.ptr, inputs.bad.len));
@@ -1981,6 +2041,11 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         drop went_wrong(r);
         drop leave(r, Stage.Failed);
         pass NIL;
+    }
+
+    for (int64:i in 0i64...in_kept.count) {
+        drop list_insert(@inputs.list, in_places[i], PathDigest{ path: raw t_copy(string_from_bytes(in_kept[i].path.ptr, in_kept[i].path.len)),
+                                                                 digest: raw t_copy(string_from_bytes(in_kept[i].digest.ptr, in_kept[i].digest.len)) });
     }
 
     HashFiles:tools = raw hash_tools_of(r, @w);
@@ -2003,7 +2068,7 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         }
     }
 
-    HashFiles:was = raw hash_digest_all(@r.store.stamps, outputs, false);
+    HashFiles:was = raw hash_digest_all(@r.store.stamps, outputs, HashDirs.There);
     if (!was.ok) {
         drop hash_cant_read(@r.log, target, string_from_bytes(was.bad.ptr, was.bad.len), was.why);
         drop went_wrong(r);
@@ -2041,12 +2106,31 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         seen.inputs_same = raw same_files(r.store.recs[at].inputs, inputs.list);
         seen.discovered_same = (!r.store.recs[at].has_depfile);
     }
+    if (idle) {
+        // Nobody needs it so far. If only the file is missing, what it held counts for who asks.
+        if ((at >= 0i64) && (!twice)) {
+            seen.outputs_exist = true;
+            seen.outputs_same = true;
+            string:held = "";
+            for (int64:i in 0i64...was.list.count) {
+                if (i >= r.store.recs[at].outputs.count) { seen.outputs_same = false; break; }
+                PathDigest->:rec = @r.store.recs[at].outputs[i];
+                if (!(raw t_eq(string_from_bytes(rec.path.ptr, rec.path.len), string_from_bytes(was.list[i].path.ptr, was.list[i].path.len)))) { seen.outputs_same = false; break; }
+                if (raw t_eq(string_from_bytes(rec.path.ptr, rec.path.len), target)) { held = raw t_copy(string_from_bytes(rec.digest.ptr, rec.digest.len)); }
+                if (was.list[i].digest.len == 0i64) { continue; }
+                if (!(raw t_eq(string_from_bytes(rec.digest.ptr, rec.digest.len), string_from_bytes(was.list[i].digest.ptr, was.list[i].digest.len)))) { seen.outputs_same = false; }
+            }
+            if (!(raw must_run(raw decide(seen)))) { drop keep_digest(r, n, held); }
+        }
+        drop go_on(v, r, f, false, true);
+        pass NIL;
+    }
     RebuildReason:why = raw decide(seen);
     if (twice && (f.lo == f.hi) && (!r.always) && (!r.g.nodes[n].phony)) { why = RebuildReason.DoubleColonWithoutPrerequisites; }
     if (r.just_print && prereq_ran && (!(raw must_run(why)))) { why = RebuildReason.PrerequisiteMade; }
 
     bool:run_it = raw must_run(why);
-    if (run_it && (!f.second)) { if (raw go_between(r, top)) { pass NIL; } }
+    if (run_it) { if (raw go_between(r, top)) { pass NIL; } }
 
     // `--explain` and `--explain-file` logging.
     int64:log_idx = 0i64 - 1i64;
