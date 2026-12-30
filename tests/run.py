@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 import answers  # noqa: E402
 import depfiles  # noqa: E402
 import hashes  # noqa: E402
+import hashmakes  # noqa: E402
 import itself  # noqa: E402
 import jobs  # noqa: E402
 import makejobs  # noqa: E402
@@ -261,6 +262,12 @@ def hashes_group(tmp, level, npkmake):
     print(f"AT-13  passed at {level}: {rows} rows of the model's table, half of them with 8 jobs, and {builds} builds of random projects, each file and each reason as the model has them")
 
 
+def hashmakes_group(tmp, level, npkmake):
+    n, bad = hashmakes.run_all(npkmake, tmp / f"hashmakes{level}.d", 300)
+    need(not bad, f"AT-13: {len(bad)} of {n} Makefiles with --hash, the first:\n" + "".join(bad[:1]))
+    print(f"AT-13  passed at {level}: {n} random Makefiles with --hash through 5 rounds of edits, each file as a build from nothing makes it, and nothing to do after that")
+
+
 def makeruns_group(tmp, level, npkmake):
     gnu, root = gnu_make(), tmp / f"runs{level}.d"
     differences("AT-11", makeruns.run_all(npkmake, gnu, root / "cases", makeruns.CASES))
@@ -326,7 +333,7 @@ def proofs_group(tmp, level, npkmake):
         print(f"AT-20  passed: {n} statements proved for all numbers, and none of {changes} changes to them or to the code went through")
 
 
-GROUPS = (makejobs_group, npkjobs_group, jobs_group, random_makejobs_group, makeruns_group, hashes_group, random_makeruns_group, makefile_group, values_group, npkfile_group,
+GROUPS = (makejobs_group, npkjobs_group, jobs_group, random_makejobs_group, makeruns_group, hashes_group, hashmakes_group, random_makeruns_group, makefile_group, values_group, npkfile_group,
           reports_group, proofs_group, system_group, answers_group, options_group, thin_group)
 
 

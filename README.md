@@ -27,7 +27,7 @@ tests/corpus/fetch.sh                             # gets the seven projects that
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 1 MB
 tests/run.py                                      # standard suite at -O0 and -O2, plus project builds
-tests/planted.py                                  # separate mutation suite, 325 planted faults
+tests/planted.py                                  # separate mutation suite, 334 planted faults
 ```
 
 `tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.
@@ -174,6 +174,14 @@ Without `-f`, npkmake looks for `Npkfile`, `GNUmakefile`, `makefile` and `Makefi
 
 With **`--hash`**, a Makefile runs in content-addressed `hash` mode instead: targets are decided by SHA-256 content digests of inputs, outputs, expanded recipes, exported environments (excluding jobserver/flag plumbing in `MAKEFLAGS`), and resolved tools, with early cutoff, `.npkmake/state` / `.npkmake/stamps`, `--rehash`, `--strict-tools`, `-Otarget` by default in parallel, upfront cycle rejection (exit 2), automatic deletion of half-made outputs on failure unless `.PRECIOUS`, and `hash`-mode exit codes (0 up to date, 1 build/missing/tool-pin/`-q` due, 2 syntax/cycle/option/tool-list). `-t` cannot be combined with `--hash`.
 
+Times decide nothing there, so a few things differ from GNU Make's:
+
+- `$?` names every prerequisite, whichever of them changed.
+- `$@` in a group (`a b &: c`) is always the group's first name in the order of the bytes, whichever of them was asked for.
+- A file between that's gone isn't made again for nothing: its digest from the last build stands for it, until its own inputs change.
+- A target that's a directory counts by being there. As a prerequisite it counts by the names in it, so `| out` is the way to ask for one.
+- A recipe has to make its target. A Makefile that leaves a target out on purpose, to run it every time, has to declare it `.PHONY`.
+
 These options work: `-B -C -e -f -i -I -j -k -l -n -o -O -p -q -r -R -s -S -t -w -W --eval --no-print-directory --no-silent --warn-undefined-variables`, `NAME=VALUE`, and the same ones in `MAKEFLAGS`, from outside or in the Makefile. Other GNU Make options outside this subset are refused by name. `--hash`, `--rehash`, `--strict-tools` (with `--hash`), `--explain`, `--explain-file`, `--graph` and `--trace-file` are ours and work here too. Exit codes in `gnu` mode are GNU Make's: 0, 2 for any error, and 1 only with `-q`.
 
 With `-j`, npkmake opens a job server of the kind that GNU Make has since 4.4, or takes part in the one that a make above it opened, also in the older kind. So a tree of makes never has more jobs than the first one was given, whichever program each of them is.
@@ -259,9 +267,9 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
 | `AT-09` | 328 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
 | `AT-10` | 20 depfiles from GCC 13.3, Clang 18.1.3 and npkcee `4da0a2f`, covering 30 awkward header names and C23 `#embed`. The `Npkfile` reader checks the names or expected errors. The Makefile reader is compared with GNU Make. There are also 36 handwritten cases and three file errors. |
-| `AT-11` | 569 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. Plus 29 checks of `-f -`, `-p` and `--hash` mode, the seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
+| `AT-11` | 569 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. Plus 55 checks of `-f -`, `-p` and `--hash` mode, the seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
 | `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls, and each of them failing for want of room on the disk; wrong and misleading depfiles. |
-| `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. |
+| `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. Then 300 random Makefiles with `--hash` through 5 rounds of edits each: every file has to be as a build from nothing makes it, and the next build has nothing to do. |
 | `AT-15` | The job server, made and taken over, as a FIFO and as a pipe, with odd tokens and lost ones, and `-l`. 87 builds from Makefiles with several jobs, compared with GNU Make 4.4.1, and 600 random ones that must end as with one job. How many jobs run at once is counted by the jobs. |
 | `AT-16` | What 8 jobs write at once comes out whole and in one piece, 100 MiB from one of them, and two sub-makes that share a lock with GNU Make. |
 | `AT-17` | GNU Make and npkmake over three levels in each order, with both kinds of build file: never a job too many, and every token back at the end. |

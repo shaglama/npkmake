@@ -846,6 +846,50 @@ def hash_and_p(program, root):
     rc2, out2, err2 = go(dj, ["--hash", "-j4", "--explain"])
     chk("--hash parallel -j4", rc == 0 and rc2 == 0 and (dj / "top").read_text() == "1\n1\n1\n1\n" and "top: UpToDate" in out2, (rc, rc2, out2, err2))
 
+    # 8. `--hash`: the file that's there in the end is right, and the next build has nothing to do
+    def twice(name, makefile, files, target, holds, args=("--hash",)):
+        right = lambda d: (d / target).exists() and (d / target).read_text() == holds
+        d = root / ("hash_" + name)
+        d.mkdir()
+        (d / "Makefile").write_text(makefile)
+        for f, text in files.items():
+            (d / f).write_text(text)
+        rc, out, err = go(d, args)
+        chk(f"{args} {name}", rc == 0 and right(d), (rc, out, err))
+        rc, out, err = go(d, [*args, "-q"])
+        chk(f"{args} {name}, again", rc == 0, (rc, out, err))
+        rc, out, err = go(d, args)
+        chk(f"{args} {name}, idle", rc == 0 and right(d), (rc, out, err))
+        return d
+
+    # `$?` has no times to go by. It names all, also one that changed and got an old time.
+    d = twice("newer", "lib: a b\n\tcat $? > lib\n", {"a": "1\n", "b": "2\n"}, target="lib", holds="1\n2\n")
+    (d / "a").write_text("3\n")
+    os.utime(d / "a", (1000, 1000))
+    rc, out, err = go(d, ["--hash"])
+    chk("--hash newer, an old time", rc == 0 and (d / "lib").read_text() == "3\n2\n", (rc, out, err))
+    # files between that wait for something else are there before they're used, by times too
+    chain = "all: prog\nprog: a.o b.o\n\tcat $^ > $@\n%.o: %.c h\n\tcp $< $@\nh:\n\ttouch h\n.INTERMEDIATE: a.o b.o\n"
+    d = twice("between", chain, {"a.c": "1\n", "b.c": "2\n"}, "prog", "1\n2\n", ("--hash", "-j3"))
+    chk("--hash between, gone", not (d / "a.o").exists() and not (d / "b.o").exists(), "a file between is left")
+    twice("between, by times", chain, {"a.c": "1\n", "b.c": "2\n"}, "prog", "1\n2\n", ("-j3",))
+    # one that's gone isn't made again for nothing, and is when it would be another
+    (d / "a.c").write_text("3\n")
+    rc, out, err = go(d, ["--hash", "-j3", "--explain"])
+    chk("--hash between, changed", rc == 0 and (d / "prog").read_text() == "3\n2\n" and "prog: InputChanged (a.o)" in out, (rc, out, err))
+    twice("secondary", "all: x\nx: s\n\tcp s x\n.PHONY: all\n.SECONDARY:\n", {"s": "1\n"}, target="x", holds="1\n")
+    # a directory that a rule makes is done when it's there
+    d = twice("directory", "all: out/a\nout/%: % | out\n\tcp $< $@\nout:\n\tmkdir out\n", {"a": "1\n"}, target="out/a", holds="1\n")
+    (d / "a").write_text("2\n")
+    rc, out, err = go(d, ["--hash", "--explain"])
+    chk("--hash directory, changed", rc == 0 and (d / "out/a").read_text() == "2\n" and "out: UpToDate" in out, (rc, out, err))
+    # a file that some recipe writes besides is seen by the search for a rule
+    twice("besides", "all: gen x.o\ngen:\n\techo 1 > x.c; touch gen\n%.o: %.c\n\tcp $< $@\n", {}, target="x.o", holds="1\n")
+    # whichever file of a group is asked for first
+    d = twice("group order", "all: b a\na b &: s\n\techo $@ >> jobs; cp s a; cp s b\n", {"s": "1\n"}, target="jobs", holds="a\n")
+    rc, out, err = go(d, ["--hash", "b"])
+    chk("--hash group order, the other", rc == 0 and (d / "jobs").read_text() == "a\n", (rc, out, err))
+
     return n, bad
 
 

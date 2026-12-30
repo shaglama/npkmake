@@ -66,11 +66,13 @@ Otherwise the reason is `UpToDate`. `EarlyCutoffHit` is printed instead when som
 | Tools | the digest of the shell (for a shell recipe), of the file that `run` executes, and of every file or directory tree in `tools = [...]` |
 | A directory in `tools` | everything below it, in the order of the names: for each its path from the directory, what it is (`file`, `program` if it may be executed, `link`, `directory`, `special`) and its content's digest. A link counts by its text and, if it leads to a file, that file's content; a link to a directory isn't followed. |
 | Inputs | ordered pairs of path and content digest, normal prerequisites first; then discovered ones sorted by path |
-| Outputs | ordered pairs of path and content digest. An output is a file, and a directory is refused. |
+| Outputs | ordered pairs of path and content digest. An output is a file, and a directory is refused. In a Makefile with `--hash` a target may be a directory, as in `out/a.o: a.c \| out`: it counts by being there. |
 
 A shell line can call anything, and reading it doesn't tell what. So for a shell recipe the first word of each line is resolved in `PATH` and hashed when it's a plain word, and `--explain` marks the target `tools: partly known`. A compiler driver starts other programs: `tools` is where the author names them. Order-only prerequisites are never in the key. One that's missing is made first, and doesn't by itself make the target run.
 
 **Several outputs** from one recipe (`a b &: c`, a pattern rule with several targets, `outputs = [...]`) are one node with one trace. One missing output runs the recipe once.
+
+**Files between, in a Makefile with `--hash`.** One that's gone (`.INTERMEDIATE`, `.SECONDARY`, or found by a chain of pattern rules) is looked at before it's needed: if its own key and its recorded outputs are the last trace's, its recorded digest goes into the key of the target above it. Only when that target has to run, or the file's own key has changed, is it made, and everything it waits for with it.
 
 **Discovered inputs.** After the recipe, its depfile is read and the inputs in it are hashed and recorded.
 - The names start from the rule's `cwd`. The rule's own inputs and outputs are left out, since the key has them already, and so is `/dev/null`. A directory counts by its names. A named file that isn't there after the recipe fails the target (`NPKMAKE-RECIPE-005`): a depfile whose names can't be found can't be trusted to name them all.
