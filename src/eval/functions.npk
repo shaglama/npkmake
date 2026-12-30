@@ -173,10 +173,10 @@ pub func:v_environment = List<string>(Vars->:v) never fails {
         } else {
             // what came from outside goes on as it came, `$` and all
             bool:theirs = ((v.all[i].origin == Origin.Environment) || (v.all[i].origin == Origin.EnvironmentOverride));
-            if (theirs) { value = raw t_copy(raw v_value(v, i)); }
+            if (theirs) { drop list_push(@out, string_concat(string_concat(name, "="), raw v_value(v, i))); continue; }
             else { v.outgoing = v.outgoing + 1i64; value = raw expand_entry(v, i); v.outgoing = v.outgoing - 1i64; }
         }
-        drop l_push(@out, string_concat(string_concat(name, "="), value));
+        drop list_push(@out, string_concat(string_concat(name, "="), value));
     }
     if (!shell_said) {
         EnvVar:sh = raw env_value(v, "SHELL");

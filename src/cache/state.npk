@@ -16,8 +16,11 @@ use "./pin_check.npk".*;
 use "./serialize.npk".*;
 
 pub struct:Store = {
-    List<TraceRecord>:recs;    // sorted by target
-    List<string>:mine;         // the targets that this build recorded
+    List<TraceRecord>:recs;    // the first `known` from the disk, sorted by target, and then the new ones as they came
+    int64:known;
+    List<int64>:order;         // where the new ones are, sorted by target
+    List<bool>:mine;           // for each of `recs` whether this build recorded it
+    int64:written;             // how many it did
     Stamps:stamps;
     Pins:pins;                 // --strict-tools
     bool:stepped;              // the files' clock went on since the build began
@@ -46,25 +49,57 @@ func:place_of = Place(List<TraceRecord>->:l, string:target) never fails {
     pass Place{ at: lo, hit: false };
 };
 
+func:target_of = string(Store->:s, int64:i) never fails {
+    pass string_from_bytes(s.recs[i].target.ptr, s.recs[i].target.len);
+};
+
+// The target's place among the records from the disk or, with `fresh`, in `order`.
+func:place_in = Place(Store->:s, bool:fresh, string:target) never fails {
+    int64:lo = 0i64;
+    int64:end_ = s.known;
+    if (fresh) { end_ = s.order.count; }
+    int64:hi = end_;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        int64:i = mid;
+        if (fresh) { i = s.order[mid]; }
+        if (raw t_less(raw target_of(s, i), target)) { lo = mid + 1i64; } else { hi = mid; }
+    }
+    if (lo >= end_) { pass Place{ at: lo, hit: false }; }
+    int64:here = lo;
+    if (fresh) { here = s.order[lo]; }
+    pass Place{ at: lo, hit: raw t_eq(raw target_of(s, here), target) };
+};
+
 // The index of the target's record, or -1.
 pub func:store_find = int64(Store->:s, string:target) never fails {
-    Place:p = raw place_of(@s.recs, target);
+    Place:p = raw place_in(s, false, target);
     if (p.hit) { pass p.at; }
+    p = raw place_in(s, true, target);
+    if (p.hit) { pass s.order[p.at]; }
     pass (0i64 - 1i64);
 };
 
 func:put_in = NIL(List<TraceRecord>->:l, move TraceRecord:r) never fails {
     Place:p = raw place_of(l, string_from_bytes(r.target.ptr, r.target.len));
-    if (p.hit) { discard(raw list_remove(l, p.at)); }
+    if (p.hit) { (<-l)[p.at] = move(r); pass NIL; }
     drop list_insert(l, p.at, move(r));
     pass NIL;
 };
 
 pub func:store_put = NIL(Store->:s, move TraceRecord:r) never fails {
-    if ((raw l_find(s.mine, string_from_bytes(r.target.ptr, r.target.len))) < 0i64) {
-        drop l_push(@s.mine, string_from_bytes(r.target.ptr, r.target.len));
+    int64:at = raw store_find(s, string_from_bytes(r.target.ptr, r.target.len));
+    if (at >= 0i64) {
+        if (!s.mine[at]) { s.mine[at] = true; s.written = s.written + 1i64; }
+        s.recs[at] = move(r);
+        pass NIL;
     }
-    drop put_in(@s.recs, move(r));
+    // a new one goes to the end: nothing but its number is put in its place
+    Place:p = raw place_in(s, true, string_from_bytes(r.target.ptr, r.target.len));
+    drop list_insert(@s.order, p.at, s.recs.count);
+    drop list_push(@s.recs, move(r));
+    drop list_push(@s.mine, true);
+    s.written = s.written + 1i64;
     pass NIL;
 };
 
@@ -100,8 +135,17 @@ func:read_disk = List<TraceRecord>(bool:warn) never fails {
     pass none;
 };
 
+// One that holds nothing, for a build by times.
+pub func:store_none = Store() never fails {
+    pass Store{ recs: raw list_init::<TraceRecord>(1i64), known: 0i64, order: raw list_init::<int64>(1i64), mine: raw list_init::<bool>(1i64), written: 0i64,
+                stamps: raw stamps_init(), pins: raw pins_none(), stepped: false };
+};
+
 pub func:store_open = Store(bool:rehash) never fails {
-    Store:s = Store{ recs: raw read_disk(true), mine: raw list_init::<string>(8i64), stamps: raw stamps_init(), pins: raw pins_none(), stepped: false };
+    Store:s = raw store_none();
+    s.recs = raw read_disk(true);
+    s.known = s.recs.count;
+    for (int64:i in 0i64...s.known) { drop list_push(@s.mine, false); }
     // with --rehash each file is read once in this build; what's on the disk stays
     // there until a new stamp takes its place
     if (!rehash) { drop read_stamps(@s.stamps, true); }
@@ -175,10 +219,8 @@ pub func:put_whole = bool(string:path, string:data) never fails {
 
 func:commit_records = bool(Store->:s) never fails {
     List<TraceRecord>:all = raw read_disk(false);
-    for (int64:i in 0i64...s.mine.count) {
-        int64:at = raw store_find(s, raw l_view(s.mine, i));
-        if (at >= 0i64) { drop put_in(@all, raw copy_record(@s.recs[at])); }
-    }
+    for (int64:i in 0i64...s.known) { if (s.mine[i]) { drop put_in(@all, raw copy_record(@s.recs[i])); } }
+    for (int64:i in 0i64...s.order.count) { drop put_in(@all, raw copy_record(@s.recs[s.order[i]])); }
     string:tmp = raw tmp_name(raw FILE());
     bool:ok = raw write_tmp(tmp, raw state_encode(@all), true);
     if (ok) { ok = raw sx_rename(tmp, raw FILE()); }
@@ -214,7 +256,7 @@ func:commit_stamps = NIL(Store->:s) never fails {
 // written. False when it couldn't be done. That the stamps couldn't be written
 // is no failure: the next build reads the files.
 pub func:store_commit = bool(Store->:s) never fails {
-    bool:none = (s.mine.count == 0i64);
+    bool:none = (s.written == 0i64);
     if (none && (!s.stamps.changed)) { pass true; }
     if (!(raw sx_mkdirs(raw DIR()))) { pass none; }
     Result<fd>:lk = sx_lock(".npkmake/lock");

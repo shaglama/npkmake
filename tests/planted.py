@@ -32,7 +32,7 @@ FAULTS = [
     ("cache/key", "    drop buf_u64(b, s.len);\n", ""),
     ("cache/key", 'drop put(@b, "tools");', 'drop put(@b, "recipe");'),
     ("cache/state", "List<TraceRecord>:all = raw read_disk(false);", "List<TraceRecord>:all = raw list_init::<TraceRecord>(4i64);"),
-    ("cache/state", "if (none && (!s.stamps.changed)) { pass true; }", "if (s.mine.count < 99i64) { pass true; }"),
+    ("cache/state", "if (none && (!s.stamps.changed)) { pass true; }", "if (s.written < 99i64) { pass true; }"),
     ("cache/serialize", "if (!(raw t_less(prev, string_from_bytes(t.target.ptr, t.target.len)))) { pass none; }", ""),
     ("cache/serialize", "raw t_slice(s, body_end, s.len)))) { pass o; }", "raw t_slice(s, body_end, s.len)))) { }"),
     ("cache/serialize", "if ((tag <= last) || (tag > 8i64))", "if (tag > 8i64)"),
@@ -371,6 +371,12 @@ FAULTS = [
     ("sched/make_run", "        drop graph_forget(@r.g);", ""),
     ("sched/make_run", "    if (run_it) { if (raw go_between(r, top)) { pass NIL; } }", ""),
     ("sched/make_run", "(dirs == HashDirs.ByNames)", "(dirs != HashDirs.Refused)"),
+    ("sched/make_run", "        same = raw t_eq(raw l_view(r.env_last, i), raw l_view(env, i));", ""),
+    ("cache/state", "        if (fresh) { i = s.order[mid]; }", ""),
+    ("cache/state", "if (!s.mine[at]) { s.mine[at] = true; s.written = s.written + 1i64; }", ""),
+    ("cache/state", "drop list_insert(@s.order, p.at, s.recs.count);", "drop list_push(@s.order, s.recs.count);"),
+    ("base/text", "        if (!in_one) { k = two[i]; }", ""),
+    ("base/text", "    if (sorted) { pass NIL; }", "    if (sorted || (n < 3i64)) { pass NIL; }"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
@@ -394,7 +400,7 @@ MAKEJOBS = [("src/npkmake.npk", "npkmake", "import makejobs; got = makejobs.run_
 NPKJOBS = [("src/npkmake.npk", "npkmake", "import npkjobs; npkjobs.run_all(program, gnu, work / 'n')")]
 REPORTS = [("src/npkmake.npk", "npkmake", "import os, reports; reports.run_all(program, work / 'r', os.environ['JSONSCHEMA'], 10)")]
 MAKE_HASH = [("src/npkmake.npk", "npkmake", "import makeruns as m, hashmakes as h; bad = m.hash_and_p(program, work / 'hpm')[1] + h.run_all(program, work / 'hm', 80)[1]; assert not bad, bad[0]")]
-CHECKS = {"sched/crew": JOBS + NPKJOBS + MAKEJOBS, "sched/jobserver": JOBS + NPKJOBS + MAKEJOBS, "sched/output_sync": JOBS + NPKJOBS + MAKEJOBS, "sched/cleanup_pgid": JOBS + NPKJOBS + MAKEJOBS,
+CHECKS = {"base/text": RUNS + HASHES, "sched/crew": JOBS + NPKJOBS + MAKEJOBS, "sched/jobserver": JOBS + NPKJOBS + MAKEJOBS, "sched/output_sync": JOBS + NPKJOBS + MAKEJOBS, "sched/cleanup_pgid": JOBS + NPKJOBS + MAKEJOBS,
           "sched/loadavg": JOBS, "driver/make_jobs": NPKJOBS + MAKEJOBS, "report": REPORTS,
           "cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:] + NPKJOBS, "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3] + NPKJOBS, "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES + REPORTS,
           "parse/depfile": PARSE + HASHES, "contracts/dag_spec": THIN + HASHES, "graph/topo": THIN + PARSE[2:3] + HASHES,

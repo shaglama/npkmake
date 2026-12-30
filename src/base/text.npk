@@ -81,36 +81,56 @@ pub func:l_find = int64(List<string>:l, string:s) never fails {
 };
 
 // Sorted as bytes, equal ones in the order they had. A merge sort: names of
-// files come in the thousands.
-func:l_merge = NIL(List<string>->:l, int64:lo, int64:mid, int64:hi) never fails {
-    List<string>:part = raw list_init::<string>((hi - lo) + 1i64);
+// files come in the thousands. Only their numbers are moved about, and each
+// text is copied once, at the end.
+func:order_merge = NIL(List<string>->:l, List<int64>->:from, List<int64>->:to, int64:lo, int64:mid, int64:hi) never fails {
     int64:a = lo;
     int64:b = mid;
-    while ((a < mid) || (b < hi)) decreases (mid - a) + (hi - b) {
+    for (int64:i in lo...hi) {
         bool:left = (a < mid);
         if (left && (b < hi)) {
-            left = !(raw t_less(string_from_bytes((<-l)[b].ptr, (<-l)[b].len), string_from_bytes((<-l)[a].ptr, (<-l)[a].len)));
+            int64:x = (<-from)[a];
+            int64:y = (<-from)[b];
+            left = !(raw t_less(string_from_bytes((<-l)[y].ptr, (<-l)[y].len), string_from_bytes((<-l)[x].ptr, (<-l)[x].len)));
         }
-        if (left) { drop l_push(@part, string_from_bytes((<-l)[a].ptr, (<-l)[a].len)); a = a + 1i64; }
-        else      { drop l_push(@part, string_from_bytes((<-l)[b].ptr, (<-l)[b].len)); b = b + 1i64; }
+        if (left) { (<-to)[i] = (<-from)[a]; a = a + 1i64; }
+        else      { (<-to)[i] = (<-from)[b]; b = b + 1i64; }
     }
-    for (int64:i in 0i64...part.count) { (<-l)[lo + i] = raw t_copy(string_from_bytes(part[i].ptr, part[i].len)); }
     pass NIL;
 };
 
 pub func:l_sort = NIL(List<string>->:l) never fails {
     int64:n = l.count;
+    bool:sorted = true;
+    for (int64:i in 1i64...n) {
+        if (raw t_less(string_from_bytes((<-l)[i].ptr, (<-l)[i].len), string_from_bytes((<-l)[i - 1i64].ptr, (<-l)[i - 1i64].len))) { sorted = false; break; }
+    }
+    if (sorted) { pass NIL; }
+    List<int64>:one = raw list_init::<int64>(n + 1i64);
+    List<int64>:two = raw list_init::<int64>(n + 1i64);
+    for (int64:i in 0i64...n) { drop list_push(@one, i); drop list_push(@two, i); }
+    bool:in_one = true;
     int64:step = 1i64;
     while (step < n) decreases n - step {
         int64:lo = 0i64;
-        while ((lo + step) < n) decreases n - lo {
+        while (lo < n) decreases n - lo {
+            int64:mid = lo + step;
+            if (mid > n) { mid = n; }
             int64:hi = lo + (step * 2i64);
             if (hi > n) { hi = n; }
-            drop l_merge(l, lo, lo + step, hi);
+            if (in_one) { drop order_merge(l, @one, @two, lo, mid, hi); } else { drop order_merge(l, @two, @one, lo, mid, hi); }
             lo = hi;
         }
+        in_one = !in_one;
         step = step * 2i64;
     }
+    List<string>:out = raw list_init::<string>(n + 1i64);
+    for (int64:i in 0i64...n) {
+        int64:k = one[i];
+        if (!in_one) { k = two[i]; }
+        drop l_push(@out, string_from_bytes((<-l)[k].ptr, (<-l)[k].len));
+    }
+    <-l = move(out);
     pass NIL;
 };
 
