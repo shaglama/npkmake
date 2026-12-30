@@ -15,6 +15,8 @@ pub struct:Rule = {
     List<string>:after;      // `order_only`
     List<string>:tools;
     List<string>:env;        // names of variables that the recipe gets too
+    List<string>:sources;    // directories whose `.npk` files count, also those that other rules make
+    List<string>:held;       // what rules make below a directory that this one reads: the planner says
     List<Step>:steps;
     string:depfile;          // "" for none
     string:cwd;              // "" for the Npkfile's directory
@@ -26,7 +28,7 @@ pub struct:Rule = {
 
 pub func:rule_empty = Rule(int64:line) never fails {
     pass Rule{ outputs: raw list_init::<string>(1i64), inputs: raw list_init::<string>(4i64), after: raw list_init::<string>(1i64),
-               tools: raw list_init::<string>(1i64), env: raw list_init::<string>(1i64), steps: raw list_init::<Step>(2i64),
+               tools: raw list_init::<string>(1i64), env: raw list_init::<string>(1i64), sources: raw list_init::<string>(1i64), held: raw list_init::<string>(1i64), steps: raw list_init::<Step>(2i64),
                depfile: "", cwd: "", phony: false, precious: false, outside: false, line: line };
 };
 

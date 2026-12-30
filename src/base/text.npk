@@ -182,6 +182,35 @@ pub func:p_flat = string(string:p) never fails {
     pass (raw buf_take(@b));
 };
 
+// The same for a name from here: `sub/../a` is `a`. "" when it has no `..`, or
+// leads out of here.
+pub func:p_flat_here = string(string:p) never fails {
+    if (p.len == 0i64) { pass ""; }
+    if (p.ptr[0i64] == 47u8) { pass ""; }
+    List<string>:parts = raw list_init::<string>(8i64);
+    bool:some = false;
+    int64:from = 0i64;
+    for (int64:i in 0i64..p.len) {
+        bool:cut = (i == p.len);
+        if (!cut) { cut = (p.ptr[i] == 47u8); }
+        if (!cut) { continue; }
+        string:w = raw t_slice(p, from, i);
+        from = i + 1i64;
+        if ((w.len == 0i64) || (raw t_eq(w, "."))) { continue; }
+        if (raw t_eq(w, "..")) {
+            if (parts.count == 0i64) { pass ""; }
+            some = true;
+            discard(raw list_pop(@parts));
+            continue;
+        }
+        drop l_push(@parts, w);
+    }
+    if (!some) { pass ""; }
+    Buf:b = raw buf_init();
+    for (int64:i in 0i64...parts.count) { if (i > 0i64) { drop buf_byte(@b, 47u8); } drop buf_str(@b, raw l_view(parts, i)); }
+    pass (raw buf_take(@b));
+};
+
 // "" when there's no slash.
 pub func:p_dir = string(string:p) never fails {
     int64:i = p.len;

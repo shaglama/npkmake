@@ -27,7 +27,7 @@ tests/corpus/fetch.sh                             # gets the seven projects that
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 1 MB
 tests/run.py                                      # standard suite at -O0 and -O2, plus project builds
-tests/planted.py                                  # separate mutation suite, 318 planted faults
+tests/planted.py                                  # separate mutation suite, 325 planted faults
 ```
 
 `tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.
@@ -146,6 +146,8 @@ rule "bias.bin" : ["bias.asm"] {
 ### Tools built in the same project
 
 A `run` program named by path, such as `bin/npkasm`, or a path in `tools` can be another rule's output. Requesting the final goal builds that tool first, regardless of declaration order. The graph shows this ordering as an `OrderOnly` edge unless you already listed the tool as a normal input. The tool's content still counts toward the recipe key. A changed tool can trigger `ToolChanged`.
+
+A rule that reads a directory, as an input or in `tools`, also waits for the files that other rules make below it. Files made from the rule’s own outputs are the exception, because they can’t come first. For `npk_binary` a generated `.npk` file beside the entry or in `tools` counts as a source even before it exists.
 
 Use a path with a slash for generated programs. For a bare command found through `PATH` or a program launched by a shell or driver, declare its path in `tools`. A relative `run` path starts at the rule's `cwd`. A `tools` path starts at the directory containing the `Npkfile`.
 

@@ -604,6 +604,60 @@ rule "other" : [] @phony { shell "echo other >> jobs" }
     return 12
 
 
+def made_in_directories(new):
+    """A rule that reads a directory waits for what other rules make there."""
+    c = new("made_in_directories")
+    c.write("value", "one")
+    c.write("gen/deep/table", "old")       # an earlier build's
+    # as a tool a directory counts with all that's below it
+    c.write("Npkfile", '''rule "result" : [] { tools = ["gen"] shell "echo result >> jobs; cat gen/deep/table > result" }
+rule "gen/deep/table" : ["value"] { shell "sleep 0.1; echo table >> jobs; cp value gen/deep/table" }
+''')
+    c.run(0, "-n", jobs=[], says=["cp value gen/deep/table", "> result   # if"])
+    c.run(0, "-j4", jobs=["table", "result"])
+    c.want(c.read("result") == b"one", "the directory was read before the file in it was made")
+    c.run(0, jobs=[], says="nothing to do")
+    c.write("value", "two")
+    c.run(0, "-n", jobs=[], says=["cp value gen/deep/table", "> result   # if"])
+    c.run(0, "-j4", jobs=["table", "result"])
+    c.want(c.read("result") == b"two", "stale content of a directory")
+    # as an input it counts by its names. What's made from the list can't come before it.
+    c.write("Npkfile", '''rule "list" : ["out"] { shell "echo list >> jobs; ls out > list" }
+rule "middle" : ["list"] { shell "echo middle >> jobs; cp list middle" }
+rule "out/copy" : ["middle"] { run ["cp", "middle", "out/copy"] }
+rule "out/more" : ["middle"] { run ["cp", "middle", "out/more"] }
+rule "out/a" : ["value"] { shell "sleep 0.1; echo a >> jobs; cp value out/a" }
+default ["out/copy", "out/more"]
+''')
+    c.run(0, "-j4", jobs=["a", "list", "middle"])
+    c.want(c.read("list") == b"a\n", "the directory was listed too early")
+    # `npk_binary` reads every .npk file beside its entry, also one that isn't there yet
+    c.write("cc", "#!/bin/sh\necho cc >> jobs\ncat src/*.npk > $3\n", 0o755)
+    c.write("llc", '#!/bin/sh\nfor a; do last=$a; done; echo object > "$last"\n', 0o755)
+    c.write("ld", "#!/bin/sh\nprintf '#!/bin/sh\\necho made > $1\\n' > $3; chmod +x $3\n", 0o755)
+    c.write("npkrt.o", "")
+    c.write("src/one.npk", "1 ")
+    binary = 'npk_binary "bin/%s" { entry = "src/%s.npk" compiler = "./cc" llc = "./llc" linker = "./ld" }\n'
+    c.write("Npkfile", binary % ("one", "one") + 'rule "src/two.npk" : ["value"] { run ["cp", "value", "src/two.npk"] }\n')
+    c.run(0, "-j4", jobs=["cc"])
+    c.want(c.read("bin/one.ll") == b"1 two", "a source that a rule makes wasn't there")
+    c.run(0, jobs=[], says="nothing to do")
+    # one that's made by the program itself isn't among its sources, also when it lies there
+    c.write("Npkfile", binary % ("one", "one") + 'rule "src/own.npk" : [] { run ["bin/one", "src/own.npk"] }\ndefault ["src/own.npk"]\n')
+    c.run(0, "-j4", jobs=[], says="bin/one src/own.npk")
+    c.run(0, jobs=[], says="nothing to do")
+    # a tool may be named from the rule's own directory
+    c.write("source", "#!/bin/sh\necho tool >> ../jobs\necho hi > $1\n", 0o755)
+    c.write("sub/x", "")
+    c.write("Npkfile", '''rule "said" : [] { cwd = "sub" run ["../tools/say", "../said"] }
+rule "tools/say" : ["source"] { run ["cp", "source", "tools/say"] }
+''')
+    c.write("npkmake.tools", hashlib.sha256(c.read("/usr/bin/cp")).hexdigest() + "  /usr/bin/cp\n")
+    c.run(0, "-j4", "--strict-tools", jobs=["tool"])
+    c.run(0, "--strict-tools", jobs=[], says="nothing to do")
+    return 6
+
+
 def edge_cases(new):
     """Regressions: cwd=".", relative PATH with cwd, CRLF-only shell, absolute -f, RECIPE-006 in --explain-file."""
     c = new("edge_cases")
@@ -633,7 +687,7 @@ def edge_cases(new):
 
 CASES = [reasons, old_times_put_back, named_tools, directories, build_file_elsewhere, several_outputs, failures_clean_up, finished_work_is_kept,
          order_and_stop, output_and_words, refusals, deep_graph, file_that_never_rests, state_bytes, state_damage, state_cant_be_written,
-         two_builds_at_once, killed_in_a_recipe, generated_tools, edge_cases, changed_build_files]
+         two_builds_at_once, killed_in_a_recipe, generated_tools, made_in_directories, edge_cases, changed_build_files]
 
 
 def run_all(program, root):

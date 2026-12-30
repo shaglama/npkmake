@@ -104,6 +104,17 @@ pub func:tool_path = string(Rule->:r, int64:i) never fails {
     pass (raw p_clean(p));
 };
 
+// The rule that makes this tool, or -1. From the rule's `cwd` its name may
+// begin with `..`, and then it's looked up without them.
+pub func:tool_maker = int64(Makers->:outputs, string:p) never fails {
+    if (p.len == 0i64) { pass (0i64 - 1i64); }
+    int64:m = raw maker_in(outputs, p);
+    if (m >= 0i64) { pass m; }
+    string:flat = raw p_flat_here(p);
+    if (flat.len == 0i64) { pass m; }
+    pass (raw maker_in(outputs, flat));
+};
+
 // Include producers in the walk itself, before looking at goals or checking
 // cycles. Ordering is enough here: the tool digest already counts in the key.
 func:tool_edges = NIL(BuildFile->:f, int64:at, Makers->:outputs) never fails {
@@ -111,15 +122,165 @@ func:tool_edges = NIL(BuildFile->:f, int64:at, Makers->:outputs) never fails {
     for (int64:i in 0i64...(r.tools.count + r.steps.count)) {
         string:p = raw tool_path(r, i);
         if (p.len == 0i64) { continue; }
-        int64:producer = raw maker_in(outputs, p);
+        int64:producer = raw tool_maker(outputs, p);
         if (producer < 0i64) { continue; }
         if (f.rules[producer].phony) { continue; }
+        if ((raw l_find(f.rules[producer].outputs, p)) < 0i64) { p = raw p_flat_here(p); }
         if (((raw l_find(r.inputs, p)) < 0i64) && ((raw l_find(r.after, p)) < 0i64)) {
             drop l_push(@r.after, p);
         }
     }
     pass NIL;
 };
+
+// --- what rules make below a directory ------------------------------------------
+//
+// A directory in `tools` counts with all that's below it, and one among the
+// inputs by its names. So a rule that reads one waits for what other rules make
+// there: else it would see what an earlier build left, or nothing.
+
+#[derive(Copy)]
+struct:Held = { int64:rule; int64:output; int64:next; };
+struct:Holders = { Pool:dirs; List<int64>:first; List<Held>:all; };
+
+// Every directory above an output, with what's made below it, the last first.
+func:holders_init = Holders(BuildFile->:f) never fails {
+    Holders:h = Holders{ dirs: raw pool_init(), first: raw list_init::<int64>(16i64), all: raw list_init::<Held>(16i64) };
+    drop list_push(@h.first, 0i64);
+    drop list_push(@h.all, Held{ rule: 0i64, output: 0i64, next: 0i64 });
+    for (int64:r in 0i64...f.rules.count) {
+        if (f.rules[r].phony) { continue; }
+        for (int64:k in 0i64...f.rules[r].outputs.count) {
+            string:o = raw l_view(f.rules[r].outputs, k);
+            for (int64:i in 1i64...o.len) {
+                if (o.ptr[i] != 47u8) { continue; }
+                StrId:s = raw pool_add(@h.dirs, raw t_slice(o, 0i64, i));
+                if (s.i == h.first.count) { drop list_push(@h.first, 0i64); }
+                drop list_push(@h.all, Held{ rule: r, output: k, next: h.first[s.i] });
+                h.first[s.i] = h.all.count - 1i64;
+            }
+        }
+    }
+    pass h;
+};
+
+// Does rule `from` wait for rule `to`, over whatever other rules? `no` keeps
+// those that are known not to, for the next question about the same `to`.
+func:waits_for = bool(BuildFile->:f, Makers->:m, int64:from, int64:to, List<bool>->:no) never fails {
+    if (from == to) { pass true; }
+    if ((<-no)[from]) { pass false; }
+    List<int64>:met = raw list_init::<int64>(16i64);
+    drop list_push(@met, from);
+    (<-no)[from] = true;
+    int64:at = 0i64;
+    // a rule goes on the list once
+    while (at < met.count) unbounded {
+        int64:r = met[at];
+        at = at + 1i64;
+        int64:plain = f.rules[r].inputs.count;
+        for (int64:i in 0i64...(plain + f.rules[r].after.count)) {
+            int64:need = 0i64 - 1i64;
+            if (i < plain) { need = raw maker_in(m, raw l_view(f.rules[r].inputs, i)); }
+            else { need = raw maker_in(m, raw l_view(f.rules[r].after, i - plain)); }
+            if (need < 0i64) { continue; }
+            if (need == to) {
+                // some of these do lead there, so nothing is known of them
+                for (int64:k in 0i64...met.count) { (<-no)[met[k]] = false; }
+                pass true;
+            }
+            if ((<-no)[need]) { continue; }
+            (<-no)[need] = true;
+            drop list_push(@met, need);
+        }
+    }
+    pass false;
+};
+
+func:nobody = List<bool>(int64:n) never fails {
+    List<bool>:l = raw list_init::<bool>(n + 1i64);
+    for (int64:i in 0i64...n) { drop list_push(@l, false); }
+    pass l;
+};
+
+// `.npk` files that rules make where a binary's sources lie are sources too. One
+// that's made with the help of this very rule can't be, and stays out.
+func:made_sources = NIL(BuildFile->:f, int64:at, Makers->:outputs, Holders->:h) never fails {
+    if (f.rules[at].sources.count == 0i64) { pass NIL; }
+    List<string>:more = raw list_init::<string>(4i64);
+    for (int64:i in 0i64...f.rules[at].sources.count) {
+        string:dir = raw t_copy(raw l_view(f.rules[at].sources, i));
+        if (dir.len == 0i64) {
+            for (int64:r in 0i64...f.rules.count) {
+                for (int64:k in 0i64...f.rules[r].outputs.count) { drop source_in(@more, "", raw l_view(f.rules[r].outputs, k)); }
+            }
+            continue;
+        }
+        StrId:s = raw pool_find(@h.dirs, dir);
+        int64:x = h.first[s.i];
+        while (x != 0i64) unbounded {     // to the end of the chain
+            drop source_in(@more, dir, raw l_view(f.rules[h.all[x].rule].outputs, h.all[x].output));
+            x = h.all[x].next;
+        }
+    }
+    drop l_sort(@more);
+    // what lay there when the file was read has been found already
+    List<string>:keep = raw list_init::<string>(f.rules[at].inputs.count + more.count + 1i64);
+    for (int64:i in 0i64...f.rules[at].inputs.count) {
+        string:n = raw l_view(f.rules[at].inputs, i);
+        if ((i == 0i64) || ((raw l_find(more, n)) < 0i64)) { drop l_push(@keep, n); }
+    }
+    f.rules[at].inputs = move(keep);
+    List<bool>:no = raw nobody(f.rules.count);
+    for (int64:i in 0i64...more.count) {
+        string:n = raw l_view(more, i);
+        if ((raw l_find(f.rules[at].inputs, n)) >= 0i64) { continue; }
+        if (raw waits_for(f, outputs, raw maker_in(outputs, n), at, @no)) { continue; }
+        drop l_push(@f.rules[at].inputs, n);
+    }
+    pass NIL;
+};
+
+// As `glob("**/*.npk")` would find it: in no directory whose name begins with a dot.
+func:source_in = NIL(List<string>->:out, string:dir, string:name) never fails {
+    if (name.len < 5i64) { pass NIL; }
+    if (!(raw t_eq(raw t_slice(name, name.len - 4i64, name.len), ".npk"))) { pass NIL; }
+    int64:from = dir.len;
+    if (from > 0i64) { from = from + 1i64; } else { if (name.ptr[0i64] == 47u8) { pass NIL; } }
+    bool:begins = true;
+    for (int64:i in from...name.len) {
+        if (begins && (name.ptr[i] == 46u8)) { pass NIL; }
+        begins = (name.ptr[i] == 47u8);
+    }
+    drop l_push(out, name);
+    pass NIL;
+};
+
+func:held_edges = NIL(BuildFile->:f, int64:at, Makers->:outputs, Holders->:h) never fails {
+    Rule->:r = @f.rules[at];
+    int64:plain = r.inputs.count;
+    List<bool>:no = raw list_init::<bool>(1i64);
+    for (int64:i in 0i64...(plain + r.tools.count)) {
+        StrId:s = raw str_no();
+        if (i < plain) { s = raw pool_find(@h.dirs, raw l_view(r.inputs, i)); }
+        else { s = raw pool_find(@h.dirs, raw l_view(r.tools, i - plain)); }
+        if (s.i == 0i64) { continue; }
+        if (no.count == 0i64) { no = raw nobody(f.rules.count); }
+        int64:x = h.first[s.i];
+        while (x != 0i64) unbounded {     // to the end of the chain
+            Held:it = h.all[x];
+            x = it.next;
+            // what's made from this rule's own output can't come before it
+            if (raw waits_for(f, outputs, it.rule, at, @no)) { continue; }
+            string:o = raw t_copy(raw l_view(f.rules[it.rule].outputs, it.output));
+            if ((raw l_find(r.held, o)) >= 0i64) { continue; }
+            drop l_push(@r.held, o);
+            if (((raw l_find(r.inputs, o)) < 0i64) && ((raw l_find(r.after, o)) < 0i64)) { drop l_push(@r.after, o); }
+        }
+    }
+    pass NIL;
+};
+
+func:str_no = StrId() never fails { pass StrId{ i: 0i64 }; };
 
 pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
     int64:n = f.rules.count;
@@ -128,6 +289,9 @@ pub func:plan_make = Plan(BuildFile->:f, List<string>:goals) never fails {
     Plan:p = Plan{ ok: true, diag: Diag.Cycle, msg: "", order: raw list_init::<int64>(n + 1i64), sources: 0i64 };
     Makers:outputs = raw makers_init(f);
     for (int64:i in 0i64...n) { drop tool_edges(f, i, @outputs); }
+    Holders:holders = raw holders_init(f);
+    for (int64:i in 0i64...n) { drop made_sources(f, i, @outputs, @holders); }
+    if (holders.all.count > 1i64) { for (int64:i in 0i64...n) { drop held_edges(f, i, @outputs, @holders); } }
     int64:made = outputs.names.items.count;
     List<int64>:path = raw list_init::<int64>(16i64);         // the rules being walked, outermost first
     List<int64>:next = raw list_init::<int64>(16i64);         // the input to look at, one for each of those

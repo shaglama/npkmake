@@ -594,10 +594,12 @@ func:binary_rules = NIL(BuildFile->:f, string:name, Binary->:b, int64:line) neve
     drop l_push(@compile.outputs, ll);
     drop l_push(@compile.inputs, entry);
     drop sources_below(@compile.inputs, raw p_dir(entry));
+    drop l_push(@compile.sources, raw p_dir(entry));
     for (int64:i in 0i64...b.tools.count) {
         string:t = string_from_bytes(b.tools[i].ptr, b.tools[i].len);
         if (raw is_directory((raw sx_stat(t)).stamp)) { drop sources_below(@compile.inputs, t); }
         drop l_push(@compile.tools, t);
+        drop l_push(@compile.sources, t);
     }
     Step:cc = raw command(string_from_bytes(b.compiler.ptr, b.compiler.len));
     drop l_push(@cc.argv, entry);

@@ -528,9 +528,10 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
     // A dry run cannot resolve a tool that would only just have been built.
     if (b.how.just_print && (!prereq_ran)) {
         for (int64:i in 0i64...(r.tools.count + r.steps.count)) {
-            int64:m = raw maker_in(@b.makers, raw tool_path(r, i));
+            int64:m = raw tool_maker(@b.makers, raw tool_path(r, i));
             if (m >= 0i64) { if (b.ran[m]) { prereq_ran = true; break; } }
         }
+        for (int64:i in 0i64...r.held.count) { if (b.ran[raw maker_in(@b.makers, raw l_view(r.held, i))]) { prereq_ran = true; break; } }
     }
     if (b.how.just_print && prereq_ran) {
         // its inputs aren't what they will be, so nothing more can be said
@@ -596,6 +597,13 @@ func:begin = Begun(Build->:b, BuildFile->:f, Store->:store, int64:which, int64:h
             // A matching name alone (e.g. from PATH) doesn't mean that
             // this build checked the rule and its own tools.
             int64:m = raw maker_in(@b.makers, raw p_clean(t));
+            if (m < 0i64) {
+                string:flat = raw p_flat_here(t);
+                if (flat.len > 0i64) {
+                    // `..` behind a link may lead to another file
+                    if (raw stamp_same((raw sx_stat(flat)).stamp, (raw sx_stat(t)).stamp)) { m = raw maker_in(@b.makers, flat); }
+                }
+            }
             if (m >= 0i64) {
                 if ((b.counts[m] == -2i64) && (!f.rules[m].phony)) { continue; }
             }
