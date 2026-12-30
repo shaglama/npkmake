@@ -89,7 +89,7 @@ In `hash` mode a shell can exit on Ctrl-C while a background child ignores the s
 ## 5. Output and the trace
 
 - **`-Otarget`** (default in `hash` mode; in `gnu` mode only when asked, as in GNU Make): a job writes into a pipe, and what it wrote is printed in one piece when it ends. If our standard output and error are one file, the job gets one pipe for both, and the order of its lines is kept. If they're two, it gets two, and the order between them isn't known.
-- What's collected is kept in memory up to 8 MiB for a job and after that in an unnamed temporary file. The pipes are read as long as the job runs, so a job never stands still because its output is long.
+- What's collected is kept in memory up to 8 MiB for a job and after that in an unnamed temporary file. The pipes are read as long as the job runs, so a job never stands still because its output is long. One turn takes at most 4 MiB from a pipe: a job that writes as fast as it's read can't grow our memory or keep a signal waiting.
 - `-Oline`, `-Orecurse` and `-Onone` as in GNU Make. A sub-make's output isn't collected with `-Otarget`. Two processes that write at once are kept apart by a lock on the file named in `--sync-mutex=fnm:`, as in GNU Make 4.4: `fcntl`'s `F_SETLKW` on the first byte, and not `flock`, which wouldn't see the other's.
 - A job's output that ends without a newline is printed as it is, and the next piece starts where it starts.
 - **`--trace-file=PATH`** writes a Chrome trace: a JSON array of `{ name, cat, ph: "X", ts, dur, pid, tid, args: { reason, exitCode, utimeUs, stimeUs, maxRssKb } }`, with `ts` and `dur` in microseconds since the start and `tid` the number of the slot. `ChromeTraceV1` in the schema is its shape. `--trace` alone keeps GNU Make's meaning.

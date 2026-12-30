@@ -10,7 +10,7 @@
 #   - AT-02 (NIKOS 2.5.2 static analysis): building the IKOS fork requires Boost + LLVM 20 dev
 #     headers and is not installed on hosted runners. tests/run.py is run unchanged with
 #     --no-nikos, which exits 2 after every other gate passes.
-#   - tests/planted.py (334-fault mutation suite) and optional sibling-checkout scripts
+#   - tests/planted.py (335-fault mutation suite) and optional sibling-checkout scripts
 #     (tests/trophies/npkcee.py, tests/trophies/npkld.py, projects.py --cc).
 name: CI
 

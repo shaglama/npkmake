@@ -27,7 +27,7 @@ tests/corpus/fetch.sh                             # gets the seven projects that
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 1 MB
 tests/run.py                                      # standard suite at -O0 and -O2, plus project builds
-tests/planted.py                                  # separate mutation suite, 334 planted faults
+tests/planted.py                                  # separate mutation suite, 335 planted faults
 ```
 
 `tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.
@@ -271,7 +271,7 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls, and each of them failing for want of room on the disk; wrong and misleading depfiles. |
 | `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. Then 300 random Makefiles with `--hash` through 5 rounds of edits each: every file has to be as a build from nothing makes it, and the next build has nothing to do. |
 | `AT-15` | The job server, made and taken over, as a FIFO and as a pipe, with odd tokens and lost ones, and `-l`. 87 builds from Makefiles with several jobs, compared with GNU Make 4.4.1, and 600 random ones that must end as with one job. How many jobs run at once is counted by the jobs. |
-| `AT-16` | What 8 jobs write at once comes out whole and in one piece, 100 MiB from one of them, and two sub-makes that share a lock with GNU Make. |
+| `AT-16` | What 8 jobs write at once comes out whole and in one piece, 100 MiB from one of them, 300 MB from one job without npkmake's memory growing past 64 MiB, and two sub-makes that share a lock with GNU Make. |
 | `AT-17` | GNU Make and npkmake over three levels in each order, with both kinds of build file: never a job too many, and every token back at the end. |
 | `AT-18` | Interrupts, a second signal, sub-makes and a background child that ignores Ctrl-C after its shell exits. The checks look for surviving processes, half-written outputs and missing tokens. |
 | `AT-19` | The reports of 120 builds (337 JSON reports, including `Npkfile`, `Makefile` in `Gnu` mode, and `Makefile` in `Hash` mode) hold to the schema, by a validator that others wrote, and say what the jobs' own record says. |
