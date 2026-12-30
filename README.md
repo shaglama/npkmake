@@ -27,7 +27,7 @@ tests/corpus/fetch.sh                             # gets the seven projects that
 scripts/toolchain.sh                              # gets the pinned Nitpick and builds its compiler
 scripts/build.sh src/npkmake.npk build/npkmake    # npkmake, a static program of about 1 MB
 tests/run.py                                      # standard suite at -O0 and -O2, plus project builds
-tests/planted.py                                  # separate mutation suite, 341 planted faults
+tests/planted.py                                  # separate mutation suite, 342 planted faults
 ```
 
 `tests/run.py` builds the seven projects and runs their own tests in a temporary directory, so commands from those projects run on your machine.

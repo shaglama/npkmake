@@ -377,6 +377,7 @@ FAULTS = [
     ("cache/state", "drop list_insert(@s.order, p.at, s.recs.count);", "drop list_push(@s.order, s.recs.count);"),
     ("base/text", "        if (!in_one) { k = two[i]; }", ""),
     ("base/text", "    if (sorted) { pass NIL; }", "    if (sorted || (n < 3i64)) { pass NIL; }"),
+    ("sched/make_run", "if (read_in && (f.age == Age.Missing)) {", "if (f.age == Age.Missing) {"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
