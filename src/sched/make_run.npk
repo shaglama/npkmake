@@ -149,6 +149,8 @@ pub struct:Run = {
     bool:usage_err;            // exit 2 in `--hash` mode (cycle)
     Store:store;
     List<bool>:hash_ran;       // by node id: recipe ran in this build
+    List<string>:env_last;     // the last environment that a digest was worked out for, and it
+    string:env_digest;
     List<string>:hash_kept;    // by node id: for a file between that's gone, the digest that it would have, or ""
 };
 
@@ -173,14 +175,15 @@ func:frame_none = Frame() never fails {
 };
 
 pub func:run_init = Run(Vars->:v, string:program) never fails {
-    Store:empty_store = Store{ recs: raw list_init::<TraceRecord>(1i64), mine: raw list_init::<string>(1i64), stamps: raw stamps_init(), pins: raw pins_none(), stepped: false };
+    Store:empty_store = raw store_none();
     Run:r = Run{ g: raw graph_init(v), open: raw list_init::<Frame>(16i64), needs: raw list_init::<Need>(64i64), cuts: raw list_init::<Cut>(2i64), passing: raw list_init::<int64>(4i64),
               program: raw t_copy(program), quiet: false, just_print: false, question: false, touch: false, keep_going: false, ignore: false,
               always: false, stop: false, due: false, answered: false, failed: false, in_earnest: false,
               goals: raw list_init::<Goal>(4i64), next_goal: 0i64, goal: 0i64, news: false, one: true, crew: raw crew_init(), works: raw list_init::<Work>(2i64), hand: 0i64 - 1i64, loose: raw sink_init(),
               sleepers: raw list_init::<Sleeper>(4i64), asleep: 0i64, opened: 0i64, waits: raw list_init::<Wait>(4i64), ready: raw queue_init(), walks: 0i64, woken: 0i64 - 1i64,
               told_waiting: false, told_fault: false, explain: false, log: raw log_init(),
-              hash: false, usage_err: false, store: move(empty_store), hash_ran: raw list_init::<bool>(16i64), hash_kept: raw list_init::<string>(16i64) };
+              hash: false, usage_err: false, store: move(empty_store), hash_ran: raw list_init::<bool>(16i64), hash_kept: raw list_init::<string>(16i64),
+              env_last: raw list_init::<string>(1i64), env_digest: "" };
     drop first_slots(@r);
     pass r;
 };
@@ -1743,6 +1746,20 @@ func:hash_env_for_key = List<string>(List<string>:env) never fails {
     pass out;
 };
 
+// Most targets have the environment of the one before.
+func:env_digest_of = string(Run->:r, List<string>:env) never fails {
+    bool:same = ((r.env_digest.len > 0i64) && (r.env_last.count == env.count));
+    for (int64:i in 0i64...env.count) {
+        if (!same) { break; }
+        same = raw t_eq(raw l_view(r.env_last, i), raw l_view(env, i));
+    }
+    if (!same) {
+        r.env_last = raw l_copy(env);
+        r.env_digest = raw environment_digest(raw hash_env_for_key(env));
+    }
+    pass (raw t_copy(string_from_bytes(r.env_digest.ptr, r.env_digest.len)));
+};
+
 func:hash_first_other = string(List<PathDigest>:was, List<PathDigest>:now) never fails {
     for (int64:i in 0i64...now.count) {
         bool:same = (i < was.count);
@@ -2090,7 +2107,7 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         drop list_push(@mark_bits, bits);
     }
     string:d_recipe = raw make_recipe_digest(string_from_bytes(w.shell.ptr, w.shell.len), string_from_bytes(w.flags.ptr, w.flags.len), oneshell, clean_lines, mark_bits);
-    string:d_env = raw environment_digest(raw hash_env_for_key(w.env));
+    string:d_env = raw env_digest_of(r, w.env);
     string:d_tools = raw tools_digest(tools.list);
     string:key_target = raw hash_key(v, r, @f, outputs);
 

@@ -862,6 +862,12 @@ def hash_and_p(program, root):
         chk(f"{args} {name}, idle", rc == 0 and right(d), (rc, out, err))
         return d
 
+    # each target has its own environment, also when the one before had almost the same
+    own = "all: a b c\na b c:\n\techo $$X > $@\nexport X = 1\nb: X = 2\n"
+    d = twice("environment", own, {}, "b", "2\n")
+    (d / "Makefile").write_text(own.replace("X = 2", "X = 3"))
+    rc, out, err = go(d, ["--hash"])
+    chk("--hash environment, one changed", (rc, out) == (0, "echo $X > b\n") and (d / "b").read_text() == "3\n", (rc, out, err))
     # `$?` has no times to go by. It names all, also one that changed and got an old time.
     d = twice("newer", "lib: a b\n\tcat $? > lib\n", {"a": "1\n", "b": "2\n"}, target="lib", holds="1\n2\n")
     (d / "a").write_text("3\n")
