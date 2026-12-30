@@ -1739,18 +1739,37 @@ func:hash_tools_of = HashFiles(Run->:r, Work->:w) never fails {
     pass (raw hash_digest_all(@r.store.stamps, found, HashDirs.Refused));
 };
 
-func:hash_env_for_key = List<string>(List<string>:env) never fails {
+// What only says which terminal or login npkmake was started from. A new one would
+// build everything again. A recipe that reads one of these doesn't run again for it.
+func:TERMINAL = string() never fails {
+    pass " _ SHLVL OLDPWD TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION TERM_SESSION_ID WINDOWID COLUMNS LINES SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK TMUX TMUX_PANE STY GPG_TTY XDG_SESSION_ID ";
+};
+
+// Only as it came from outside: one that the Makefile or the command line sets counts.
+func:of_terminal = bool(Vars->:v, string:e) never fails {
+    int64:at = raw t_search(e, "=", 0i64);
+    if (at <= 0i64) { pass false; }
+    string:word = string_concat(string_concat(" ", raw t_slice(e, 0i64, at)), " ");
+    if ((raw t_search(raw TERMINAL(), word, 0i64)) < 0i64) { pass false; }
+    for (int64:i in 0i64...v.env.count) {
+        if (raw t_eq(string_from_bytes(v.env[i].ptr, v.env[i].len), e)) { pass true; }
+    }
+    pass false;
+};
+
+func:hash_env_for_key = List<string>(Vars->:v, List<string>:env) never fails {
     List<string>:out = raw list_init::<string>(env.count + 1i64);
     for (int64:i in 0i64...env.count) {
         string:e = raw l_view(env, i);
         if ((raw t_starts(e, "MAKEFLAGS=")) || (raw t_starts(e, "MFLAGS="))) { continue; }
+        if (raw of_terminal(v, e)) { continue; }
         drop l_push(@out, e);
     }
     pass out;
 };
 
 // Most targets have the environment of the one before.
-func:env_digest_of = string(Run->:r, List<string>:env) never fails {
+func:env_digest_of = string(Vars->:v, Run->:r, List<string>:env) never fails {
     bool:same = ((r.env_digest.len > 0i64) && (r.env_last.count == env.count));
     for (int64:i in 0i64...env.count) {
         if (!same) { break; }
@@ -1758,7 +1777,7 @@ func:env_digest_of = string(Run->:r, List<string>:env) never fails {
     }
     if (!same) {
         r.env_last = raw l_copy(env);
-        r.env_digest = raw environment_digest(raw hash_env_for_key(env));
+        r.env_digest = raw environment_digest(raw hash_env_for_key(v, env));
     }
     pass (raw t_copy(string_from_bytes(r.env_digest.ptr, r.env_digest.len)));
 };
@@ -2110,7 +2129,7 @@ func:finish_hash = NIL(Vars->:v, Run->:r) never fails {
         drop list_push(@mark_bits, bits);
     }
     string:d_recipe = raw make_recipe_digest(string_from_bytes(w.shell.ptr, w.shell.len), string_from_bytes(w.flags.ptr, w.flags.len), oneshell, clean_lines, mark_bits);
-    string:d_env = raw env_digest_of(r, w.env);
+    string:d_env = raw env_digest_of(v, r, w.env);
     string:d_tools = raw tools_digest(tools.list);
     string:key_target = raw hash_key(v, r, @f, outputs);
 

@@ -106,7 +106,7 @@
   - **Live `npkld` integration**: `npkld` reached Stage 5 (`8a7d4bb`). [`tests/trophies/npkld.py`](../../tests/trophies/npkld.py) verifies two-generation bit-for-bit `npkmake` self-builds linked by `npkld`, early cutoff, `--strict-tools`, and `npkcee --ld-path=npkld` two-directory C23 `#embed` reproducibility (`tests/trophies/npkcee.py --ld`).
   - **Rung 6** builds npkc, npkld, npkasm and npkcee from source and runs two C programs. [Run it separately](../../README.md#build-the-four-nitpick-tools). The planner now follows generated tools for single goals, including cycle checks, dry runs and strict pin checks.
 - **Open work** includes `AT-14` / Rung 5 / `--fresh-proofs` waiting for npkg out-of-tree proof manifests, and a model by a second author for `AT-13`.
-- **Planted faults:** 342.
+- **Planted faults:** 344.
 
 ## 2. Work Package Table (`WP-00`..`WP-35`)
 

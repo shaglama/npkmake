@@ -871,6 +871,24 @@ def hash_and_p(program, root):
     (d / "Makefile").write_text(own.replace("X = 2", "X = 3"))
     rc, out, err = go(d, ["--hash"])
     chk("--hash environment, one changed", (rc, out) == (0, "echo $X > b\n") and (d / "b").read_text() == "3\n", (rc, out, err))
+    # a new terminal is no reason to build, and one of its variables that's set for the recipe is
+    show = "x:\n\techo $$TERM $$SHLVL $$ABC > $@\n"
+    d = root / "hash_terminal"
+    d.mkdir()
+    (d / "Makefile").write_text(show)
+    names = "_ SHLVL OLDPWD TERM COLORTERM TERM_PROGRAM TERM_PROGRAM_VERSION TERM_SESSION_ID WINDOWID COLUMNS LINES SSH_CLIENT SSH_CONNECTION SSH_TTY SSH_AUTH_SOCK TMUX TMUX_PANE STY GPG_TTY XDG_SESSION_ID".split()
+    one = {k: "1" for k in names}
+    rc, out, err = go(d, ["--hash"], env=one)
+    chk("--hash terminal", rc == 0 and (d / "x").read_text() == "1 1\n", (rc, out, err))
+    for k in names:
+        rc, out, err = go(d, ["--hash", "-q"], env={**one, k: "2"})
+        chk(f"--hash terminal, another {k}", rc == 0, (rc, out, err))
+    chk("--hash terminal, none of them", go(d, ["--hash", "-q"])[0] == 0, "due")
+    chk("--hash terminal, another variable", go(d, ["--hash", "-q"], env={**one, "ABC": "2"})[0] == 1, "not due")
+    chk("--hash terminal, on the command line", go(d, ["--hash", "-q", "TERM=2"], env=one)[0] == 1, "not due")
+    (d / "Makefile").write_text("export TERM = 2\n" + show)
+    chk("--hash terminal, in the Makefile", go(d, ["--hash"], env=one)[0] == 0 and (d / "x").read_text() == "2 1\n", "not built")
+    chk("--hash terminal, in the Makefile, idle", go(d, ["--hash", "-q"], env={**one, "SHLVL": "2"})[0] == 0, "due")
     # `$?` has no times to go by. It names all, also one that changed and got an old time.
     d = twice("newer", "lib: a b\n\tcat $? > lib\n", {"a": "1\n", "b": "2\n"}, target="lib", holds="1\n2\n")
     (d / "a").write_text("3\n")

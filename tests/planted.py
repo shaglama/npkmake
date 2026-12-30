@@ -378,6 +378,8 @@ FAULTS = [
     ("base/text", "        if (!in_one) { k = two[i]; }", ""),
     ("base/text", "    if (sorted) { pass NIL; }", "    if (sorted || (n < 3i64)) { pass NIL; }"),
     ("sched/make_run", "if (read_in && (f.age == Age.Missing)) {", "if (f.age == Age.Missing) {"),
+    ("sched/make_run", "        if (raw of_terminal(v, e)) { continue; }\n", ""),
+    ("sched/make_run", "(raw t_eq(string_from_bytes(v.env[i].ptr, v.env[i].len), e)) { pass true; }", "(true) { pass true; }"),
 ]
 
 # The programs that a fault in a directory of the source needs, with the check
