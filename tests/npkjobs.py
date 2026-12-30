@@ -176,12 +176,12 @@ def output(b):
     d = b.place({"Npkfile": sh("x", "head -c 9437184 /dev/zero | tr '\\\\0' x; echo > x")})
     said = b.run(d, "-j2")
     need(said.count("x") > 9437184, "a long output isn't whole")
-    # a job that writes as fast as it's read never leaves its pipe empty
-    d = b.place({"Npkfile": sh("x", "head -c 300000000 /dev/zero; echo > x")})
-    p = subprocess.Popen([b.path["own"], "-j2"], cwd=d / "w", env=b.env(d), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    _, status, used = os.wait4(p.pid, 0)
-    p.returncode = os.waitstatus_to_exitcode(status)
-    need(p.returncode == 0 and used.ru_maxrss < 65536, f"300 MB from a job: exit code {p.returncode}, {used.ru_maxrss} KB of memory")
+    # A job that writes as fast as it's read never leaves its pipe empty. It asks for the
+    # most memory that npkmake has had; what wait4 says would count the program that started us.
+    d = b.place({"Npkfile": sh("x", "head -c 300000000 /dev/zero; grep VmHWM /proc/$PPID/status > x")})
+    need(len(b.run(d, "-j2")) > 300000000, "300 MB from a job aren't whole")
+    peak = int((d / "w/x").read_text().split()[1])
+    need(peak < 65536, f"300 MB from a job took {peak} KB of memory")
     return 8
 
 
