@@ -62,7 +62,7 @@ Otherwise the reason is `UpToDate`. `EarlyCutoffHit` is printed instead when som
 | Part | Content |
 | :--- | :--- |
 | Recipe | format version, mode, `run` (no shell) or `shell`, the shell's path and `.SHELLFLAGS`, `.ONESHELL`, the working directory relative to the root, and each line after expansion with its `@`, `-` and `+` marks taken off and kept as bits |
-| Environment | every variable the recipe gets, sorted by name, except those that `npkmake` itself writes for the job server. An `Npkfile` recipe gets only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` and what the file passes on by `env`. |
+| Environment | every variable the recipe gets, sorted by name, except those that `npkmake` itself writes for the job server. An `Npkfile` recipe gets only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL` and what the file passes on by `env`. In a Makefile with `--hash` the variables that only describe the terminal or the login don't count as they come from outside; the README has the list. |
 | Tools | the digest of the shell (for a shell recipe), of the file that `run` executes, and of every file or directory tree in `tools = [...]` |
 | A directory in `tools` | everything below it, in the order of the names: for each its path from the directory, what it is (`file`, `program` if it may be executed, `link`, `directory`, `special`) and its content's digest. A link counts by its text and, if it leads to a file, that file's content; a link to a directory isn't followed. |
 | Inputs | ordered pairs of path and content digest, normal prerequisites first; then discovered ones sorted by path |
