@@ -24,6 +24,6 @@ It can also keep the solver's answers for Nitpick programs, so that proving a pr
 
 The 0.1.0 milestones are complete, along with `-p`, `-f -`, Makefile `--hash` mode and Rung 6. The [four-tool build](../../tests/trophies/toolchain.py) uses pinned sources and audits program launches. The separate [npkld check](../../tests/trophies/npkld.py) compares two generations of npkmake and checks early cutoff and tool pins.
 
-`AT-10` covers depfiles from GCC, Clang and npkcee. npkasm at `d15e986` still lacks depfile output. [Use explicit assembly inputs](../../README.md#assembly-with-npkasm) in the meantime. Rung 5 (`AT-14`) requires npkg to generate proof manifests outside the Nitpick tree and query the solver cache. The `AT-13` model still needs an independent implementation.
+`AT-10` covers depfiles from GCC, Clang, npkcee and [npkasm](../../README.md#assembly-with-npkasm). Rung 5 (`AT-14`) requires npkg to generate proof manifests outside the Nitpick tree and query the solver cache. The `AT-13` model still needs an independent implementation.
 
 The pinned GNU Make 4.4.1 decides the comparisons. The earlier plan used GNU Make 4.3, GCC 13.3 and Clang 18.1.3 on Ubuntu 24.04, with the GNU Make manual for the FIFO, `.WAIT`, `let` and `intcmp` in 4.4. The descriptions of Nitpick's library come from its source. The gates specify what Z3 and NIKOS must check. Doc 05 records what they checked.

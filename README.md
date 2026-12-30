@@ -133,15 +133,18 @@ Save these three rules in `Npkfile`. Run `npkmake -j4 --explain` and then `./app
 rule "app" : ["start.o"] {
     run [env("NPKLD"), "-static", "-o", "app", "start.o"]
 }
-rule "start.o" : ["start.asm", "exit.inc", "bias.bin"] {
-    run [env("NPKASM"), "-f", "elf64", "-g", "start.asm", "-o", "start.o"]
+rule "start.o" : ["start.asm"] {
+    order_only = ["bias.bin"]
+    depfile = "start.d"
+    run [env("NPKASM"), "-f", "elf64", "-g", "-MD", "-MF", "start.d", "-MQ", "start.o",
+         "start.asm", "-o", "start.o"]
 }
 rule "bias.bin" : ["bias.asm"] {
     run [env("NPKASM"), "-f", "bin", "bias.asm", "-o", "bias.bin"]
 }
 ```
 
-[npkasm](https://github.com/shaglama/npkasm) at `d15e986` rejects `-MD`. List all `%include`, `-p` and `incbin` files as normal inputs, including nested includes. An order-only edge alone would miss edits. A comment change in `exit.inc` runs the assembler. If `start.o` stays byte-identical, the link is skipped. The [four-tool example](tests/trophies/toolchain/Npkfile) links a similar entry point with C.
+With [npkasm](https://github.com/shaglama/npkasm) at `3874a6a`, the depfile names every `%include` and `incbin` file, nested includes too. `bias.bin` is made by a rule, so it also stands in `order_only` and is there first. A comment change in `exit.inc` runs the assembler. If `start.o` stays byte-identical, the link is skipped. An npkasm from before `-MD` needs all these files as normal inputs. The [four-tool example](tests/trophies/toolchain/Npkfile) links a similar entry point with C.
 
 ### Tools built in the same project
 
@@ -266,7 +269,7 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 | `AT-07` | 111 `Npkfile`s: each form of the grammar with the rules that it means, also with other white space, and each error with its line. Rules that use all of it are built, and `npk_binary` builds the seed with the real compiler. |
 | `AT-08` | Makefiles that a rule makes, compared with GNU Make 4.4.1: missing ones, old ones, ones that fail and ones that never settle; and the function `file`. |
 | `AT-09` | 328 Makefiles and the 18 of the seven projects, each read by GNU Make 4.4.1 and by npkmake: the variables, rules, recipes, search paths and messages must be equal. 14 more that are meant to differ, and 5,000 random ones that npkmake must come through by itself. |
-| `AT-10` | 20 depfiles from GCC 13.3, Clang 18.1.3 and npkcee `4da0a2f`, covering 30 awkward header names and C23 `#embed`. The `Npkfile` reader checks the names or expected errors. The Makefile reader is compared with GNU Make. There are also 36 handwritten cases and three file errors. |
+| `AT-10` | 27 depfiles from GCC 13.3, Clang 18.1.3, npkcee `4da0a2f` and npkasm `3874a6a`, covering 30 awkward names, C23 `#embed` and `incbin`. The `Npkfile` reader checks the names or expected errors. The Makefile reader is compared with GNU Make. There are also 36 handwritten cases and three file errors. |
 | `AT-11` | 572 builds from Makefiles, each by GNU Make 4.4.1 and by npkmake in a directory of its own: the exit code, both outputs and every file that's left must be equal. Plus 59 checks of `-f -`, `-p` and `--hash` mode, the seven projects' Makefiles in 180 runs, 2,000 random builds of which at most 6 in 100 may differ, circles of 1, 2 and 50 in both kinds of file, and 100,000 targets in a line, where GNU Make's stack ends. |
 | `AT-12` | Stamps: what's kept, that it's used, and that a change of any field, a file from the future and a rewrite within the same clock step aren't taken for unchanged; damaged files of both kinds; the commit killed before and after each of its system calls, and each of them failing for want of room on the disk; wrong and misleading depfiles. |
 | `AT-13` | A second program, the model, says for each build which recipes run, for which reason, and what every file holds: 20 rows by hand, once with one job and once with 8, and 120 random projects through 9 builds each with random edits between them, half of them also with several jobs. Then 300 random Makefiles with `--hash` through 5 rounds of edits each: every file has to be as a build from nothing makes it, and the next build has nothing to do. |
@@ -286,7 +289,7 @@ Ctrl-C, `SIGTERM` or `SIGHUP` ends the jobs too. One that doesn't go within 2 se
 
 In `AT-09` and `AT-11` the seven projects' Makefiles are read and run with a shell that does nothing. `AT-24` runs their real commands. They're pinned in [`tests/corpus/pins.toml`](tests/corpus/pins.toml), with a [count of what they use](tests/corpus/FEATURES.md).
 
-The proofs cover only the named functions. Testing has been on Linux x86-64. The author also wrote the model for `AT-13`, and the code still needs independent review. The remaining part of `AT-10` needs depfiles from `npkasm`. Leaving out proved checks (`AT-14`) waits for Nitpick's package tool.
+The proofs cover only the named functions. Testing has been on Linux x86-64. The author also wrote the model for `AT-13`, and the code still needs independent review. Leaving out proved checks (`AT-14`) waits for Nitpick's package tool.
 
 ## License
 

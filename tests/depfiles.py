@@ -1,7 +1,7 @@
 """AT-10: depfiles (doc 01 section 3).
 
-tests/depfiles/make.py asks GCC, Clang and npkcee to write the fixtures. The
-reader has to recover the included headers and the file used by #embed.
+tests/depfiles/make.py asks GCC, Clang, npkcee and npkasm to write the fixtures. The
+reader has to recover the included files and the one used by #embed or incbin.
 CASES are additional texts written here.
 """
 import json
@@ -17,6 +17,8 @@ NAMES = json.loads((HERE / "names.json").read_text())
 CHANGED = {
     "gcc": {},
     "npkcee": {},
+    # npkasm doesn't double a backslash before a space, so it reads as the space's escape
+    "npkasm": {"bs\\ sp.h": ["bs\\", "sp.h"], "tw\\\\ o.h": ["tw\\ o.h"]},
     # Clang writes every backslash as a slash, and a TAB without its escape
     "clang": {n: [n.replace("\\", "/")] for n in NAMES if "\\" in n} | {"ta\tb.h": ["ta", "b.h"]},
 }
@@ -93,12 +95,14 @@ def run_all(program, reader, gnu, root):
         ways = OUTPUTS
         if cc == "npkcee":
             ways = OUTPUTS | {"m": ["m.o"], "mm-mp": ["m.o"]}
+        if cc == "npkasm":        # the last of -MT and -MQ counts, and -M drops the .o
+            ways = OUTPUTS | {"m": ["m"], "two": ["p q.o"]}
         for way, outputs in ways.items():
             text = (HERE / f"{cc}-{way}.d").read_bytes()
             texts.append("a.o: m.c\n\ttrue\n" + text.decode())
             names = ["plain.h"] if way in ("m", "mm-mp") else NAMES
-            want = [x for h in names for x in changed.get(h, [h])] + ["m.c"]
-            if cc == "npkcee":
+            want = [x for h in names for x in changed.get(h, [h])] + ["m.asm" if cc == "npkasm" else "m.c"]
+            if cc in ("npkcee", "npkasm"):
                 want.append("data #$.bin")
             if way == "md" and cc == "gcc":
                 want.append("/usr/include/stdc-predef.h")
