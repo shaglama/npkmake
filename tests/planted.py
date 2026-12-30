@@ -269,6 +269,7 @@ FAULTS = [
     ("cache/proof", "if (c == 34u8)  { to = 34u8; }", ""),
     ("cache/proof", "if (c == 124u8) { to = 124u8; }", ""),
     ("sys/launch", "if (left <= 0i64) { drop job_signal(j, 9i64); pass false; }", "if (left <= 0i64) { pass false; }"),
+    ("sys/launch", "while (taken < DRAIN_LIMIT) unbounded", "while (true) unbounded"),
     # several jobs at once: who may start, and when
     ("contracts/dag_spec", "if (left > 0i64) { now = left - 1i64; }", ""),
     ("sched/scheduler", "raw l_view(f.rules[r].after, i));\n            if (m >= 0i64) { drop edge(b, m, r); }", "raw l_view(f.rules[r].after, i));"),
@@ -395,7 +396,7 @@ REPORTS = [("src/npkmake.npk", "npkmake", "import os, reports; reports.run_all(p
 MAKE_HASH = [("src/npkmake.npk", "npkmake", "import makeruns as m, hashmakes as h; bad = m.hash_and_p(program, work / 'hpm')[1] + h.run_all(program, work / 'hm', 80)[1]; assert not bad, bad[0]")]
 CHECKS = {"sched/crew": JOBS + NPKJOBS + MAKEJOBS, "sched/jobserver": JOBS + NPKJOBS + MAKEJOBS, "sched/output_sync": JOBS + NPKJOBS + MAKEJOBS, "sched/cleanup_pgid": JOBS + NPKJOBS + MAKEJOBS,
           "sched/loadavg": JOBS, "driver/make_jobs": NPKJOBS + MAKEJOBS, "report": REPORTS,
-          "cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:], "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3] + NPKJOBS, "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES + REPORTS,
+          "cache/proof": ANSWERS, "cache/pin_check": HASHES, "sys/launch": ANSWERS + SYSTEM + THIN[1:] + NPKJOBS, "cache/state": HASHES + THIN[1:], "cache/serialize": HASHES + THIN[1:], "sched/scheduler": HASHES + THIN[1:] + PARSE[2:3] + NPKJOBS, "sys/stamps": HASHES, "npkmake": THIN[1:] + HASHES + REPORTS,
           "parse/depfile": PARSE + HASHES, "contracts/dag_spec": THIN + HASHES, "graph/topo": THIN + PARSE[2:3] + HASHES,
           "graph/instantiate": RUNS, "eval/builtin_rules": RUNS, "sched/make_run": MAKE_HASH + RUNS + MAKEJOBS + REPORTS, "driver/make_main": RUNS + REPORTS, "parse/remake": PARSE + RUNS + MAKEJOBS, "sys": SYSTEM + THIN[1:], "eval": EVAL + PARSE[:1], "parse": PARSE, "cache": THIN + PARSE[2:3], "graph": THIN + PARSE[2:3], "sched": THIN + PARSE[2:3], "driver": OPTIONS + THIN[1:]}
 

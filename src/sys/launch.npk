@@ -157,12 +157,18 @@ pub func:job_start = Started(JobSpec->:s) never fails {
                             said: raw buf_init(), said_err: raw buf_init() } };
 };
 
-// What a pipe holds right now goes into `to`. False once it's closed.
+// One turn takes at most this much. It's more than a pipe can hold, unless an
+// administrator allows it, so what a job left in its pipe is taken in one turn.
+fixed int64:DRAIN_LIMIT = 4194304i64;
+
+// What a pipe holds right now goes into `to`. False once it's closed. A job that writes faster than
+// it's read never leaves the pipe empty, so there's a limit to one turn.
 func:drain = bool(int64:f, Buf->:to) never fails {
     wild int8->:t = alloc(65536i64);
     defer { dalloc(t); }
+    int64:taken = 0i64;
     // each read takes bytes out of the pipe, until it's empty or closed
-    while (true) unbounded {
+    while (taken < DRAIN_LIMIT) unbounded {
         Result<int64>:r = sys(0i64, f, t, 65536i64);
         if (r.is_error) {
             if (r.err == WouldBlock) { pass true; }
@@ -171,8 +177,9 @@ func:drain = bool(int64:f, Buf->:to) never fails {
         }
         if (r.value == 0i64) { pass false; }
         drop buf_mem(to, t, r.value);
+        taken = taken + r.value;
     }
-    pass false;
+    pass true;
 };
 
 // Takes what the job wrote since the last time. A pipe that's closed is let go.
